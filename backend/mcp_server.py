@@ -121,20 +121,41 @@ def ocr_document(source: str, lang: str = "tha+eng") -> str:
     try:
         extracted_text = ""
         if is_pdf:
-            logger.info("Processing as PDF...")
-            results = ocr_pdf_bytes(file_bytes, lang=lang)
+            logger.info("Processing as PDF (Hybrid Native Text + Direct-to-Gemini Native PDF)...")
+            src_fname = os.path.basename(source) if not _is_url(source) else (source.split('/')[-1] or 'mcp_document.pdf')
+            results = ocr_pdf_bytes(
+                file_bytes,
+                lang=lang,
+                filename=src_fname,
+                prefer_native_text=True,
+                max_workers=3,
+            )
+            page_items = []
             for page in results:
-                if 'error' in page and page['error']:
-                    extracted_text += f"\n\n--- Error on Page {page.get('page_number')} ---\n{page['error']}"
+                p_num = page.get('page_number')
+                raw_txt = (page.get('text') or '').strip()
+                has_err = bool(page.get('error')) or raw_txt.startswith('❌')
+                if has_err:
+                    err_detail = str(page.get('error') or raw_txt).lstrip('❌').strip()
+                    extracted_text += f"\n\n--- Error on Page {p_num} ---\n{err_detail}"
                 else:
-                    extracted_text += f"\n\n--- Page {page.get('page_number')} ---\n{page.get('text', '')}"
+                    page_items.append({'page_number': p_num, 'text': raw_txt})
+            if page_items:
+                try:
+                    from core.qa_helpers import annotate_pages_with_roles, format_pages_with_role_headers
+                    extracted_text = format_pages_with_role_headers(annotate_pages_with_roles(page_items)) + extracted_text
+                except Exception:
+                    extracted_text = "\n\n".join(
+                        f"--- [หน้า {p['page_number']}] ---\n{p['text']}" for p in page_items
+                    ) + extracted_text
         else:
             logger.info("Processing as Image...")
             image = Image.open(io.BytesIO(file_bytes))
             result = ocr_image(image, lang=lang)
-            if 'error' in result and result['error']:
-                return f"Error during OCR: {result['error']}"
-            extracted_text = result.get('text', '')
+            raw_img_txt = (result.get('text') or '').strip()
+            if (result.get('error')) or raw_img_txt.startswith('❌'):
+                return f"Error during OCR: {result.get('error') or raw_img_txt}"
+            extracted_text = raw_img_txt
             
         logger.info("OCR Processing complete.")
         
@@ -465,6 +486,22 @@ def _qa_consult_impl(
         if instruction:
             full_instruction += f"\nคำสั่งหรือข้อกำหนดเพิ่มเติมจากผู้ใช้:\n{instruction}\n"
             
+        # Build Structure-Aware Page Map for MCP document_content
+        pages_list = []
+        enriched_doc_content = document_content
+        try:
+            from core.qa_helpers import (
+                _split_text_into_logical_pages,
+                annotate_pages_with_roles,
+                build_document_structure_map,
+            )
+            pages_list = annotate_pages_with_roles(_split_text_into_logical_pages(document_content or "", filename=filename or ""))
+            s_map = build_document_structure_map(pages_list)
+            if s_map and not (enriched_doc_content or "").startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
+                enriched_doc_content = f"{s_map}\n\n{enriched_doc_content}"
+        except Exception as sm_err:
+            logger.debug(f"MCP structure map skipped: {sm_err}")
+
         state = QAState(
             project_id=resolved_pid,
             project_name=project_name,
@@ -472,7 +509,7 @@ def _qa_consult_impl(
             skill_instructions=skill_instructions,
             kb_context=kb_context,
             prev_report_context=prev_report_context,
-            original_text=document_content[:250000],
+            original_text=enriched_doc_content[:250000],
             instruction=full_instruction
         )
         
@@ -486,20 +523,32 @@ def _qa_consult_impl(
             
         qa_report_content = getattr(result_state, 'report', None) or getattr(result_state, 'final_report', None) or ""
         
-        # 6. Parse findings & Evaluate Exit Criteria
+        # 6. Parse findings (with off-by-1 page verification & front-matter false-positive filtering) & Evaluate Exit Criteria
         qa_findings = []
         try:
             from excel_report import parse_qa_report_with_ai
             qa_findings = parse_qa_report_with_ai(qa_report_content, filename)
+            from core.qa_helpers import (
+                _filter_false_future_be_date_findings,
+                _attach_finding_pages,
+                _filter_irrelevant_frontmatter_findings,
+            )
+            qa_findings = _filter_false_future_be_date_findings(qa_findings, doc_text=enriched_doc_content)
+            if pages_list:
+                qa_findings = _attach_finding_pages(qa_findings, pages_list)
+                qa_findings = _filter_irrelevant_frontmatter_findings(qa_findings, pages_list)
         except Exception as pf_err:
             logger.warning(f"Findings parsing note: {pf_err}")
             
         exit_criteria_eval = None
         try:
-            from app import evaluate_document_exit_criteria
+            try:
+                from routes.exit_criteria import evaluate_document_exit_criteria
+            except ImportError:
+                from app import evaluate_document_exit_criteria
             doc_type_eval = doc_type if doc_type else (group_type or 'ALL')
             exit_criteria_eval = evaluate_document_exit_criteria(
-                document_content,
+                enriched_doc_content,
                 doc_type=doc_type_eval,
                 project_id=resolved_pid,
                 qa_findings=qa_findings
@@ -516,9 +565,9 @@ def _qa_consult_impl(
                 group_type=group_type,
                 filename=filename,
                 doc_type=doc_type or "Auto-detect",
-                extracted_text=document_content[:250000],
+                extracted_text=enriched_doc_content[:250000],
                 qa_report=qa_report_content,
-                total_pages=1,
+                total_pages=max(len(pages_list), 1),
                 email=email,
                 qa_findings=qa_findings,
                 exit_criteria_eval=exit_criteria_eval,
@@ -920,7 +969,10 @@ def evaluate_spectra_qa(
     except Exception as e:
         # Fallback to direct python evaluation if local Flask server is not reachable
         try:
-            from app import evaluate_document_exit_criteria
+            try:
+                from routes.exit_criteria import evaluate_document_exit_criteria
+            except ImportError:
+                from app import evaluate_document_exit_criteria
             resolved_pid = None
             if project_id:
                 resolved_pid, _, _ = _resolve_project(project_id)

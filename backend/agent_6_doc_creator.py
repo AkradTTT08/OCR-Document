@@ -19,10 +19,16 @@ from gemini_utils import call_gemini
 
 logger = logging.getLogger(__name__)
 
-def render_html_to_pdf(html_content: str, output_path: str):
+def render_html_to_pdf(
+    html_content: str,
+    output_path: str,
+    header_title: str = "",
+    footer_left: str = "",
+    landscape: bool = False,
+):
     """
     Renders HTML content to a PDF file using Playwright (Chromium headless)
-    with a graceful fallback to WeasyPrint or ReportLab if Playwright encounters an issue.
+    with crisp running headers/footers and graceful fallback to WeasyPrint or ReportLab.
     """
     # 1. Try Playwright
     try:
@@ -40,12 +46,37 @@ def render_html_to_pdf(html_content: str, output_path: str):
             )
             page = browser.new_page()
             page.set_content(html_content, wait_until="load", timeout=30000)
-            page.pdf(
-                path=output_path,
-                format="A4",
-                print_background=True,
-                margin={"top": "15mm", "bottom": "15mm", "left": "15mm", "right": "15mm"}
+
+            safe_header = html.escape(header_title or "Document Specification Baseline")
+            safe_footer = html.escape(footer_left or "Spectra QA Enterprise • Confidential")
+            header_tmpl = (
+                "<div style=\"width:100%;font-family:'Sarabun','Segoe UI',Tahoma,sans-serif;"
+                "font-size:8px;color:#64748b;padding:0 14mm;display:flex;justify-content:space-between;"
+                "align-items:center;border-bottom:0.5px solid #e2e8f0;padding-bottom:4px;\">"
+                f"<span style='font-weight:700;color:#1e3a8a;'>{safe_header}</span>"
+                "<span>CONFIDENTIAL &bull; SPECIFICATION</span>"
+                "</div>"
             )
+            footer_tmpl = (
+                "<div style=\"width:100%;font-family:'Sarabun','Segoe UI',Tahoma,sans-serif;"
+                "font-size:8px;color:#64748b;padding:0 14mm;display:flex;justify-content:space-between;"
+                "align-items:center;border-top:0.5px solid #e2e8f0;padding-top:4px;\">"
+                f"<span>{safe_footer}</span>"
+                "<span>หน้า <span class='pageNumber'></span> / <span class='totalPages'></span></span>"
+                "</div>"
+            )
+
+            pdf_kwargs = {
+                "path": output_path,
+                "format": "A4",
+                "landscape": bool(landscape),
+                "print_background": True,
+                "margin": {"top": "18mm", "bottom": "18mm", "left": "14mm", "right": "14mm"} if not landscape else {"top": "14mm", "bottom": "14mm", "left": "10mm", "right": "10mm"},
+                "display_header_footer": True,
+                "header_template": header_tmpl,
+                "footer_template": footer_tmpl,
+            }
+            page.pdf(**pdf_kwargs)
             browser.close()
             if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                 logger.info(f"Playwright PDF generated successfully at {output_path}")
@@ -109,7 +140,6 @@ def render_html_to_pdf(html_content: str, output_path: str):
         h2_style = ParagraphStyle('H2Uni', fontName=font_name, fontSize=12.5, leading=16, textColor=colors.HexColor('#1e3a8a'), spaceAfter=6, keepWithNext=True)
         title_style = ParagraphStyle('TitleUni', fontName=font_name, fontSize=17, leading=21, alignment=1, textColor=colors.HexColor('#1e3a8a'), spaceAfter=12)
 
-        import re, html
         # Strip all <head>, <style>, <script> and their inner contents
         clean_html = re.sub(r'<(head|style|script)[^>]*>[\s\S]*?</\1>', '', html_content, flags=re.IGNORECASE)
         # Convert break and block tags to newlines
@@ -151,7 +181,7 @@ def simple_markdown_to_html(md_text: str) -> str:
     """Renders Markdown to HTML with graceful built-in fallback if markdown package is missing."""
     try:
         import markdown
-        return markdown.markdown(md_text, extensions=['tables', 'fenced_code', 'toc'])
+        return markdown.markdown(md_text, extensions=['tables', 'fenced_code', 'sane_lists', 'nl2br'])
     except Exception:
         pass
     
@@ -226,16 +256,59 @@ def simple_markdown_to_html(md_text: str) -> str:
     return '\n'.join(html_lines)
 
 
-def sanitize_engineering_markdown(text: str) -> str:
+def strip_ocr_page_artifacts(text: str) -> str:
     """
-    Sanitizes markdown output from LLM:
-    1. Removes LaTeX math wrappers '$' and '$$' which trigger QA typo & formula ambiguity findings.
-    2. Converts common LaTeX mathematical symbols into plain text (e.g. \\le -> <=, \\ge -> >=, \\cdot -> *).
-    3. Converts LaTeX \\frac{a}{b} -> (a / b), \\text{...} -> ...
-    4. Removes stray '$' characters around performance variables like $P95 \\le 1.5s$ or $P95 <= 1.5s$.
+    Removes leaked internal OCR page delimiters and repeated PDF running headers/footers
+    (e.g., '--- [หน้า 1 | หน้าปก] ---', '=== แผนผังโครงสร้างหน้าเอกสาร ===', 'Page 4 of 48 Template v2.0 ...')
+    so generated/exported documents look clean and publication-ready.
     """
     if not text:
         return ""
+    out = text.replace("\r\n", "\n")
+
+    # 1. Remove injected Document Structure Map blocks
+    out = re.sub(
+        r'(?ms)^===\s*แผนผังโครงสร้างหน้าเอกสาร[^\n]*===\s*(?:\n-\s+[^\n]+)*\n*',
+        '',
+        out
+    )
+
+    # 2. Remove standalone or inline internal page marker tags (and any crushed running company banner glued on the same line)
+    out = re.sub(
+        r'(?m)^[ \t]*---\s*\[(?:หน้า|Page)\s+\d+(?:\s*[:|]\s*[^\]]+)?\]\s*---[^\n]*$',
+        '',
+        out
+    )
+    out = re.sub(
+        r'---\s*\[(?:หน้า|Page)\s+\d+(?:\s*[:|]\s*[^\]]+)?\]\s*---',
+        '',
+        out
+    )
+
+    # 3. Remove raw PDF running footers like "Page 4 of 48 Template v2.0 Copyright © ..."
+    out = re.sub(
+        r'(?mi)^[ \t]*Page\s+\d+\s+of\s+\d+(?:\s+Template[^\n]*)?(?:\s+Copyright[^\n]*)?$',
+        '',
+        out
+    )
+
+    # 4. Collapse excessive blank lines
+    out = re.sub(r'\n{3,}', '\n\n', out)
+    return out.strip()
+
+
+def sanitize_engineering_markdown(text: str) -> str:
+    """
+    Sanitizes markdown output from LLM:
+    1. Strips leaked internal OCR page markers & raw PDF running footers.
+    2. Removes LaTeX math wrappers '$' and '$$' which trigger QA typo & formula ambiguity findings.
+    3. Converts common LaTeX mathematical symbols into plain text (e.g. \\le -> <=, \\ge -> >=, \\cdot -> *).
+    4. Converts LaTeX \\frac{a}{b} -> (a / b), \\text{...} -> ...
+    5. Removes stray '$' characters around performance variables like $P95 \\le 1.5s$ or $P95 <= 1.5s$.
+    """
+    if not text:
+        return ""
+    text = strip_ocr_page_artifacts(text)
     # 1. Clean LaTeX operators
     text = re.sub(r'\\le(?:q)?(?![a-zA-Z])', '<=', text)
     text = re.sub(r'\\ge(?:q)?(?![a-zA-Z])', '>=', text)
@@ -257,7 +330,60 @@ def sanitize_engineering_markdown(text: str) -> str:
     
     # 4. Remove any lone '$' that is not followed by a digit
     text = re.sub(r'\$(?!\s*\d)', '', text)
-    return text
+    return text.strip()
+
+
+def _postprocess_body_html_and_build_toc(rendered_html: str, doc_name: str = "") -> tuple[str, list[dict]]:
+    """
+    Cleans redundant cover headings & crushed LLM Table-of-Contents blocks from rendered body HTML,
+    injects stable anchor IDs into all H1/H2/H3 headings, and returns (cleaned_html, toc_entries)
+    so build_generic_document_html() can render a clean, dedicated, multi-level Table of Contents page.
+    """
+    body = rendered_html or ""
+
+    # 1. Remove any LLM-written "สารบัญ / Table of Contents" section up to the next major heading (H1/H2)
+    #    because we auto-generate a crisp, properly indented multi-level TOC page from real headings!
+    body = re.sub(
+        r'(?is)<h([12])[^>]*>[^<]*(?:สารบัญ|table\s+of\s+contents)[^<]*</h\1>.*?(?=<h[12]\b|$)',
+        '',
+        body,
+        count=1
+    )
+
+    # 2. Remove redundant leading cover headings (e.g., repeated doc_name / "Software Requirements Specification" / "Project: ...")
+    #    appearing BEFORE the first numbered section heading (e.g. "1. ...")
+    first_numbered = re.search(r'(?is)<h[12][^>]*>\s*(?:section\s*)?1[\.\s]', body)
+    if first_numbered and first_numbered.start() > 0:
+        preamble = body[:first_numbered.start()]
+        # Only trim preamble if it's purely duplicate cover/metadata fluff (short text without tables)
+        if '<table' not in preamble.lower() and len(re.sub(r'<[^>]+>', '', preamble).strip()) < 900:
+            body = body[first_numbered.start():]
+
+    # 3. Assign anchor IDs to all H1/H2/H3 headings and collect TOC entries
+    toc_entries = []
+    sec_counter = [0]
+
+    def _inject_heading_id(match):
+        level = int(match.group(1))
+        attrs = match.group(2) or ""
+        inner_html = match.group(3) or ""
+        plain_title = html.unescape(re.sub(r'<[^>]+>', '', inner_html)).strip()
+        if not plain_title:
+            return match.group(0)
+        sec_counter[0] += 1
+        anchor_id = f"sec-{sec_counter[0]}"
+        # Remove existing id attr if present
+        clean_attrs = re.sub(r'\s+id="[^"]*"', '', attrs)
+        if level <= 3 and len(toc_entries) < 90:
+            toc_entries.append({
+                "id": anchor_id,
+                "level": level,
+                "title": plain_title,
+            })
+        return f'<h{level}{clean_attrs} id="{anchor_id}">{inner_html}</h{level}>'
+
+    body = re.sub(r'(?is)<h([1-3])([^>]*)>(.*?)</h\1>', _inject_heading_id, body)
+    return body.strip(), toc_entries
 
 
 def extract_document_metadata(md_text: str):
@@ -290,24 +416,74 @@ def extract_document_metadata(md_text: str):
 
 
 def build_generic_document_html(doc_name: str, doc_type: str, project_name: str, project_code: str, skill_name: str, today_str: str, rendered_markdown: str, doc_version: str = "1.0.0", doc_author: str = "Lead Business Analyst / QA Architect", doc_date: str = None) -> str:
-    """Builds an enterprise-grade HTML document for SRS, SDD, TOR, UAT, Manuals, etc."""
+    """
+    Builds a publication-ready enterprise A4 HTML document for SRS, SDD, TOR, UAT, Manuals, etc.
+    Includes:
+      - Page 1: Dedicated Executive Cover Page + Document Control Summary + Sign-Off Approval Block
+      - Page 2: Auto-generated, properly indented Multi-Level Table of Contents (clickable PDF anchors)
+      - Page 3+: Clean multi-page content with repeating table headers and balanced typography
+    """
     effective_date = doc_date or today_str
+    cleaned_body_html, toc_entries = _postprocess_body_html_and_build_toc(rendered_markdown, doc_name=doc_name)
+
+    doc_type_full_map = {
+        "SRS": "Software Requirements Specification",
+        "SDD": "System Design Specification",
+        "TOR": "Terms of Reference Specification",
+        "UAT": "User Acceptance Testing Specification",
+        "User Manual": "User Operation Manual",
+        "Admin Manual": "System Administration Manual",
+        "Project Plan": "Project Implementation Plan",
+    }
+    doc_type_clean = (doc_type or "Document").strip()
+    doc_subtitle = doc_type_full_map.get(doc_type_clean, f"{doc_type_clean} Specification")
+    safe_project_display = f"{project_name} ({project_code})" if (project_code and project_code != "-") else (project_name or "Project Document")
+    safe_doc_name = html.escape(str(doc_name or "Document"))
+    safe_doc_type = html.escape(doc_type_clean)
+    safe_doc_subtitle = html.escape(doc_subtitle)
+    safe_project = html.escape(str(safe_project_display))
+    safe_version = html.escape(str(doc_version or "1.0.0"))
+    safe_author = html.escape(str(doc_author or "Lead Business Analyst / QA Architect"))
+    safe_date = html.escape(str(effective_date))
+
+    toc_html = ""
+    if toc_entries:
+        toc_rows = []
+        for entry in toc_entries:
+            lvl = entry["level"]
+            title_esc = html.escape(entry["title"])
+            aid = entry["id"]
+            toc_rows.append(
+                f'<li class="toc-item toc-lvl-{lvl}">'
+                f'<a href="#{aid}" class="toc-link">'
+                f'<span class="toc-title">{title_esc}</span>'
+                f'<span class="toc-leader" aria-hidden="true"></span>'
+                f'</a>'
+                f'</li>'
+            )
+        toc_html = f"""
+    <section class="toc-page">
+        <div class="toc-header">
+            <div class="toc-eyebrow">TABLE OF CONTENTS</div>
+            <h2 class="toc-heading">สารบัญเอกสาร (Table of Contents)</h2>
+            <p class="toc-sub">โครงสร้างหัวข้อทั้งหมดของเอกสาร {safe_doc_name} &bull; เวอร์ชัน {safe_version}</p>
+        </div>
+        <ol class="toc-list">
+            {''.join(toc_rows)}
+        </ol>
+    </section>
+"""
+
     return f"""<!DOCTYPE html>
 <html lang="th">
 <head>
 <meta charset="utf-8">
-<title>{doc_name} - {doc_type}</title>
+<title>{safe_doc_name} - {safe_doc_type}</title>
 <style>
-    @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&family=Prompt:wght@400;600;700&display=swap');
+    @import url('https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700;800&family=Prompt:wght@400;500;600;700&display=swap');
     @page {{
         size: A4 portrait;
-        margin: 16mm 14mm 16mm 14mm;
-        @bottom-right {{
-            content: counter(page);
-            font-size: 9px;
-            color: #64748b;
-            font-family: 'Sarabun', 'Segoe UI', Tahoma, sans-serif;
-        }}
+        margin: 18mm 14mm 18mm 14mm;
     }}
     *, *:before, *:after {{ box-sizing: border-box; }}
     body {{
@@ -321,150 +497,290 @@ def build_generic_document_html(doc_name: str, doc_type: str, project_name: str,
         -webkit-font-smoothing: antialiased;
     }}
 
-    /* System Header Bar */
-    .system-header-bar {{
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding-bottom: 8px;
-        margin-bottom: 14px;
-        border-bottom: 1.5px solid #e2e8f0;
-        font-size: 9.5px;
-        font-weight: 700;
-        color: #64748b;
-        letter-spacing: 0.8px;
-        text-transform: uppercase;
-    }}
-    .system-logo {{
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        color: #0f172a;
-    }}
-    .system-logo-badge {{
-        background: linear-gradient(135deg, #1e3a8a, #3b82f6);
-        color: #ffffff;
-        padding: 2px 7px;
-        border-radius: 4px;
-        font-size: 9.5px;
-        font-weight: 800;
-        letter-spacing: 0.5px;
-    }}
-
-    /* Executive Hero Card */
-    .doc-hero-card {{
-        background: linear-gradient(145deg, #0f172a 0%, #1e293b 60%, #1e3a8a 100%);
-        color: #ffffff;
-        border-radius: 8px;
-        padding: 18px 22px;
-        margin-bottom: 16px;
-        page-break-inside: avoid;
-    }}
-    .doc-hero-top {{
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 16px;
-        margin-bottom: 12px;
-    }}
-    .doc-hero-title {{
-        font-size: 19px;
-        font-weight: 800;
-        line-height: 1.3;
-        margin: 0;
-        color: #f8fafc;
-        letter-spacing: -0.2px;
-    }}
-    .doc-hero-badge {{
-        background: rgba(255, 255, 255, 0.15);
-        border: 1px solid rgba(255, 255, 255, 0.3);
-        color: #ffffff;
-        padding: 4px 10px;
-        border-radius: 6px;
-        font-weight: 700;
-        font-size: 11px;
-        white-space: nowrap;
-    }}
-    .doc-meta-grid {{
-        display: grid;
-        grid-template-columns: repeat(4, 1fr);
-        gap: 10px 14px;
-        border-top: 1px solid rgba(255, 255, 255, 0.15);
-        padding-top: 12px;
-        font-size: 10.5px;
-    }}
-    .doc-meta-item {{
+    /* PAGE 1: DEDICATED EXECUTIVE COVER PAGE */
+    .cover-page {{
+        min-height: 254mm;
         display: flex;
         flex-direction: column;
-        gap: 2px;
+        justify-content: space-between;
+        padding: 6mm 4mm 4mm 4mm;
+        page-break-after: always;
+        break-after: page;
     }}
-    .doc-meta-label {{
-        font-size: 8.5px;
-        font-weight: 700;
-        color: #94a3b8;
+    .cover-top-bar {{
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-bottom: 10px;
+        border-bottom: 2px solid #1e3a8a;
+        margin-bottom: 16mm;
+    }}
+    .cover-brand {{
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }}
+    .cover-brand-pill {{
+        background: linear-gradient(135deg, #0f172a, #1e3a8a);
+        color: #ffffff;
+        padding: 4px 10px;
+        border-radius: 5px;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.7px;
         text-transform: uppercase;
-        letter-spacing: 0.6px;
     }}
-    .doc-meta-value {{
-        color: #f1f5f9;
-        font-weight: 600;
-        word-break: break-word;
-    }}
-
-    /* Document Control Box */
-    .doc-control-card {{
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 6px;
-        padding: 10px 14px;
-        margin-bottom: 18px;
-        page-break-inside: avoid;
-    }}
-    .doc-control-title {{
+    .cover-brand-sub {{
         font-size: 10px;
         font-weight: 700;
-        color: #0f172a;
-        margin-bottom: 6px;
+        color: #475569;
+        letter-spacing: 0.6px;
         text-transform: uppercase;
+    }}
+    .cover-class-badge {{
+        font-size: 9.5px;
+        font-weight: 700;
+        color: #1e3a8a;
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+        padding: 3px 10px;
+        border-radius: 999px;
         letter-spacing: 0.5px;
     }}
-    .doc-control-table {{
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 9.5px;
+
+    .cover-hero {{
+        background: linear-gradient(145deg, #0f172a 0%, #172554 55%, #1e3a8a 100%);
+        color: #ffffff;
+        border-radius: 12px;
+        padding: 26px 28px;
+        margin-bottom: 12mm;
+        border-left: 6px solid #38bdf8;
     }}
-    .doc-control-table th {{
-        background: #e2e8f0;
-        color: #334155;
+    .cover-doc-type {{
+        display: inline-block;
+        background: rgba(56, 189, 248, 0.18);
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        color: #bae6fd;
+        padding: 4px 12px;
+        border-radius: 999px;
+        font-size: 10.5px;
         font-weight: 700;
-        padding: 4px 8px;
-        text-align: left;
-        border: 1px solid #cbd5e1;
+        letter-spacing: 0.5px;
+        text-transform: uppercase;
+        margin-bottom: 12px;
     }}
-    .doc-control-table td {{
-        padding: 4px 8px;
-        border: 1px solid #cbd5e1;
-        color: #334155;
+    .cover-title {{
+        font-family: 'Prompt', 'Sarabun', sans-serif;
+        font-size: 24px;
+        font-weight: 700;
+        line-height: 1.3;
+        color: #ffffff;
+        margin: 0 0 8px 0;
+        background: none;
+        border: none;
+        padding: 0;
+    }}
+    .cover-subtitle {{
+        font-size: 14px;
+        font-weight: 500;
+        color: #cbd5e1;
+        margin: 0 0 18px 0;
+    }}
+    .cover-project-line {{
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: #f8fafc;
+        background: rgba(255, 255, 255, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        padding: 6px 14px;
+        border-radius: 8px;
     }}
 
-    /* Body Typography */
-    .doc-body {{
-        margin-top: 8px;
+    .cover-meta-card {{
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        overflow: hidden;
+        margin-bottom: 10mm;
     }}
-    h1 {{
-        color: #0f2744;
-        font-size: 14.5px;
+    .cover-meta-head {{
+        background: #f1f5f9;
+        color: #0f172a;
+        font-size: 10.5px;
         font-weight: 800;
+        padding: 8px 14px;
+        border-bottom: 1px solid #cbd5e1;
+        letter-spacing: 0.4px;
+        text-transform: uppercase;
+    }}
+    .cover-meta-grid {{
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        background: #ffffff;
+    }}
+    .cover-meta-cell {{
+        padding: 10px 14px;
+        border-bottom: 1px solid #e2e8f0;
+        border-right: 1px solid #e2e8f0;
+    }}
+    .cover-meta-cell:nth-child(2n) {{ border-right: none; }}
+    .cover-meta-cell:nth-last-child(-n+2) {{ border-bottom: none; }}
+    .cover-meta-lbl {{
+        display: block;
+        font-size: 9px;
+        font-weight: 700;
+        color: #64748b;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        margin-bottom: 2px;
+    }}
+    .cover-meta-val {{
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #0f172a;
+    }}
+
+    .cover-signoff-box {{
+        border: 1px solid #cbd5e1;
+        border-radius: 10px;
+        padding: 14px 16px;
+        background: #f8fafc;
+    }}
+    .cover-signoff-title {{
+        font-size: 10.5px;
+        font-weight: 800;
+        color: #0f2744;
+        margin: 0 0 12px 0;
+        text-transform: uppercase;
+        letter-spacing: 0.4px;
+    }}
+    .signoff-grid {{
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 12px 18px;
+    }}
+    .signoff-item {{
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        padding: 10px 12px;
+    }}
+    .signoff-role {{
+        font-size: 10px;
+        font-weight: 700;
+        color: #1e3a8a;
+        margin-bottom: 16px;
+    }}
+    .signoff-line {{
+        border-bottom: 1px dashed #94a3b8;
+        margin-bottom: 5px;
+        height: 10px;
+    }}
+    .signoff-date {{
+        font-size: 9px;
+        color: #64748b;
+    }}
+
+    /* PAGE 2: AUTO-GENERATED MULTI-LEVEL TABLE OF CONTENTS */
+    .toc-page {{
+        page-break-after: always;
+        break-after: page;
+        padding-top: 2mm;
+    }}
+    .toc-header {{
+        border-bottom: 2px solid #1e3a8a;
+        padding-bottom: 10px;
+        margin-bottom: 14px;
+    }}
+    .toc-eyebrow {{
+        font-size: 9px;
+        font-weight: 800;
+        color: #2563eb;
+        letter-spacing: 1px;
+        margin-bottom: 3px;
+    }}
+    .toc-heading {{
+        font-family: 'Prompt', 'Sarabun', sans-serif;
+        font-size: 18px;
+        font-weight: 700;
+        color: #0f172a;
+        margin: 0 0 4px 0;
+        border: none;
+        padding: 0;
+        background: none;
+    }}
+    .toc-sub {{
+        margin: 0;
+        font-size: 10.5px;
+        color: #64748b;
+    }}
+    .toc-list {{
+        list-style: none;
+        margin: 0;
+        padding: 0;
+    }}
+    .toc-item {{
+        margin: 0;
+        padding: 0;
+        break-inside: avoid;
+    }}
+    .toc-link {{
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        text-decoration: none;
+        padding: 4px 6px;
+        border-radius: 4px;
+    }}
+    .toc-lvl-1 .toc-link {{
+        margin-top: 6px;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #0f2744;
+        background: #f8fafc;
+        border-left: 3px solid #2563eb;
+        padding: 5px 8px;
+    }}
+    .toc-lvl-2 .toc-link {{
+        padding-left: 20px;
+        font-size: 10.8px;
+        font-weight: 600;
+        color: #1e293b;
+    }}
+    .toc-lvl-3 .toc-link {{
+        padding-left: 36px;
+        font-size: 10.2px;
+        font-weight: 400;
+        color: #475569;
+    }}
+    .toc-title {{ flex-shrink: 1; }}
+    .toc-leader {{
+        flex: 1;
+        border-bottom: 1px dotted #cbd5e1;
+        min-width: 18px;
+    }}
+
+    /* CONTENT PAGES (PAGE 3+): ENTERPRISE TYPOGRAPHY & TABLES */
+    .doc-body {{ margin-top: 2px; }}
+    .doc-body h1 {{
+        font-family: 'Prompt', 'Sarabun', sans-serif;
+        color: #0f2744;
+        font-size: 15px;
+        font-weight: 700;
         border-left: 4px solid #2563eb;
         background: #f8fafc;
-        padding: 7px 12px;
-        border-radius: 0 4px 4px 0;
-        margin-top: 22px;
+        padding: 8px 13px;
+        border-radius: 0 6px 6px 0;
+        margin-top: 20px;
         margin-bottom: 10px;
         page-break-after: avoid;
+        break-after: avoid;
         page-break-inside: avoid;
     }}
-    h2 {{
+    .doc-body h2 {{
+        font-family: 'Prompt', 'Sarabun', sans-serif;
         color: #1e3a8a;
         font-size: 13px;
         font-weight: 700;
@@ -473,39 +789,50 @@ def build_generic_document_html(doc_name: str, doc_type: str, project_name: str,
         margin-top: 16px;
         margin-bottom: 8px;
         page-break-after: avoid;
+        break-after: avoid;
         page-break-inside: avoid;
     }}
-    h3 {{
-        color: #2563eb;
-        font-size: 11.5px;
+    .doc-body h3 {{
+        color: #1d4ed8;
+        font-size: 11.8px;
         font-weight: 700;
         margin-top: 12px;
         margin-bottom: 5px;
         page-break-after: avoid;
+        break-after: avoid;
         page-break-inside: avoid;
     }}
-    h4 {{
-        color: #475569;
+    .doc-body h4 {{
+        color: #334155;
         font-size: 11px;
         font-weight: 700;
         margin-top: 8px;
-        margin-bottom: 3px;
+        margin-bottom: 4px;
+        page-break-after: avoid;
     }}
-    p {{
+    .doc-body p {{
         margin: 0 0 8px 0;
         color: #1e293b;
-        text-align: justify;
+        text-align: left;
+    }}
+    .doc-body hr {{
+        border: none;
+        border-top: 1px solid #e2e8f0;
+        margin: 14px 0;
     }}
 
-    /* Tables */
+    /* Tables: smooth multi-page flow with repeating dark-navy headers */
     table {{
         width: 100%;
         border-collapse: collapse;
-        margin: 12px 0;
-        font-size: 10px;
-        page-break-inside: avoid;
+        margin: 10px 0 14px 0;
+        font-size: 10.2px;
+        page-break-inside: auto;
+        break-inside: auto;
         background: #ffffff;
     }}
+    thead {{ display: table-header-group; }}
+    tr {{ page-break-inside: avoid; break-inside: avoid; }}
     th {{
         background: #1e3a8a;
         color: #ffffff;
@@ -513,74 +840,54 @@ def build_generic_document_html(doc_name: str, doc_type: str, project_name: str,
         text-align: left;
         padding: 7px 9px;
         border: 1px solid #1e3a8a;
-        font-size: 9.5px;
+        font-size: 9.8px;
     }}
     td {{
         border: 1px solid #cbd5e1;
-        padding: 6px 9px;
+        padding: 6.5px 9px;
         vertical-align: top;
         color: #1e293b;
+        word-break: break-word;
     }}
-    tr:nth-child(even) {{
-        background-color: #f8fafc;
-    }}
+    tbody tr:nth-child(even) {{ background-color: #f8fafc; }}
 
-    /* Lists */
-    ul, ol {{
-        margin: 4px 0 10px 18px;
-        padding: 0;
-    }}
-    li {{
-        margin-bottom: 4px;
-        color: #1e293b;
-    }}
+    ul, ol {{ margin: 4px 0 10px 20px; padding: 0; }}
+    li {{ margin-bottom: 4px; color: #1e293b; }}
 
-    /* Code & Terminal */
     code {{
         background: #f1f5f9;
         color: #0f172a;
-        padding: 2px 5px;
+        padding: 1.5px 5px;
         border-radius: 4px;
         font-family: 'Consolas', 'Courier New', monospace;
-        font-size: 10px;
+        font-size: 9.8px;
         border: 1px solid #e2e8f0;
     }}
     pre {{
         background: #0f172a;
-        color: #38bdf8;
-        padding: 12px 14px;
+        color: #e2e8f0;
+        padding: 11px 14px;
         border-radius: 6px;
         overflow-x: auto;
-        font-size: 10px;
-        line-height: 1.45;
+        font-size: 9.8px;
+        line-height: 1.48;
         border: 1px solid #1e293b;
         page-break-inside: avoid;
         margin: 10px 0;
     }}
-    pre code {{
-        background: none;
-        color: inherit;
-        padding: 0;
-        border: none;
-        font-size: inherit;
-    }}
+    pre code {{ background: none; color: inherit; padding: 0; border: none; font-size: inherit; }}
 
-    /* Blockquotes */
     blockquote {{
-        border-left: 4px solid #3b82f6;
+        border-left: 4px solid #2563eb;
         background: #eff6ff;
         color: #1e40af;
         margin: 10px 0;
         padding: 8px 12px;
-        border-radius: 0 5px 5px 0;
+        border-radius: 0 6px 6px 0;
         page-break-inside: avoid;
     }}
-    blockquote p {{
-        margin: 0;
-        color: #1e40af;
-    }}
+    blockquote p {{ margin: 0; color: #1e40af; }}
 
-    /* Badges */
     .badge {{
         display: inline-block;
         padding: 2px 6px;
@@ -591,60 +898,98 @@ def build_generic_document_html(doc_name: str, doc_type: str, project_name: str,
     }}
     .badge-success {{ background: #dcfce7; color: #15803d; }}
 
-    /* Footer Stamp */
     .doc-footer {{
         margin-top: 24px;
         padding-top: 10px;
-        border-top: 1.5px solid #e2e8f0;
+        border-top: 1.5px solid #cbd5e1;
         display: flex;
         justify-content: space-between;
-        font-size: 8.5px;
-        color: #94a3b8;
+        font-size: 9px;
+        color: #64748b;
         page-break-inside: avoid;
     }}
 </style>
 </head>
 <body>
-    <div class="system-header-bar">
-        <div class="system-logo">
-            <span class="system-logo-badge">QA ENTERPRISE</span>
-            <span>Document Specification Baseline</span>
-        </div>
-        <div>CONFIDENTIAL &bull; SPECIFICATION BASELINE</div>
-    </div>
+    <section class="cover-page">
+        <div>
+            <div class="cover-top-bar">
+                <div class="cover-brand">
+                    <span class="cover-brand-pill">SPECTRA QA</span>
+                    <span class="cover-brand-sub">Enterprise Specification Baseline</span>
+                </div>
+                <span class="cover-class-badge">CONFIDENTIAL &bull; {safe_doc_type}</span>
+            </div>
 
-    <div class="doc-hero-card">
-        <div class="doc-hero-top">
-            <h1 class="doc-hero-title" style="background:none;border:none;padding:0;margin:0;color:#ffffff;">{doc_name}</h1>
-            <div class="doc-hero-badge">{doc_type}</div>
-        </div>
-        <div class="doc-meta-grid">
-            <div class="doc-meta-item">
-                <span class="doc-meta-label">Project</span>
-                <span class="doc-meta-value">{project_name} ({project_code})</span>
+            <div class="cover-hero">
+                <div class="cover-doc-type">{safe_doc_type} SPECIFICATION</div>
+                <h1 class="cover-title">{safe_doc_name}</h1>
+                <p class="cover-subtitle">{safe_doc_subtitle}</p>
+                <div class="cover-project-line">
+                    <span>โครงการ (Project):</span>
+                    <strong>{safe_project}</strong>
+                </div>
             </div>
-            <div class="doc-meta-item">
-                <span class="doc-meta-label">Document Type</span>
-                <span class="doc-meta-value">{doc_type}</span>
-            </div>
-            <div class="doc-meta-item">
-                <span class="doc-meta-label">Version</span>
-                <span class="doc-meta-value">Version {doc_version}</span>
-            </div>
-            <div class="doc-meta-item">
-                <span class="doc-meta-label">Baseline Date</span>
-                <span class="doc-meta-value">{effective_date}</span>
-            </div>
-        </div>
-    </div>
 
-    <div class="doc-body">
-        {rendered_markdown}
-    </div>
+            <div class="cover-meta-card">
+                <div class="cover-meta-head">ข้อมูลควบคุมเอกสาร (Document Information)</div>
+                <div class="cover-meta-grid">
+                    <div class="cover-meta-cell">
+                        <span class="cover-meta-lbl">Document Name / Code</span>
+                        <span class="cover-meta-val">{safe_doc_name}</span>
+                    </div>
+                    <div class="cover-meta-cell">
+                        <span class="cover-meta-lbl">Version</span>
+                        <span class="cover-meta-val">Version {safe_version}</span>
+                    </div>
+                    <div class="cover-meta-cell">
+                        <span class="cover-meta-lbl">Baseline Date</span>
+                        <span class="cover-meta-val">{safe_date}</span>
+                    </div>
+                    <div class="cover-meta-cell">
+                        <span class="cover-meta-lbl">Prepared By</span>
+                        <span class="cover-meta-val">{safe_author}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="cover-signoff-box">
+            <div class="cover-signoff-title">การตรวจสอบและอนุมัติเอกสาร (Document Approval &amp; Sign-Off)</div>
+            <div class="signoff-grid">
+                <div class="signoff-item">
+                    <div class="signoff-role">Business Analyst / ผู้จัดทำ</div>
+                    <div class="signoff-line"></div>
+                    <div class="signoff-date">วันที่ (Date): ........ / ........ / ................</div>
+                </div>
+                <div class="signoff-item">
+                    <div class="signoff-role">Quality Assurance / ผู้ตรวจสอบ</div>
+                    <div class="signoff-line"></div>
+                    <div class="signoff-date">วันที่ (Date): ........ / ........ / ................</div>
+                </div>
+                <div class="signoff-item">
+                    <div class="signoff-role">Product Owner / Project Manager</div>
+                    <div class="signoff-line"></div>
+                    <div class="signoff-date">วันที่ (Date): ........ / ........ / ................</div>
+                </div>
+                <div class="signoff-item">
+                    <div class="signoff-role">Customer Approved / ผู้อนุมัติลูกค้า</div>
+                    <div class="signoff-line"></div>
+                    <div class="signoff-date">วันที่ (Date): ........ / ........ / ................</div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    {toc_html}
+
+    <main class="doc-body">
+        {cleaned_body_html}
+    </main>
 
     <div class="doc-footer">
-        <div>Spectra QA Platform &bull; Document Management Baseline</div>
-        <div>Baseline Date &bull; {effective_date}</div>
+        <div>{safe_doc_name} &bull; {safe_project} &bull; Version {safe_version}</div>
+        <div>Baseline Date: {safe_date}</div>
     </div>
 </body>
 </html>"""
@@ -1643,23 +1988,26 @@ The user has provided the following specific guidelines, scenarios, or custom in
         refinement_section = ""
         is_refinement = bool(source_markdown and source_markdown.strip())
         if is_refinement:
+            clean_source_md = strip_ocr_page_artifacts(source_markdown.strip())
             refinement_section = f"""
 # ==============================================================================
 # REFINEMENT & SURGICAL CORRECTION MODE (TARGETED AUDIT FIXES FOR 100% PASS)
 # ==============================================================================
 You are performing a SURGICAL REFINEMENT of an existing baseline document that underwent QA Consult audit.
 Your primary directives:
-1. PRESERVE 100% of all existing valid sections, architecture, test cases, and requirements from the baseline document below. DO NOT discard, summarize, or dilute valid content.
-2. RESOLVE EVERY SINGLE finding and failed Exit Criteria item listed in "Additional User Prompt & Specific Requirements" above with concrete, verifiable fixes directly inside the relevant sections.
-3. MANDATORY SECTION 1 (DOCUMENT CONTROL) & SECTION 1.2 (REVISION HISTORY & AUDIT RESOLUTION LOG):
-   - Increment the version number (e.g., 1.1.0 or next version) and document EVERY resolved finding in the Audit Resolution Log table mapping Finding -> Section Fixed -> Status: Closed (100%).
+1. PRESERVE 100% of all existing valid sections, Req IDs (e.g., REQ0001, REQ0002...), tables, structure, and domain content from the baseline document below. DO NOT discard, summarize, renumber, or dilute valid content!
+2. RESOLVE EVERY SINGLE finding and failed Exit Criteria item listed in "Additional User Prompt & Specific Requirements" above with concrete, verifiable fixes directly inside the relevant sections, and ADD genuinely missing sections neatly at their logical position.
+3. CLEAN PUBLISHING OUTPUT (STRICTLY FORBIDDEN ARTIFACTS):
+   - NEVER output raw OCR markers (`--- [หน้า N] ---`, `--- [หน้า N | ...] ---`, `=== แผนผังโครงสร้างหน้าเอกสาร ===`) or raw PDF footers (`Page 4 of 48 Template v2.0 ...`) or repeated running company banners.
+   - DO NOT write a crushed single-line Table of Contents or duplicate Cover Page title blocks — the PDF publishing engine automatically renders a dedicated Executive Cover Page, Sign-Off Block, and Multi-Level Table of Contents from your `#`, `##`, `###` headings!
+   - Start cleanly at `# 1. ข้อมูลทั่วไปของเอกสารและโครงการ (General Information)` (with Section `1.1 ตารางข้อมูลควบคุมเอกสาร` and `1.2 ตารางประวัติการแก้ไขและบันทึกการปิดประเด็น Audit`), followed by the preserved and refined original sections in clean Markdown headings and tables.
 4. SELF-VERIFICATION BEFORE OUTPUT:
    - Verify ZERO Critical/High findings remain.
    - Verify EVERY mandatory item in the Active Exit Criteria Checklist below is satisfied.
    - Verify ZERO placeholders (`[TBD]`, `[Insert]`, `...`) and ZERO LaTeX `$` symbols.
 
 ### ORIGINAL BASELINE DOCUMENT TO REFINE:
-{source_markdown.strip()[:65000]}
+{clean_source_md[:140000]}
 """
         
         # 3. Call Gemini
@@ -2688,8 +3036,15 @@ You MUST analyze, cross-reference, and synthesize ALL provided Project Knowledge
                 doc_version=doc_version, doc_author=doc_author, doc_date=doc_date
             )
 
-        # Render PDF
-        render_html_to_pdf(html_body, pdf_file_path)
+        # Render PDF with crisp running headers and page numbers
+        pdf_header_title = f"{doc_name} | {project_name} ({project_code})" if (project_code and project_code != "-") else f"{doc_name} | {project_name}"
+        pdf_footer_left = f"Spectra QA Enterprise • {doc_type} • Version {locals().get('doc_version', locals().get('version_val', '1.0.0'))}"
+        render_html_to_pdf(
+            html_body,
+            pdf_file_path,
+            header_title=pdf_header_title,
+            footer_left=pdf_footer_left,
+        )
 
         # 6. Update DB with file_url (Excel for Test Case / PDF for others), pdf_url (PDF), markdown_content
         cursor.execute("SELECT status FROM qa_generated_documents WHERE id = %s::uuid", (gen_id,))

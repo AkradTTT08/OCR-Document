@@ -434,7 +434,14 @@ def download_generated_document(doc_id):
         
         download_format = request.args.get('format', 'pdf').lower() # 'pdf', 'excel', 'xlsx', 'md'
         
-        cursor.execute("SELECT file_url, pdf_url, doc_name, markdown_content, doc_type FROM qa_generated_documents WHERE id = %s::uuid", (doc_id,))
+        cursor.execute("""
+            SELECT g.file_url, g.pdf_url, g.doc_name, g.markdown_content, g.doc_type,
+                   COALESCE(p.project_name, 'Project Document') AS project_name,
+                   COALESCE(p.project_code, '-') AS project_code
+            FROM qa_generated_documents g
+            LEFT JOIN projects p ON g.project_id = p.project_id
+            WHERE g.id = %s::uuid
+        """, (doc_id,))
         row = cursor.fetchone()
         cursor.close()
         conn.close()
@@ -442,7 +449,7 @@ def download_generated_document(doc_id):
         if not row:
             return jsonify({'error': 'Document not found'}), 404
             
-        excel_path, pdf_path, doc_name, markdown_content, doc_type = row
+        excel_path, pdf_path, doc_name, markdown_content, doc_type, project_name, project_code = row
         safe_name = "".join([c if c.isalnum() or c in (' ', '_', '-') else '_' for c in (doc_name or 'Document')]).strip().replace(' ', '_')
         
         if download_format in ['excel', 'xlsx']:
@@ -474,19 +481,50 @@ def download_generated_document(doc_id):
             )
         else: # Default: pdf
             file_path = pdf_path
-            # If pdf_path is missing or not found on disk, generate on-the-fly using System Template
-            if not file_path or not os.path.exists(file_path):
+            import agent_6_doc_creator as _doc_mod
+            template_mtime = os.path.getmtime(_doc_mod.__file__) if os.path.exists(_doc_mod.__file__) else 0
+            force_rebuild = str(request.args.get('rebuild', '')).lower() in ('1', 'true', 'yes')
+            is_stale_pdf = bool(
+                file_path
+                and os.path.exists(file_path)
+                and markdown_content
+                and markdown_content.strip()
+                and os.path.getmtime(file_path) < template_mtime
+            )
+            # Generate or transparently refresh stale PDFs with the latest Executive Cover + Auto-TOC layout
+            if not file_path or not os.path.exists(file_path) or force_rebuild or is_stale_pdf:
                 if markdown_content and markdown_content.strip():
-                    from agent_6_doc_creator import render_html_to_pdf, simple_markdown_to_html, build_generic_document_html
+                    from agent_6_doc_creator import (
+                        render_html_to_pdf,
+                        simple_markdown_to_html,
+                        build_generic_document_html,
+                        sanitize_engineering_markdown,
+                        extract_document_metadata,
+                    )
                     import uuid
                     import datetime
                     upload_dir = os.path.join(os.getcwd(), 'uploads', 'qa_generated')
                     os.makedirs(upload_dir, exist_ok=True)
                     gen_pdf_path = os.path.join(upload_dir, f"{safe_name}_{uuid.uuid4().hex[:6]}.pdf")
                     today_str = datetime.datetime.now().strftime("%d/%m/%Y")
-                    rendered_body = simple_markdown_to_html(markdown_content)
-                    html_content = build_generic_document_html(doc_name, doc_type or "Document", "QA Project", "-", "Standard QA Framework", today_str, rendered_body)
-                    if render_html_to_pdf(html_content, gen_pdf_path) and os.path.exists(gen_pdf_path):
+                    clean_md = sanitize_engineering_markdown(markdown_content)
+                    doc_ver, doc_auth, doc_dt = extract_document_metadata(clean_md)
+                    rendered_body = simple_markdown_to_html(clean_md)
+                    html_content = build_generic_document_html(
+                        doc_name,
+                        doc_type or "Document",
+                        project_name or "Project Document",
+                        project_code or "-",
+                        "Standard QA Framework",
+                        today_str,
+                        rendered_body,
+                        doc_version=doc_ver,
+                        doc_author=doc_auth,
+                        doc_date=doc_dt,
+                    )
+                    header_title = f"{doc_name} | {project_name} ({project_code})" if (project_code and project_code != "-") else f"{doc_name} | {project_name}"
+                    footer_left = f"Spectra QA Enterprise • {doc_type or 'Document'} • Version {doc_ver}"
+                    if render_html_to_pdf(html_content, gen_pdf_path, header_title=header_title, footer_left=footer_left) and os.path.exists(gen_pdf_path):
                         file_path = gen_pdf_path
                         try:
                             c2 = get_db_connection()
@@ -495,7 +533,7 @@ def download_generated_document(doc_id):
                             c2.commit()
                             cur2.close()
                             c2.close()
-                        except:
+                        except Exception:
                             pass
             
             if not file_path or not os.path.exists(file_path):
