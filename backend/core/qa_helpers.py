@@ -341,17 +341,120 @@ def _split_text_into_logical_pages(raw_text: str, filename: str = "", chunk_size
     return annotate_pages_with_roles(pages)
 
 
+def _extract_candidate_snippets_for_finding(f: dict) -> list[str]:
+    """
+    Extract exact searchable phrases/words from found_incorrect AND quoted strings inside issue
+    (e.g. 'รหัสสมาตรฐานสากล' from \"พบคำผิด 'รหัสสมาตรฐานสากล'\") so page verification and
+    highlighting never miss the real target word.
+    """
+    candidates = []
+    seen = set()
+
+    def _push(val: str):
+        s = re.sub(r'^[\"\'\`“”‘’\s]+|[\"\'\`“”‘’\s]+$', '', str(val or '')).strip()
+        if not s or len(s) < 2 or s.lower() in ("-", "ไม่มี", "n/a", "ไม่ระบุ", "none", "null"):
+            return
+        # Remove leading labels like "คำผิด:" or "พบ:"
+        s_clean = re.sub(r'^(?:คำผิด|คำที่ผิด|ข้อความในเอกสาร|พบข้อความ|พบคำผิด|ข้อความ)\s*[:\-]\s*', '', s).strip()
+        if s_clean and s_clean.lower() not in seen:
+            seen.add(s_clean.lower())
+            candidates.append(s_clean)
+
+    raw_wrong = str(f.get("found_incorrect") or "").strip()
+    if raw_wrong:
+        _push(raw_wrong)
+        # Also extract quoted phrases inside found_incorrect (e.g. "พบ 'รหัสสมาตรฐานสากล' ควรเป็น ...")
+        for qm in re.findall(r'[\"\'“”‘’`]([^\"\'“”‘’`]{2,120})[\"\'“”‘’`]', raw_wrong):
+            _push(qm)
+        # Split on arrows like "รหัสสมาตรฐานสากล -> รหัสมาตรฐานสากล" and take the left side (actual wrong text)
+        if any(sep in raw_wrong for sep in ("->", "→", "ควรเป็น", "(ควรเป็น")):
+            left_part = re.split(r'(?:->|→|\(ควรเป็น|ควรเป็น)', raw_wrong, maxsplit=1)[0]
+            _push(left_part)
+
+    raw_issue = str(f.get("issue") or "").strip()
+    if raw_issue:
+        for qm in re.findall(r'[\"\'“”‘’`]([^\"\'“”‘’`]{2,120})[\"\'“”‘’`]', raw_issue):
+            _push(qm)
+
+    return candidates
+
+
+def _filter_ocr_artifact_typo_findings(qa_findings: list[dict], pages_list: list[dict]) -> list[dict]:
+    """
+    Guard against false-positive spelling/typo findings caused by Vision OCR hallucinating a typo
+    (e.g. 'รหัสสมาตรฐานสากล') when the PDF's own native embedded text actually contains the exact
+    correct spelling ('รหัสมาตรฐานสากล').
+    """
+    if not qa_findings or not pages_list:
+        return qa_findings or []
+
+    all_native_norm = " ".join(
+        re.sub(r'\s+', ' ', (p.get("native_text") or "")).lower()
+        for p in pages_list
+        if p.get("native_text")
+    )
+    if not all_native_norm.strip():
+        return qa_findings
+
+    filtered = []
+    for f in qa_findings:
+        if not isinstance(f, dict):
+            filtered.append(f)
+            continue
+        ct_issue_low = f"{f.get('check_type') or ''} {f.get('issue') or ''}".lower()
+        is_typo_finding = any(k in ct_issue_low for k in ["คำผิด", "สะกด", "typo", "spelling", "พิมพ์ผิด", "วรรณยุกต์"])
+        if not is_typo_finding:
+            filtered.append(f)
+            continue
+
+        wrong_cands = _extract_candidate_snippets_for_finding(f)
+        correct_raw = str(f.get("correct_value") or "").strip()
+        correct_cands = [re.sub(r'^[\"\'\`“”‘’\s]+|[\"\'\`“”‘’\s]+$', '', correct_raw).strip()]
+        for qm in re.findall(r'[\"\'“”‘’`]([^\"\'“”‘’`]{2,120})[\"\'“”‘’`]', correct_raw):
+            correct_cands.append(qm.strip())
+        correct_cands = [c for c in correct_cands if len(c) >= 3]
+
+        # Check target page's native text first, then full document native text
+        pn = f.get("page_number")
+        page_native = ""
+        if pn and str(pn).isdigit():
+            for p in pages_list:
+                if int(p.get("page_number") or 0) == int(pn):
+                    page_native = re.sub(r'\s+', ' ', (p.get("native_text") or "")).lower()
+                    break
+        native_pool = page_native if page_native else all_native_norm
+
+        wrong_in_native = any(re.sub(r'\s+', ' ', wc).lower() in native_pool for wc in wrong_cands if len(wc) >= 3)
+        correct_in_native = any(re.sub(r'\s+', ' ', cc).lower() in native_pool for cc in correct_cands)
+
+        if correct_in_native and not wrong_in_native and wrong_cands:
+            logger.info(
+                f"Filtered false-positive OCR typo finding (PDF native text is already correct): "
+                f"wrong={wrong_cands[0]!r}, correct={correct_cands[0]!r}"
+            )
+            continue
+        filtered.append(f)
+    return filtered
+
+
 def _attach_finding_pages(qa_findings: list[dict], pages_list: list[dict]) -> list[dict]:
-    """Deterministically resolve page_number, page_label, and highlight_snippet for every QA finding."""
+    """
+    Deterministically resolve AND VERIFY page_number, page_label, and highlight_snippet for every QA finding.
+    Crucially, even when the AI cites a page number (e.g. 'หน้า 10' due to off-by-1 PDF cover offset),
+    we verify whether the quoted/incorrect snippet actually appears on that page — if not, we search
+    neighboring pages (±1, ±2) first and auto-correct to the true page where the text lives!
+    """
     import re
     if not qa_findings or not isinstance(qa_findings, list):
         return []
     total = len(pages_list)
     page_by_num = {int(p["page_number"]): p for p in pages_list if p.get("page_number")}
+    max_pn = max(page_by_num.keys(), default=max(total, 1))
     norm_pages = [
         (int(p["page_number"]), p.get("label") or f"หน้า {p['page_number']}", re.sub(r'\s+', ' ', (p.get("text") or "")).lower())
         for p in pages_list
     ]
+    norm_text_by_num = {pn: ntext for pn, _, ntext in norm_pages}
 
     def _extract_page_num_from_text(val):
         if not val:
@@ -359,66 +462,111 @@ def _attach_finding_pages(qa_findings: list[dict], pages_list: list[dict]) -> li
         m = re.search(r'(?:หน้า|page|p\.)\s*[:#]?\s*(\d+)', str(val), re.I)
         if m:
             n = int(m.group(1))
-            if 1 <= n <= max(total, 1):
+            if 1 <= n <= max_pn:
                 return n
         return None
+
+    def _find_best_page_for_snippets(cands: list[str], claimed_pn: int | None):
+        """Return (matched_page_num, matched_snippet) prioritizing exact matches & proximity to claimed_pn."""
+        if not cands:
+            return None, ""
+        # Order pages: claimed_pn first, then ±1, ±2, then remaining pages in ascending order
+        if claimed_pn and claimed_pn in norm_text_by_num:
+            ordered_pns = sorted(
+                norm_text_by_num.keys(),
+                key=lambda p: (0 if p == claimed_pn else (1 if abs(p - claimed_pn) <= 2 else 2), abs(p - claimed_pn), p)
+            )
+        else:
+            ordered_pns = sorted(norm_text_by_num.keys())
+
+        # Pass 1: Exact substring match on candidate snippets (preferring claimed page, then ±1..2, then rest)
+        for cand in cands:
+            norm_cand = re.sub(r'\s+', ' ', cand).lower()
+            if len(norm_cand) < 3:
+                continue
+            for pn in ordered_pns:
+                if norm_cand in norm_text_by_num[pn]:
+                    return pn, cand
+
+        # Pass 2: Sub-clause match for long snippets (>= 12 chars)
+        for cand in cands:
+            norm_cand = re.sub(r'\s+', ' ', cand).lower()
+            if len(norm_cand) < 12:
+                continue
+            parts = [pt.strip() for pt in re.split(r'[,;\n\|/()]+', norm_cand) if len(pt.strip()) >= 8]
+            parts.sort(key=len, reverse=True)
+            for pt in parts[:4]:
+                for pn in ordered_pns:
+                    if pt in norm_text_by_num[pn]:
+                        return pn, pt
+
+        # Pass 3: Token overlap match (only if claimed_pn was None)
+        if claimed_pn is None:
+            norm_snip = re.sub(r'\s+', ' ', cands[0]).lower()
+            tokens = [t for t in re.findall(r'[a-zA-Z0-9\u0E00-\u0E7F]{3,}', norm_snip) if len(t) >= 3][:10]
+            if len(tokens) >= 2:
+                best_pn, best_score = None, 0
+                for pn in ordered_pns:
+                    ntext = norm_text_by_num[pn]
+                    hits = sum(1 for t in tokens if t in ntext)
+                    if hits > best_score and hits >= max(2, len(tokens) // 2):
+                        best_score = hits
+                        best_pn = pn
+                if best_pn is not None:
+                    return best_pn, cands[0]
+
+        return None, ""
 
     enriched = []
     for idx, raw_f in enumerate(qa_findings):
         f = dict(raw_f) if isinstance(raw_f, dict) else {"issue": str(raw_f)}
         f["finding_index"] = idx
 
-        resolved_page = None
+        claimed_page = None
         raw_pn = f.get("page_number")
-        if isinstance(raw_pn, int) and 1 <= raw_pn <= total:
-            resolved_page = raw_pn
+        if isinstance(raw_pn, int) and 1 <= raw_pn <= max_pn:
+            claimed_page = raw_pn
         elif isinstance(raw_pn, str) and raw_pn.strip().isdigit():
             cand = int(raw_pn.strip())
-            if 1 <= cand <= total:
-                resolved_page = cand
+            if 1 <= cand <= max_pn:
+                claimed_page = cand
 
-        if resolved_page is None:
-            resolved_page = _extract_page_num_from_text(f.get("document_page")) or _extract_page_num_from_text(f.get("issue"))
+        if claimed_page is None:
+            claimed_page = (
+                _extract_page_num_from_text(f.get("location"))
+                or _extract_page_num_from_text(f.get("document_page"))
+                or _extract_page_num_from_text(f.get("issue"))
+            )
 
-        if resolved_page is None and f.get("document_page"):
+        if claimed_page is None and f.get("document_page"):
             dp_low = str(f.get("document_page")).lower()
             for pn, lbl, _ in norm_pages:
                 clean_lbl = lbl.replace("Sheet:", "").strip().lower()
                 if clean_lbl and len(clean_lbl) >= 2 and clean_lbl in dp_low:
-                    resolved_page = pn
+                    claimed_page = pn
                     break
 
-        snippet = str(f.get("found_incorrect") or "").strip()
-        clean_snippet = re.sub(r'^[\"\'\`“”]+|[\"\'\`“”]+$', '', snippet).strip()
-        if clean_snippet in ("-", "ไม่มี", "N/A", "n/a", "ไม่ระบุ"):
-            clean_snippet = ""
+        cands = _extract_candidate_snippets_for_finding(f)
+        matched_page, matched_snippet = _find_best_page_for_snippets(cands, claimed_page)
 
-        if resolved_page is None and clean_snippet and len(clean_snippet) >= 4:
-            norm_snip = re.sub(r'\s+', ' ', clean_snippet).lower()
-            for pn, _, ntext in norm_pages:
-                if norm_snip in ntext:
-                    resolved_page = pn
-                    break
-            if resolved_page is None and len(norm_snip) >= 12:
-                parts = [pt.strip() for pt in re.split(r'[,;\n\|/()]+', norm_snip) if len(pt.strip()) >= 8]
-                parts.sort(key=len, reverse=True)
-                for pt in parts[:4]:
-                    for pn, _, ntext in norm_pages:
-                        if pt in ntext:
-                            resolved_page = pn
-                            break
-                    if resolved_page is not None:
-                        break
-            if resolved_page is None:
-                tokens = [t for t in re.findall(r'[a-zA-Z0-9\u0E00-\u0E7F]{3,}', norm_snip) if len(t) >= 3][:10]
-                if len(tokens) >= 2:
-                    best_pn, best_score = None, 0
-                    for pn, _, ntext in norm_pages:
-                        hits = sum(1 for t in tokens if t in ntext)
-                        if hits > best_score and hits >= max(2, len(tokens) // 2):
-                            best_score = hits
-                            best_pn = pn
-                    resolved_page = best_pn
+        resolved_page = claimed_page
+        if matched_page is not None:
+            if claimed_page is not None and matched_page != claimed_page:
+                logger.info(
+                    f"Auto-corrected off-by-{abs(matched_page - claimed_page)} finding page: "
+                    f"หน้า {claimed_page} -> หน้า {matched_page} (matched snippet: {matched_snippet!r})"
+                )
+                # Update stale page number inside location / document_page if present
+                for loc_key in ("location", "document_page"):
+                    if f.get(loc_key):
+                        f[loc_key] = re.sub(
+                            rf'(หน้า\s*){claimed_page}\b',
+                            rf'\g<1>{matched_page}',
+                            str(f[loc_key])
+                        )
+            resolved_page = matched_page
+
+        clean_snippet = matched_snippet or (cands[0] if cands else "")
 
         f["page_number"] = resolved_page
         if resolved_page and resolved_page in page_by_num:
@@ -431,6 +579,136 @@ def _attach_finding_pages(qa_findings: list[dict], pages_list: list[dict]) -> li
         f["highlight_snippet"] = clean_snippet
         enriched.append(f)
     return enriched
+
+
+def attach_page_highlight_boxes(pages_list: list[dict], qa_findings: list[dict], page_boxes_map: dict | None = None) -> list[dict]:
+    """
+    Compute normalized [0..1] highlight overlay rectangles (`highlight_boxes`) on every page image
+    for each finding on that page.
+    - Uses real PDFium line bounding boxes when available (pixel-accurate overlay on PDF image!)
+    - Falls back to proportional text-line position when no PDFium boxes exist (scanned/legacy docs)
+    """
+    if not pages_list:
+        return pages_list or []
+
+    findings_by_page = {}
+    for f in (qa_findings or []):
+        pn = f.get("page_number")
+        if pn and str(pn).isdigit():
+            findings_by_page.setdefault(int(pn), []).append(f)
+
+    boxes_lookup = page_boxes_map if isinstance(page_boxes_map, dict) else {}
+
+    for p in pages_list:
+        pn = int(p.get("page_number") or 0)
+        p_findings = findings_by_page.get(pn, [])
+        if not p_findings:
+            p["highlight_boxes"] = []
+            continue
+
+        line_boxes = p.get("line_boxes") or boxes_lookup.get(str(pn)) or boxes_lookup.get(pn) or []
+        page_lines = [ln for ln in (p.get("text") or "").splitlines() if ln.strip()]
+        total_lines = max(len(page_lines), 1)
+        hl_boxes = []
+
+        for f in p_findings:
+            f_idx = f.get("finding_index", 0)
+            sev = str(f.get("severity") or "info").lower()
+            cands = _extract_candidate_snippets_for_finding(f)
+            if f.get("highlight_snippet") and f["highlight_snippet"] not in cands:
+                cands.insert(0, f["highlight_snippet"])
+
+            matched_box = None
+            matched_snippet_str = cands[0] if cands else (f.get("issue") or "")
+
+            # 1) Try matching against real PDFium line boxes
+            if line_boxes and cands:
+                for cand in cands:
+                    norm_c = re.sub(r'\s+', ' ', cand).lower()
+                    if len(norm_c) < 2:
+                        continue
+                    for lb in line_boxes:
+                        lb_txt = re.sub(r'\s+', ' ', str(lb.get("text") or "")).lower()
+                        pos = lb_txt.find(norm_c)
+                        if pos >= 0:
+                            # Refine horizontal sub-box proportionally along the line width
+                            lb_len = max(len(lb_txt), 1)
+                            sub_x = float(lb["x"]) + float(lb["w"]) * (pos / lb_len)
+                            sub_w = max(0.06, float(lb["w"]) * (len(norm_c) / lb_len) + 0.015)
+                            sub_x = max(0.01, min(0.95, sub_x - 0.005))
+                            sub_w = min(1.0 - sub_x - 0.01, sub_w)
+                            matched_box = {
+                                "x": round(sub_x, 4),
+                                "y": round(max(0.0, float(lb["y"]) - 0.004), 4),
+                                "w": round(sub_w, 4),
+                                "h": round(min(0.14, max(0.022, float(lb["h"]) + 0.008)), 4),
+                                "exact": True
+                            }
+                            matched_snippet_str = cand
+                            break
+                    if matched_box:
+                        break
+
+                # Token-overlap fallback on PDFium line boxes
+                if not matched_box:
+                    tokens = [t for t in re.findall(r'[a-zA-Z0-9\u0E00-\u0E7F]{3,}', " ".join(cands).lower())][:8]
+                    if tokens:
+                        best_lb, best_hits = None, 0
+                        for lb in line_boxes:
+                            lb_txt = str(lb.get("text") or "").lower()
+                            hits = sum(1 for t in tokens if t in lb_txt)
+                            if hits > best_hits:
+                                best_hits = hits
+                                best_lb = lb
+                        if best_lb and best_hits >= 1:
+                            matched_box = {
+                                "x": round(float(best_lb["x"]), 4),
+                                "y": round(max(0.0, float(best_lb["y"]) - 0.004), 4),
+                                "w": round(max(0.08, float(best_lb["w"])), 4),
+                                "h": round(min(0.14, max(0.024, float(best_lb["h"]) + 0.008)), 4),
+                                "exact": True
+                            }
+
+            # 2) Proportional text-line fallback (for legacy/scanned pages without PDFium boxes)
+            if not matched_box and page_lines and cands:
+                for cand in cands:
+                    norm_c = re.sub(r'\s+', ' ', cand).lower()
+                    if len(norm_c) < 2:
+                        continue
+                    for l_idx, ln in enumerate(page_lines):
+                        ln_low = re.sub(r'\s+', ' ', ln).lower()
+                        pos = ln_low.find(norm_c)
+                        if pos >= 0:
+                            est_y = 0.09 + (l_idx / total_lines) * 0.80
+                            ln_len = max(len(ln_low), 1)
+                            est_x = 0.08 + 0.82 * (pos / ln_len)
+                            est_w = max(0.12, min(0.84 - (est_x - 0.08), 0.82 * (len(norm_c) / ln_len) + 0.04))
+                            matched_box = {
+                                "x": round(max(0.06, min(0.84, est_x)), 4),
+                                "y": round(max(0.06, min(0.90, est_y)), 4),
+                                "w": round(min(0.88, est_w), 4),
+                                "h": 0.036,
+                                "exact": False
+                            }
+                            matched_snippet_str = cand
+                            break
+                    if matched_box:
+                        break
+
+            if matched_box:
+                hl_boxes.append({
+                    **matched_box,
+                    "finding_index": f_idx,
+                    "severity": sev,
+                    "issue": str(f.get("issue") or "")[:140],
+                    "snippet": str(matched_snippet_str)[:100]
+                })
+
+        p["highlight_boxes"] = hl_boxes
+        # Don't bloat JSON responses with raw line_boxes array
+        p.pop("line_boxes", None)
+
+    return pages_list
 
 
 def _build_page_issue_summary(qa_findings: list[dict], pages_list: list[dict]) -> dict:

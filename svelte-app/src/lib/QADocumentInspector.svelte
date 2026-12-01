@@ -231,6 +231,103 @@
     return q;
   }
 
+  function extractSearchCandidates(f) {
+    if (!f) return [];
+    const seen = new Set();
+    const out = [];
+    const push = (val) => {
+      const s = String(val || "")
+        .replace(/^["'`“”‘’\s]+|["'`“”‘’\s]+$/g, "")
+        .replace(/^(?:คำผิด|คำที่ผิด|ข้อความในเอกสาร|พบข้อความ|พบคำผิด|ข้อความ)\s*[:\-]\s*/i, "")
+        .trim();
+      if (!s || s.length < 2 || /^(?:-|ไม่มี|n\/a|ไม่ระบุ|none|null)$/i.test(s)) return;
+      const k = s.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(s);
+      }
+    };
+
+    push(f.highlight_snippet);
+    const rawWrong = String(f.found_incorrect || "").trim();
+    if (rawWrong) {
+      push(rawWrong);
+      if (/(?:->|→|\(ควรเป็น|ควรเป็น)/.test(rawWrong)) {
+        push(rawWrong.split(/(?:->|→|\(ควรเป็น|ควรเป็น)/)[0]);
+      }
+      const qRx = /["'“”‘’`]([^"'“”‘’`]{2,120})["'“”‘’`]/g;
+      let qm;
+      while ((qm = qRx.exec(rawWrong)) !== null) push(qm[1]);
+    }
+
+    const rawIssue = String(f.issue || "").trim();
+    if (rawIssue) {
+      const qRx2 = /["'“”‘’`]([^"'“”‘’`]{2,120})["'“”‘’`]/g;
+      let qm2;
+      while ((qm2 = qRx2.exec(rawIssue)) !== null) push(qm2[1]);
+    }
+
+    // Add longer sub-clauses for multi-clause quotes
+    const base = [...out];
+    for (const c of base) {
+      if (c.length >= 14) {
+        const subParts = c
+          .split(/[,;\n|/()]+/)
+          .map(s => s.trim())
+          .filter(s => s.length >= 6)
+          .sort((a, b) => b.length - a.length)
+          .slice(0, 3);
+        subParts.forEach(push);
+      }
+    }
+    return out;
+  }
+
+  $: activePageHighlightBoxes = (() => {
+    if (!activePageObj || selectedPageNumber === "global") return [];
+    if (Array.isArray(activePageObj.highlight_boxes) && activePageObj.highlight_boxes.length > 0) {
+      return activePageObj.highlight_boxes;
+    }
+    // Client-side proportional fallback if server didn't send highlight_boxes
+    if (!activePageFindings || activePageFindings.length === 0) return [];
+    const lines = String(activePageObj.text || "").split(/\r?\n/).filter(l => l.trim());
+    if (lines.length === 0) return [];
+    const totalLines = lines.length;
+    const boxes = [];
+    for (const f of activePageFindings) {
+      const cands = extractSearchCandidates(f);
+      let foundBox = null;
+      for (const cand of cands) {
+        const normC = cand.replace(/\s+/g, " ").toLowerCase();
+        for (let i = 0; i < lines.length; i++) {
+          const lnLow = lines[i].replace(/\s+/g, " ").toLowerCase();
+          const pos = lnLow.indexOf(normC);
+          if (pos >= 0) {
+            const estY = 0.09 + (i / totalLines) * 0.8;
+            const lnLen = Math.max(lnLow.length, 1);
+            const estX = 0.08 + 0.82 * (pos / lnLen);
+            const estW = Math.max(0.12, Math.min(0.84 - (estX - 0.08), 0.82 * (normC.length / lnLen) + 0.04));
+            foundBox = {
+              x: Math.max(0.06, Math.min(0.84, estX)),
+              y: Math.max(0.06, Math.min(0.9, estY)),
+              w: Math.min(0.88, estW),
+              h: 0.036,
+              exact: false,
+              finding_index: f._idx,
+              severity: f._sev,
+              issue: f.issue || "",
+              snippet: cand
+            };
+            break;
+          }
+        }
+        if (foundBox) break;
+      }
+      if (foundBox) boxes.push(foundBox);
+    }
+    return boxes;
+  })();
+
   function buildHighlightedSegments(text, pageFindings) {
     const raw = String(text || "");
     if (!raw) return [];
@@ -240,22 +337,8 @@
 
     const ranges = [];
     for (const f of pageFindings) {
-      const rawQuote = String(f.highlight_snippet || f.found_incorrect || "").trim();
-      const cleaned = rawQuote.replace(/^["'`“”]+|["'`“”]+$/g, "").trim();
-      if (!cleaned || cleaned === "-" || cleaned.length < 2 || /^(ไม่มี|n\/a|ไม่ระบุ)$/i.test(cleaned)) {
-        continue;
-      }
-
-      const candidates = [cleaned];
-      if (cleaned.length >= 14) {
-        const subParts = cleaned
-          .split(/[,;\n|/()]+/)
-          .map(s => s.trim())
-          .filter(s => s.length >= 8)
-          .sort((a, b) => b.length - a.length)
-          .slice(0, 3);
-        candidates.push(...subParts);
-      }
+      const candidates = extractSearchCandidates(f);
+      if (candidates.length === 0) continue;
 
       let matched = false;
       for (const cand of candidates) {
@@ -617,13 +700,34 @@
               </div>
               <div class="image-scroll-canvas">
                 <div class="image-frame-wrapper" style="width: {imageZoom}%;">
-                  <img
-                    src={activePageObj.image_url}
-                    alt={`เอกสาร ${filename} ${activePageObj.label}`}
-                    class="page-preview-img"
-                    loading="lazy"
-                    decoding="async"
-                  />
+                  <div class="page-img-stage-box">
+                    <img
+                      src={activePageObj.image_url}
+                      alt={`เอกสาร ${filename} ${activePageObj.label}`}
+                      class="page-preview-img"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                    {#if activePageHighlightBoxes.length > 0}
+                      <div class="image-hl-overlay-layer" aria-label="ไฮไลต์จุดที่พบข้อผิดพลาดบนภาพหน้าเอกสาร">
+                        {#each activePageHighlightBoxes as box, bIdx (bIdx)}
+                          <button
+                            type="button"
+                            class="img-hl-box sev-{box.severity || 'info'}"
+                            class:active={selectedFindingIndex === box.finding_index}
+                            class:approx={!box.exact}
+                            data-finding-idx={box.finding_index}
+                            style="left: {(box.x * 100).toFixed(2)}%; top: {(box.y * 100).toFixed(2)}%; width: {(box.w * 100).toFixed(2)}%; height: {(box.h * 100).toFixed(2)}%;"
+                            title={`#${Number(box.finding_index) + 1} ${box.issue}${box.snippet ? ` — "${box.snippet}"` : ""}`}
+                            aria-label={`ไฮไลต์จุดผิดพลาด #${Number(box.finding_index) + 1}: ${box.snippet || box.issue}`}
+                            on:click={() => focusFinding(activePageObj.page_number, box.finding_index)}
+                          >
+                            <span class="img-hl-tag">#{Number(box.finding_index) + 1}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
                   {#if activePageFindings.length > 0}
                     <div class="image-error-pin-strip" aria-label="จุดที่ผิดพลาดบนหน้านี้">
                       {#each activePageFindings.slice(0, 4) as ef}
@@ -1300,6 +1404,80 @@
     border-color: rgba(148, 163, 184, 0.32);
     color: #cbd5e1;
   }
+  .page-img-stage-box {
+    position: relative;
+    width: 100%;
+    display: block;
+    line-height: 0;
+  }
+  .image-hl-overlay-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 4;
+  }
+  .img-hl-box {
+    position: absolute;
+    pointer-events: auto;
+    padding: 0;
+    border-radius: 4px;
+    cursor: pointer;
+    background: rgba(239, 68, 68, 0.24);
+    border: 2px solid rgba(239, 68, 68, 0.85);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+  }
+  .img-hl-box.sev-critical,
+  .img-hl-box.sev-high {
+    background: rgba(239, 68, 68, 0.24);
+    border-color: rgba(239, 68, 68, 0.9);
+  }
+  .img-hl-box.sev-medium {
+    background: rgba(245, 158, 11, 0.24);
+    border-color: rgba(245, 158, 11, 0.9);
+  }
+  .img-hl-box.sev-low,
+  .img-hl-box.sev-info {
+    background: rgba(99, 102, 241, 0.24);
+    border-color: rgba(99, 102, 241, 0.9);
+  }
+  .img-hl-box.approx {
+    border-style: dashed;
+  }
+  .img-hl-box:hover,
+  .img-hl-box.active {
+    background: rgba(239, 68, 68, 0.36);
+    box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.55);
+    z-index: 6;
+  }
+  .img-hl-box.sev-medium:hover,
+  .img-hl-box.sev-medium.active {
+    background: rgba(245, 158, 11, 0.36);
+    box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.55);
+  }
+  .img-hl-box.sev-low:hover,
+  .img-hl-box.sev-low.active,
+  .img-hl-box.sev-info:hover,
+  .img-hl-box.sev-info.active {
+    background: rgba(99, 102, 241, 0.36);
+    box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.55);
+  }
+  .img-hl-tag {
+    position: absolute;
+    top: -17px;
+    left: -2px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: #ffffff;
+    background: #dc2626;
+    white-space: nowrap;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  }
+  .img-hl-box.sev-medium .img-hl-tag { background: #d97706; }
+  .img-hl-box.sev-low .img-hl-tag,
+  .img-hl-box.sev-info .img-hl-tag { background: #4f46e5; }
   .doc-inspector-card :is(button, [role="button"], mark):focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
 
   @media (max-width: 1024px) {

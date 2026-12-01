@@ -268,14 +268,76 @@ def _get_gemini_client(key_index: int = 0):
         )
 
 
+def _get_ocr_model_name() -> str:
+    """
+    Resolve the preferred Gemini model for OCR.
+    Supports setting OCR_MODEL in .env independently from GEMINI_MODEL
+    (e.g. OCR_MODEL=gemini-2.5-pro for max accuracy or default gemini-2.5-flash for best cost/speed).
+    """
+    explicit_ocr = (os.environ.get('OCR_MODEL') or '').strip()
+    if explicit_ocr:
+        return explicit_ocr
+    return (os.environ.get('GEMINI_MODEL') or 'gemini-2.5-flash').strip()
+
+
+def _build_ocr_generate_config(model_name: str, max_output_tokens: int = 8192, system_instruction: str = None):
+    """
+    Build deterministic GenerateContentConfig for OCR (temperature=0.0).
+    Disables thinking tokens (thinking_budget=0) on Flash models so OCR is both faster and
+    significantly cheaper without spending paid output tokens on hidden reasoning.
+    """
+    from google.genai import types
+    kwargs = {
+        'temperature': 0.0,
+        'max_output_tokens': max_output_tokens,
+    }
+    if system_instruction:
+        kwargs['system_instruction'] = system_instruction
+    m_low = str(model_name or '').lower()
+    if 'flash' in m_low:
+        try:
+            kwargs['thinking_config'] = types.ThinkingConfig(thinking_budget=0)
+        except Exception:
+            pass
+    return types.GenerateContentConfig(**kwargs)
+
+
+def _slice_pdf_pages_bytes(pdf_bytes: bytes, zero_based_indices: list[int]) -> bytes | None:
+    """
+    Slice specific 0-based pages from a PDF byte stream into a compact standalone PDF in memory
+    using pypdfium2 so we can send Native PDF ('application/pdf') directly to Gemini API.
+    """
+    if not pdf_bytes or not zero_based_indices:
+        return None
+    try:
+        import pypdfium2 as pdfium
+        src = pdfium.PdfDocument(pdf_bytes)
+        try:
+            total = len(src)
+            valid_indices = [i for i in zero_based_indices if 0 <= i < total]
+            if not valid_indices:
+                return None
+            sub = pdfium.PdfDocument.new()
+            try:
+                sub.import_pages(src, pages=valid_indices)
+                buf = io.BytesIO()
+                sub.save(buf)
+                return buf.getvalue()
+            finally:
+                sub.close()
+        finally:
+            src.close()
+    except Exception as slice_err:
+        logger.warning(f"Could not slice PDF pages {zero_based_indices}: {slice_err}")
+        return None
+
+
 def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = None) -> dict:
     """
     สกัดข้อความจากรูปภาพโดยใช้ Google Gemini Vision API (google-genai SDK)
     คืนค่าเป็น Dict: { 'text': str, 'words': list }
     """
-    model_name = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
-    if '3.1' in model_name:
-        model_name = 'gemini-2.5-flash'
+    model_name = _get_ocr_model_name()
     w, h = pil_image.size
 
     lang_hint = {
@@ -348,10 +410,10 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
                                 types.Part.from_bytes(data=img_bytes, mime_type='image/jpeg'),
                                 user_prompt,
                             ],
-                            config=types.GenerateContentConfig(
-                                system_instruction=system_prompt,
-                                temperature=0.1,
+                            config=_build_ocr_generate_config(
+                                current_model,
                                 max_output_tokens=8192,
+                                system_instruction=system_prompt,
                             )
                         )
                         success = True
@@ -368,8 +430,8 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
                                         types.Part.from_bytes(data=img_bytes, mime_type='image/jpeg'),
                                         f"{system_prompt}\n\n{user_prompt}",
                                     ],
-                                    config=types.GenerateContentConfig(
-                                        temperature=0.1,
+                                    config=_build_ocr_generate_config(
+                                        current_model,
                                         max_output_tokens=8192,
                                     )
                                 )
@@ -566,10 +628,58 @@ def ocr_pdf_file(pdf_path: str, dpi: int = 150, lang: str = 'tha+eng', progress_
 
 
 def _normalize_thai_pdf_text(text: str) -> str:
-    """แปลงสระอำแบบแยก (นิคหิต + สระอา) เป็นสระอำมาตรฐาน"""
+    """
+    ทำความสะอาดและเรียงลำดับสระ/วรรณยุกต์ภาษาไทยที่มักเพี้ยนจากการดึง Embedded Text ใน PDF
+    (เช่น นิคหิต+สระอา -> สระอำ, คา้ -> ค้า, รห ัส -> รหัส, ผู้ -> ผู้)
+    เพื่อให้ PDF ดิจิทัลสามารถดึงข้อความได้แม่นยำ 100% โดยไม่ถูกโยนไปทำ Vision OCR จนเกิดคำเพี้ยน
+    """
     if not text:
         return ""
-    return text.replace("\u0e4d\u0e32", "\u0e33")
+    out = text.replace("\u0e4d\u0e32", "\u0e33")
+    # ลบช่องว่างหลุดระหว่างพยัญชนะไทยกับสระบน/ล่าง/วรรณยุกต์ เช่น 'รห ัส' -> 'รหัส', 'ข ้อมูล' -> 'ข้อมูล'
+    out = re.sub(r"([\u0e01-\u0e2e])[ \t]+([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])", r"\1\2", out)
+    # สลับวรรณยุกต์ที่ไปเกาะหลังสระอา เช่น 'คา้' -> 'ค้า', 'หนา้' -> 'หน้า', 'กา้' -> 'ก้า'
+    out = re.sub(r"([\u0e01-\u0e2e])\u0e32([\u0e48-\u0e4c])", "\\1\\2\u0e32", out)
+    # สลับวรรณยุกต์ที่มาก่อนสระบน/ล่าง เช่น 'ผู้' -> 'ผู้', 'ท่ี' -> 'ที่'
+    out = re.sub(r"([\u0e48-\u0e4c])([\u0e31\u0e34-\u0e3a])", r"\2\1", out)
+    # ลบช่องว่างหลุดหลังสระหน้า (เ แ โ ใ ไ) ก่อนพยัญชนะไทย เช่น 'ใ นไฟล์' -> 'ในไฟล์'
+    out = re.sub(r"(?<![\u0e01-\u0e2e])([\u0e40-\u0e44])[ \t]+([\u0e01-\u0e2e])", r"\1\2", out)
+    # ยุบสระ/วรรณยุกต์ที่ซ้อนซ้ำตัวเดียวกันจากการทำ Fake Bold ใน PDF เช่น 'รรร' ไม่เกี่ยว แต่ '่่', 'ัั', 'ิิ' ซ้ำ
+    out = re.sub(r"([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\1+", r"\1", out)
+    return out
+
+
+def _extract_pdfium_line_boxes(page, textpage) -> list[dict]:
+    """
+    ดึงพิกัด Bounding Box ของแต่ละบรรทัดข้อความจริงจาก PDFium (ค่า normalized 0..1 มุมซ้ายบน)
+    สำหรับวาดไฮไลต์ตำแหน่งคำผิดลงบนภาพหน้าเอกสาร PDF จริงใน Document Inspector
+    """
+    boxes = []
+    try:
+        pw, ph = page.get_size()
+        if not pw or not ph:
+            return []
+        rect_count = textpage.count_rects()
+        for r_idx in range(min(rect_count, 600)):
+            left, bottom, right, top = textpage.get_rect(r_idx)
+            raw_txt = textpage.get_text_bounded(left=left, bottom=bottom, right=right, top=top) or ""
+            clean_txt = _normalize_thai_pdf_text(re.sub(r"\s+", " ", raw_txt).strip())
+            if not clean_txt:
+                continue
+            x = max(0.0, min(1.0, float(left) / float(pw)))
+            y = max(0.0, min(1.0, 1.0 - (float(top) / float(ph))))
+            w = max(0.008, min(1.0 - x, (float(right) - float(left)) / float(pw)))
+            h = max(0.012, min(1.0 - y, (float(top) - float(bottom)) / float(ph)))
+            boxes.append({
+                "text": clean_txt,
+                "x": round(x, 4),
+                "y": round(y, 4),
+                "w": round(w, 4),
+                "h": round(h, 4),
+            })
+    except Exception as box_err:
+        logger.debug(f"PDFium line box extraction skipped: {box_err}")
+    return boxes
 
 
 def _count_thai_pdf_glitches(text: str) -> int:
@@ -658,6 +768,125 @@ def _extract_pages_with_pdftotext(pdf_bytes: bytes) -> list[str] | None:
                 pass
 
 
+def ocr_pdf_pages_native_gemini(
+    pdf_bytes: bytes,
+    page_nums: list[int],
+    lang: str = 'tha+eng',
+    filename: str = None,
+) -> dict[int, str]:
+    """
+    ส่งชิ้นไฟล์ PDF ต้นฉบับ ('application/pdf') เข้า Gemini API โดยตรง (ไม่ต้องแปลงเป็นภาพ JPEG ก่อน)
+    - ให้ความแม่นยำระดับเดียวกับเว็บ Gemini (Gemini อ่านทั้งเวกเตอร์ตัวอักษร + Layout ตรงๆ ที่ 258 tokens/หน้า)
+    - ใช้ temperature=0.0 และปิด thinking tokens สำหรับรุ่น Flash เพื่อความเร็วสูงสุดและประหยัดค่าใช้จ่าย
+    คืนค่า dict[1-based page_number -> extracted_text]
+    """
+    if not pdf_bytes or not page_nums:
+        return {}
+
+    zero_indices = [int(p) - 1 for p in page_nums if int(p) >= 1]
+    sub_pdf = _slice_pdf_pages_bytes(pdf_bytes, zero_indices)
+    if not sub_pdf:
+        return {}
+
+    from google.genai import types
+
+    model_name = _get_ocr_model_name()
+    keys = get_all_api_keys()
+    clients = [_get_gemini_client(i) for i in range(len(keys))] if keys else [_get_gemini_client()]
+    raw_fallback_models = [model_name, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
+    seen = set()
+    fallback_models = [m for m in raw_fallback_models if not (m in seen or seen.add(m))]
+
+    if len(page_nums) == 1:
+        p_only = int(page_nums[0])
+        prompt = (
+            "You are a precision Thai & English document transcription engine.\n"
+            "Transcribe ALL text from this 1-page PDF VERBATIM from top to bottom with PERFECT Thai spelling, consonants, vowels, and tone marks.\n"
+            "- STRICT VERBATIM RULE: Copy every Thai and English word EXACTLY as written in the PDF. NEVER duplicate consonants, NEVER substitute words, and NEVER drop connecting words ('ของ', 'ใน', 'ที่').\n"
+            "- Preserve tables as standard Markdown tables with compact '| --- | --- |' separator rows.\n"
+            "- For Table of Contents dot leaders, use ' ... ' (max 3 dots).\n"
+            "- Preserve original dates, numbers, IDs, and spelling faithfully. Do NOT summarize or omit anything.\n"
+            "- Output ONLY the transcribed content."
+        )
+    else:
+        markers_hint = ", ".join([f"=== [PAGE {p}] ===" for p in page_nums])
+        mapping_desc = ", ".join([f"PDF page {idx + 1} -> === [PAGE {p}] ===" for idx, p in enumerate(page_nums)])
+        prompt = (
+            "You are a precision Thai & English document transcription engine.\n"
+            f"This PDF contains {len(page_nums)} pages ({mapping_desc}).\n"
+            "Transcribe ALL text from EVERY page VERBATIM from top to bottom with PERFECT Thai spelling, consonants, vowels, and tone marks.\n"
+            f"You MUST separate each page strictly using these exact headers on their own lines: {markers_hint}\n"
+            "- STRICT VERBATIM RULE: Copy every Thai and English word EXACTLY as written in the PDF. NEVER duplicate consonants, NEVER substitute words, and NEVER drop connecting words ('ของ', 'ใน', 'ที่').\n"
+            "- Preserve tables as standard Markdown tables with compact '| --- | --- |' separator rows.\n"
+            "- For Table of Contents dot leaders, use ' ... ' (max 3 dots).\n"
+            "- Preserve original dates, numbers, IDs, and spelling faithfully. Do NOT summarize or omit any page.\n"
+            "- Output ONLY the page headers and transcribed content."
+        )
+
+    contents = [
+        types.Part.from_bytes(data=sub_pdf, mime_type='application/pdf'),
+        prompt,
+    ]
+
+    response = None
+    last_error = None
+    for client in clients:
+        for current_model in fallback_models:
+            try:
+                response = client.models.generate_content(
+                    model=current_model,
+                    contents=contents,
+                    config=_build_ocr_generate_config(
+                        current_model,
+                        max_output_tokens=16384,
+                    )
+                )
+                if response and getattr(response, 'text', None):
+                    break
+            except Exception as e:
+                last_error = e
+                if '429' in str(e) or 'RESOURCE_EXHAUSTED' in str(e):
+                    time.sleep(2)
+                continue
+        if response is not None and getattr(response, 'text', None):
+            break
+
+    if response is None or not getattr(response, 'text', None):
+        logger.warning(f"Native PDF Gemini OCR failed for pages {page_nums} ({last_error})")
+        return {}
+
+    try:
+        if hasattr(response, 'usage_metadata') and response.usage_metadata:
+            from db_ingestion import log_api_usage
+            used_model = getattr(response, 'model_version', None) or model_name
+            log_api_usage("OCR_Native_PDF", used_model, response.usage_metadata, filename=filename)
+    except Exception:
+        pass
+
+    raw_text = response.text.strip()
+    parsed = {}
+
+    if len(page_nums) == 1:
+        p_only = int(page_nums[0])
+        cleaned_single = re.sub(r'^===\s*\[PAGE\s+\d+\]\s*===\s*', '', raw_text, flags=re.IGNORECASE).strip()
+        if not _has_repetition_runaway(cleaned_single):
+            parsed[p_only] = _apply_it_keyword_correction(_sanitize_ocr_markdown(_normalize_thai_pdf_text(cleaned_single)))
+        return parsed
+
+    matches = list(re.finditer(r"===\s*\[PAGE\s+(\d+)\]\s*===", raw_text, flags=re.IGNORECASE))
+    for idx_m, m in enumerate(matches):
+        p_num = int(m.group(1))
+        start_pos = m.end()
+        end_pos = matches[idx_m + 1].start() if idx_m + 1 < len(matches) else len(raw_text)
+        raw_page_slice = raw_text[start_pos:end_pos].strip()
+        if _has_repetition_runaway(raw_page_slice):
+            logger.warning(f"Native PDF page {p_num} had repetition runaway; will fallback.")
+            continue
+        parsed[p_num] = _apply_it_keyword_correction(_sanitize_ocr_markdown(_normalize_thai_pdf_text(raw_page_slice)))
+
+    return parsed
+
+
 def ocr_images_batch(batch_items: list[tuple[int, Image.Image]], lang: str = 'tha+eng', filename: str = None) -> dict[int, str]:
     """
     ส่งรูปภาพหลายหน้า (เช่น 3-4 หน้า) ใน 1 Gemini Vision API request เพื่อความเร็วสูงและลดจำนวน API call
@@ -672,8 +901,8 @@ def ocr_images_batch(batch_items: list[tuple[int, Image.Image]], lang: str = 'th
 
     from google.genai import types
 
-    model_name = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
-    max_dim = int(os.environ.get('OCR_BATCH_MAX_DIM', 2000))
+    model_name = _get_ocr_model_name()
+    max_dim = int(os.environ.get('OCR_BATCH_MAX_DIM', 2400))
     page_nums = [p_num for p_num, _ in batch_items]
 
     contents = []
@@ -684,15 +913,16 @@ def ocr_images_batch(batch_items: list[tuple[int, Image.Image]], lang: str = 'th
             ratio = max_dim / max(w, h)
             img_to_send = img_to_send.resize((int(w * ratio), int(h * ratio)), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        img_to_send.save(buf, format='JPEG', quality=86)
+        img_to_send.save(buf, format='JPEG', quality=90)
         contents.append(f"Image for PAGE {p_num}:")
         contents.append(types.Part.from_bytes(data=buf.getvalue(), mime_type='image/jpeg'))
 
     markers_hint = ", ".join([f"=== [PAGE {p}] ===" for p in page_nums])
     prompt = (
-        "You are an expert Thai & English OCR transcription assistant.\n"
-        f"Transcribe ALL text from each of the {len(batch_items)} document page images above accurately, completely, and with PERFECT Thai vowel and tone-mark ordering.\n"
+        "You are a precision Thai & English OCR transcription engine.\n"
+        f"Transcribe ALL text from each of the {len(batch_items)} document page images above VERBATIM, completely, and with PERFECT Thai spelling, consonants, vowels, and tone marks.\n"
         f"You MUST separate each page strictly using these exact headers on their own lines: {markers_hint}\n"
+        "- STRICT VERBATIM RULE: Copy every Thai and English word EXACTLY as printed in the image. NEVER duplicate consonants (e.g. 'รหัสมาตรฐานสากล' must NOT become 'รหัสสมาตรฐานสากล'), NEVER substitute words (e.g. 'ขนส่งหนึ่งๆ' must NOT become 'ขนส่งพัสดุ'), and NEVER drop connecting words ('ของ', 'ใน', 'ที่').\n"
         "- CRITICAL ANTI-LOOP RULE: NEVER output long runs of repeated dots (......) or hyphens (------).\n"
         "- For Table of Contents (สารบัญ) or dotted leader lines, replace the dots with a single ' ... ' (3 dots max, e.g., '1. บทนำ ... 6').\n"
         "- Preserve tables as standard Markdown tables with compact '| --- | --- |' separator rows.\n"
@@ -715,8 +945,8 @@ def ocr_images_batch(batch_items: list[tuple[int, Image.Image]], lang: str = 'th
                 response = client.models.generate_content(
                     model=current_model,
                     contents=contents,
-                    config=types.GenerateContentConfig(
-                        temperature=0.1,
+                    config=_build_ocr_generate_config(
+                        current_model,
                         max_output_tokens=16384,
                     )
                 )
@@ -770,7 +1000,7 @@ def ocr_images_batch(batch_items: list[tuple[int, Image.Image]], lang: str = 'th
 
 def ocr_pdf_bytes(
     pdf_bytes: bytes,
-    dpi: int = 150,
+    dpi: int = 200,
     lang: str = 'tha+eng',
     progress_callback=None,
     filename: str = None,
@@ -817,7 +1047,8 @@ def ocr_pdf_bytes(
             total_pages = len(pdf_doc)
             pdftotext_pages = _extract_pages_with_pdftotext(pdf_bytes)
             results_by_page = {}
-            vision_queue = []  # (page_num, pil_image, saved_image)
+            page_boxes_map = {}
+            vision_queue = []  # (page_num, pil_image, saved_image, native_hint)
             completed_count = 0
             render_scale = max(1.0, float(dpi) / 72.0)
 
@@ -826,20 +1057,30 @@ def ocr_pdf_bytes(
                 page_start = time.time()
                 page = pdf_doc[i]
                 native_text = ""
+                pdfium_raw_text = ""
+                page_line_boxes = []
+                # ดึง Bounding Box ของบรรทัดข้อความจริงจาก PDFium สำหรับวาดไฮไลต์บนภาพหน้าเอกสาร
+                try:
+                    textpage = page.get_textpage()
+                    try:
+                        pdfium_raw_text = _normalize_thai_pdf_text((textpage.get_text_range() or "").strip())
+                        if save_images_dir:
+                            page_line_boxes = _extract_pdfium_line_boxes(page, textpage)
+                    finally:
+                        textpage.close()
+                except Exception as tp_err:
+                    logger.debug(f"pypdfium2 text extract failed on page {page_num}: {tp_err}")
+
                 # ลองใช้ pdftotext ก่อนถ้ามีและจำนวนหน้าตรงกัน (บางไฟล์เรียงสระไทยดีกว่า PDFium)
                 if pdftotext_pages and len(pdftotext_pages) == total_pages:
                     cand_pt = _normalize_thai_pdf_text((pdftotext_pages[i] or "").strip())
                     if _is_native_pdf_text_usable(cand_pt):
                         native_text = cand_pt
                 if not native_text:
-                    try:
-                        textpage = page.get_textpage()
-                        try:
-                            native_text = _normalize_thai_pdf_text((textpage.get_text_range() or "").strip())
-                        finally:
-                            textpage.close()
-                    except Exception as tp_err:
-                        logger.debug(f"pypdfium2 text extract failed on page {page_num}: {tp_err}")
+                    native_text = pdfium_raw_text
+
+                if page_line_boxes:
+                    page_boxes_map[str(page_num)] = page_line_boxes
 
                 usable_native = _is_native_pdf_text_usable(native_text)
                 pil_img = None
@@ -860,7 +1101,9 @@ def ocr_pdf_bytes(
                     results_by_page[page_num] = {
                         'page_number': page_num,
                         'text': cleaned_text,
+                        'native_text': cleaned_text,
                         'words': [],
+                        'line_boxes': page_line_boxes,
                         'total_pages': total_pages,
                         'has_image': saved_image,
                         'extraction_mode': 'native_pdf',
@@ -870,62 +1113,114 @@ def ocr_pdf_bytes(
                     if progress_callback:
                         progress_callback(completed_count, total_pages, "extracting_native", time.time() - start_time)
                 else:
-                    vision_queue.append((page_num, pil_img, saved_image))
+                    vision_queue.append((page_num, pil_img, saved_image, native_text, page_line_boxes))
 
             pdf_doc.close()
 
+            if save_images_dir and page_boxes_map:
+                try:
+                    import json as _json_boxes
+                    with open(os.path.join(save_images_dir, "page_boxes.json"), "w", encoding="utf-8") as bf:
+                        _json_boxes.dump(page_boxes_map, bf, ensure_ascii=False)
+                except Exception as save_box_err:
+                    logger.warning(f"Could not save page_boxes.json: {save_box_err}")
+
             if vision_queue:
-                batch_size = int(os.environ.get('OCR_VISION_BATCH_SIZE', 4))
+                batch_size = int(os.environ.get('OCR_PDF_BATCH_SIZE', os.environ.get('OCR_VISION_BATCH_SIZE', 2)))
                 batches = [vision_queue[idx:idx + batch_size] for idx in range(0, len(vision_queue), batch_size)]
                 worker_count = max(1, min(int(max_workers or 3), len(batches)))
                 logger.info(
-                    f"Hybrid PDF extraction: {len(results_by_page)}/{total_pages} pages extracted natively; "
-                    f"running Batch Vision OCR on {len(vision_queue)} scanned/broken-Thai pages "
-                    f"({len(batches)} batches of {batch_size}, workers={worker_count})."
+                    f"Hybrid PDF extraction: {len(results_by_page)}/{total_pages} pages extracted natively ($0); "
+                    f"running Native-PDF Direct-to-Gemini OCR on {len(vision_queue)} scanned/complex pages "
+                    f"({len(batches)} batches of {batch_size}, workers={worker_count}, model={_get_ocr_model_name()})."
                 )
 
                 def _run_vision_batch(batch_chunk):
                     b_start = time.time()
-                    valid_imgs = [(p_num, p_img) for p_num, p_img, _ in batch_chunk if p_img is not None]
-                    saved_map = {p_num: p_saved for p_num, _, p_saved in batch_chunk}
+                    chunk_page_nums = [p_num for p_num, _, _, _, _ in batch_chunk]
+                    saved_map = {p_num: p_saved for p_num, _, p_saved, _, _ in batch_chunk}
                     batch_texts = {}
+                    used_mode = 'gemini_native_pdf'
                     batch_err = None
+
+                    # 1) Primary: Send sliced Native PDF ('application/pdf') directly to Gemini (258 tokens/page, exact vector + layout!)
                     try:
-                        if valid_imgs:
-                            batch_texts = ocr_images_batch(valid_imgs, lang=lang, filename=filename)
-                    except Exception as e:
-                        batch_err = str(e)
+                        batch_texts = ocr_pdf_pages_native_gemini(
+                            pdf_bytes,
+                            chunk_page_nums,
+                            lang=lang,
+                            filename=filename,
+                        )
+                    except Exception as native_pdf_err:
+                        logger.warning(f"Native PDF Gemini batch failed for pages {chunk_page_nums}: {native_pdf_err}")
+
+                    # 2) Fallback: Any missing page falls back to high-res image OCR
+                    missing_imgs = [
+                        (p_num, p_img)
+                        for p_num, p_img, _, _, _ in batch_chunk
+                        if (p_num not in batch_texts or not str(batch_texts.get(p_num) or '').strip()) and p_img is not None
+                    ]
+                    if missing_imgs:
+                        try:
+                            img_fallback = ocr_images_batch(missing_imgs, lang=lang, filename=filename)
+                            for mp, mtxt in (img_fallback or {}).items():
+                                if mtxt and str(mtxt).strip():
+                                    batch_texts[mp] = mtxt
+                            if len(missing_imgs) == len(batch_chunk):
+                                used_mode = 'vision_ocr_batch'
+                        except Exception as e:
+                            if not batch_texts:
+                                batch_err = str(e)
+
                     elapsed_each = round((time.time() - b_start) / max(len(batch_chunk), 1), 2)
                     out_items = []
-                    for p_num, p_img, p_saved in batch_chunk:
-                        if p_img is None:
+                    for p_num, p_img, p_saved, p_native, p_boxes in batch_chunk:
+                        if p_num in batch_texts and str(batch_texts.get(p_num) or '').strip():
+                            out_items.append((p_num, {
+                                'page_number': p_num,
+                                'text': batch_texts.get(p_num, ''),
+                                'native_text': p_native,
+                                'line_boxes': p_boxes,
+                                'words': [],
+                                'total_pages': total_pages,
+                                'has_image': saved_map.get(p_num, False),
+                                'extraction_mode': used_mode,
+                                'time_taken': elapsed_each
+                            }))
+                        elif p_img is None and not batch_texts:
                             out_items.append((p_num, {
                                 'page_number': p_num,
                                 'text': '',
-                                'error': 'ไม่สามารถเรนเดอร์ภาพหน้าเอกสารได้',
+                                'native_text': p_native,
+                                'line_boxes': p_boxes,
+                                'error': 'ไม่สามารถอ่านหน้าเอกสารได้',
                                 'total_pages': total_pages,
                                 'has_image': p_saved,
-                                'extraction_mode': 'vision_ocr_batch',
+                                'extraction_mode': used_mode,
                                 'time_taken': elapsed_each
                             }))
                         elif batch_err:
                             out_items.append((p_num, {
                                 'page_number': p_num,
                                 'text': '',
+                                'native_text': p_native,
+                                'line_boxes': p_boxes,
                                 'error': batch_err,
                                 'total_pages': total_pages,
                                 'has_image': saved_map.get(p_num, False),
-                                'extraction_mode': 'vision_ocr_batch',
+                                'extraction_mode': used_mode,
                                 'time_taken': elapsed_each
                             }))
                         else:
                             out_items.append((p_num, {
                                 'page_number': p_num,
                                 'text': batch_texts.get(p_num, ''),
+                                'native_text': p_native,
+                                'line_boxes': p_boxes,
                                 'words': [],
                                 'total_pages': total_pages,
                                 'has_image': saved_map.get(p_num, False),
-                                'extraction_mode': 'vision_ocr_batch',
+                                'extraction_mode': used_mode,
                                 'time_taken': elapsed_each
                             }))
                     return out_items

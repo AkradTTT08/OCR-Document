@@ -25,9 +25,11 @@ from core.qa_helpers import (
     _build_page_issue_summary,
     _filter_false_future_be_date_findings,
     _filter_irrelevant_frontmatter_findings,
+    _filter_ocr_artifact_typo_findings,
     _is_false_future_be_date_claim,
     _split_text_into_logical_pages,
     annotate_pages_with_roles,
+    attach_page_highlight_boxes,
     build_document_structure_map,
     format_pages_with_role_headers,
 )
@@ -295,6 +297,15 @@ def qa_consult_transaction_pages(transaction_id):
         findings_list = qa_findings if isinstance(qa_findings, list) else []
         enriched_findings = _attach_finding_pages(findings_list, pages_list)
         enriched_findings = _filter_irrelevant_frontmatter_findings(enriched_findings, pages_list)
+        page_boxes_map = {}
+        boxes_json_path = os.path.join(img_dir, "page_boxes.json")
+        if os.path.exists(boxes_json_path):
+            try:
+                with open(boxes_json_path, "r", encoding="utf-8") as bf:
+                    page_boxes_map = json.load(bf)
+            except Exception:
+                page_boxes_map = {}
+        pages_list = attach_page_highlight_boxes(pages_list, enriched_findings, page_boxes_map=page_boxes_map)
         summary = _build_page_issue_summary(enriched_findings, pages_list)
         return jsonify({
             'success': True,
@@ -507,6 +518,9 @@ def qa_consult_api():
                             'page_number': p_num,
                             'label': f'หน้า {p_num}',
                             'text': p_text,
+                            'native_text': page.get('native_text') or '',
+                            'line_boxes': page.get('line_boxes') or [],
+                            'extraction_mode': page.get('extraction_mode') or '',
                             'has_image': bool(page.get('has_image'))
                         })
                         if p_text:
@@ -759,9 +773,16 @@ def qa_consult_api():
                     qa_findings = _parse_findings(report, original_filename)
                     qa_findings = _filter_false_future_be_date_findings(qa_findings, doc_text=extracted_text)
                     qa_findings = _attach_finding_pages(qa_findings, pages_list)
+                    qa_findings = _filter_ocr_artifact_typo_findings(qa_findings, pages_list)
                     qa_findings = _filter_irrelevant_frontmatter_findings(qa_findings, pages_list)
                 except Exception as pf_err:
                     logger.error(f"Failed to parse QA findings: {pf_err}")
+
+                pages_list = attach_page_highlight_boxes(pages_list, qa_findings)
+                # Strip bulky internal native_text before sending SSE payload
+                for _p_clean in pages_list:
+                    _p_clean.pop('native_text', None)
+                    _p_clean.pop('line_boxes', None)
 
                 page_issue_summary = _build_page_issue_summary(qa_findings, pages_list)
 
