@@ -86,6 +86,12 @@
   let flowAnalysisData = null;
   let lastLoadedPid = null;
 
+  // Smart Test Data Studio & Autonomous Flow state
+  let isSynthesizingData = false;
+  let isRunningAutonomous = false;
+  let savingTcId = '';
+  let datasetFileInput = null;
+
   onMount(async () => {
     try {
       const res = await fetch('/api/projects');
@@ -227,7 +233,7 @@
     }
   }
 
-  function addCustomTestCase() {
+  async function addCustomTestCase() {
     if (!newTcForm.title.trim()) {
       toast('กรุณาระบุชื่อกรณีทดสอบ (Test Case Title)', 'warning');
       return;
@@ -247,7 +253,7 @@
       source_doc: 'Manual / Custom Input',
       preconditions: 'ผู้ใช้งานพร้อมทดสอบบนหน้าเว็บ',
       test_steps: stepsArr,
-      test_data: newTcForm.test_data || '-',
+      test_data: newTcForm.test_data || 'Valid Input',
       expected_result: newTcForm.expected_result || 'ระบบทำงานถูกต้องตามข้อกำหนด',
       business_rule: newTcForm.business_rule || newTcForm.expected_result || 'ตรงตามเกณฑ์ธุรกิจลูกค้า',
       automatable: true,
@@ -258,7 +264,286 @@
     newTcForm.title = '';
     newTcForm.expected_result = '';
     newTcForm.business_rule = '';
-    toast(`เพิ่ม Test Case ${created.tc_id} เข้าสู่รายการสร้างสคริปต์แล้ว`, 'success');
+    await saveInlineTestCase(created, true);
+  }
+
+  async function saveInlineTestCase(tc, isNew = false) {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid || !tc) return;
+    const tcKey = tc.id || tc.tc_id;
+    savingTcId = tcKey;
+    try {
+      const res = await fetch(`/api/agent/project-testcases/${encodeURIComponent(tcKey)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: pid,
+          tc_id: tc.tc_id,
+          req_code: tc.req_code,
+          module: tc.module,
+          title: tc.title,
+          type: tc.type,
+          priority: tc.priority,
+          source_doc: tc.source_doc,
+          preconditions: tc.preconditions,
+          test_steps: tc.test_steps,
+          test_data: tc.test_data,
+          expected_result: tc.expected_result,
+          business_rule: tc.business_rule,
+          automatable: tc.automatable !== false,
+          selected: tc.selected !== false
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (Array.isArray(data.test_cases) && data.test_cases.length > 0) {
+          projectTestCases = data.test_cases;
+        }
+        toast(isNew ? `บันทึก Test Case ${tc.tc_id} ลงฐานข้อมูลแล้ว` : `บันทึก Test Data ของ ${tc.tc_id} เรียบร้อยแล้ว`, 'success');
+      } else {
+        toast(data.error || 'ไม่สามารถบันทึก Test Case ได้', 'error');
+      }
+    } catch (e) {
+      console.error(e);
+      toast('เกิดข้อผิดพลาดในการบันทึก Test Case', 'error');
+    } finally {
+      savingTcId = '';
+    }
+  }
+
+  async function deleteTestCaseItem(tc) {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid || !tc) return;
+    const tcKey = tc.id || tc.tc_id;
+    try {
+      const res = await fetch(`/api/agent/project-testcases/${encodeURIComponent(tcKey)}?project_id=${encodeURIComponent(pid)}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        projectTestCases = Array.isArray(data.test_cases)
+          ? data.test_cases
+          : projectTestCases.filter(item => (item.id || item.tc_id) !== tcKey);
+        toast(`ลบ Test Case ${tc.tc_id} เรียบร้อยแล้ว`, 'info');
+      } else {
+        toast(data.error || 'ไม่สามารถลบ Test Case ได้', 'error');
+      }
+    } catch (e) {
+      console.error(e);
+      toast('เกิดข้อผิดพลาดในการลบ Test Case', 'error');
+    }
+  }
+
+  async function synthesizeSmartTestData() {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid) return;
+    isSynthesizingData = true;
+    try {
+      toast('กำลังใช้ AI สังเคราะห์ Test Data (key=value) ให้ตรงกับฟิลด์หน้าเว็บ คลัง API และประเภท Test Case...', 'info');
+      const res = await fetch('/api/agent/project-testcases/synthesize-data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: pid,
+          web_elements: exploreResult?.interactive_elements || [],
+          target_url: exploreUrl || $selectedProjectStore?.default_base_url || '',
+          custom_context: playInstructions || ''
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        projectTestCases = data.test_cases || projectTestCases;
+        toast(
+          `สังเคราะห์ Test Data สำเร็จ ${data.synthesized_count || projectTestCases.length} ข้อ (${data.engine || 'Smart Engine'})`,
+          'success'
+        );
+      } else {
+        toast(data.error || 'ไม่สามารถสังเคราะห์ Test Data ได้', 'error');
+      }
+    } catch (e) {
+      console.error(e);
+      toast('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อสังเคราะห์ Test Data', 'error');
+    } finally {
+      isSynthesizingData = false;
+    }
+  }
+
+  function parseCsvLine(line) {
+    const out = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  }
+
+  async function handleImportDatasetFile(event) {
+    const file = event?.target?.files?.[0];
+    if (!file) return;
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid) return;
+
+    try {
+      const text = await file.text();
+      let rows = [];
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const parsed = JSON.parse(text);
+        rows = Array.isArray(parsed) ? parsed : (parsed.test_cases || parsed.rows || []);
+      } else {
+        const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        if (lines.length >= 2) {
+          const headers = parseCsvLine(lines[0]).map(h => h.toLowerCase().replace(/\s+/g, '_'));
+          for (let i = 1; i < lines.length; i++) {
+            const vals = parseCsvLine(lines[i]);
+            const rowObj = {};
+            headers.forEach((h, idx) => {
+              rowObj[h] = vals[idx] ?? '';
+            });
+            rows.push(rowObj);
+          }
+        }
+      }
+
+      if (!rows.length) {
+        toast('ไม่พบข้อมูล Test Case / Test Data ในไฟล์ที่อัปโหลด', 'warning');
+        return;
+      }
+
+      const res = await fetch('/api/agent/project-testcases/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: pid,
+          rows,
+          replace_existing: false
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        projectTestCases = data.test_cases || projectTestCases;
+        toast(`นำเข้า Test Data / Test Case สำเร็จ ${data.imported_count || rows.length} รายการ`, 'success');
+      } else {
+        toast(data.error || 'นำเข้าไฟล์ Test Data ไม่สำเร็จ', 'error');
+      }
+    } catch (e) {
+      console.error(e);
+      toast('รูปแบบไฟล์ CSV/JSON ไม่ถูกต้อง', 'error');
+    } finally {
+      if (event?.target) event.target.value = '';
+    }
+  }
+
+  function exportTestDataset(format = 'json') {
+    if (!projectTestCases.length) {
+      toast('ยังไม่มีรายการ Test Case ให้ส่งออก', 'warning');
+      return;
+    }
+    const pCode = $selectedProjectStore?.project_code || 'PROJECT';
+    if (format === 'json') {
+      const blob = new Blob([JSON.stringify(projectTestCases, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${pCode}_TestCases_TestData.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('ส่งออกไฟล์ Test Data (.json) เรียบร้อยแล้ว', 'success');
+      return;
+    }
+
+    const headers = ['tc_id', 'req_code', 'module', 'type', 'priority', 'title', 'test_data', 'expected_result', 'business_rule'];
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const csvLines = [
+      headers.join(','),
+      ...projectTestCases.map(tc => headers.map(h => esc(tc[h])).join(','))
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${pCode}_TestCases_TestData.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('ส่งออกไฟล์ Test Data (.csv) เรียบร้อยแล้ว', 'success');
+  }
+
+  async function runAutonomousPipeline() {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid) return;
+    isRunningAutonomous = true;
+    try {
+      toast('กำลังรันระบบอัตโนมัติครบวงจร: สำรวจเว็บจริง → สังเคราะห์ Test Data ตามฟิลด์ → วิเคราะห์ Flow → สร้างสคริปต์ Playwright...', 'info');
+      const res = await fetch('/api/agent/autonomous-pipeline', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project_id: pid,
+          url: exploreUrl || $selectedProjectStore?.default_base_url || '',
+          username: exploreUsername,
+          password: explorePassword,
+          play_instructions: playInstructions,
+          browser_type: mcpBrowserType
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (Array.isArray(data.test_cases) && data.test_cases.length > 0) {
+          projectTestCases = data.test_cases;
+        }
+        if (data.web_state) {
+          const ws = data.web_state;
+          exploreResult = {
+            title: ws.title || 'Target Web Application',
+            url: ws.url || exploreUrl,
+            browser_engine: ws.browser_engine || mcpBrowserType,
+            mcp_protocol: ws.mcp_protocol || 'Playwright MCP v1',
+            interactive_elements: ws.interactive_elements || [],
+            recorded_actions: ws.recorded_actions || [],
+            mcp_tool_calls: ws.mcp_tool_calls || [],
+            screenshot_url: ws.screenshot_url || null,
+            screenshot_filename: ws.screenshot_filename || null,
+            file_saved: data.web_state_file,
+            total_crawled_pages: ws.total_crawled_pages || 1,
+            total_elements_all: ws.total_interactive_elements_across_pages || (ws.interactive_elements || []).length,
+            ai_analysis: ws.ai_analysis
+          };
+        }
+        if (data.alignment_report) {
+          alignResult = data.alignment_report;
+        }
+        if (data.test_script) {
+          generateResult = data.test_script;
+          if (generateResult.suites && generateResult.suites.length > 0) {
+            selectedTestSuite = generateResult.suites[0];
+          }
+          activePhase = 4;
+        }
+        toast('วิเคราะห์ Flow + สังเคราะห์ Test Data + สร้างสคริปต์ Playwright (.spec.ts) สำเร็จครบวงจร!', 'success');
+        loadEcosystemStatus(pid);
+      } else {
+        toast(data.error || 'ไม่สามารถรัน Autonomous Pipeline ได้', 'error');
+      }
+    } catch (e) {
+      console.error(e);
+      toast('เกิดข้อผิดพลาดในการเชื่อมต่อ Autonomous Pipeline', 'error');
+    } finally {
+      isRunningAutonomous = false;
+    }
   }
 
   async function loadFlowAnalysis(projectId) {
@@ -1469,6 +1754,40 @@
             สามารถเลือกสร้างสคริปต์จากการดู <strong>Test Case ของระบบ</strong> (ดึงจาก QA Document Creation / Knowledge Base / Diagram), หรือสั่งให้ <strong>Playwright MCP เข้าไปเล่นระบบบน Website จริง</strong> เพื่อดึง Locators และบันทึกขั้นตอนการทำงานจริง หรือใช้ทั้งสองส่วนผสานกัน (Hybrid)
           </p>
 
+          <!-- One-Click Autonomous Flow & Test Data Banner -->
+          <div class="auto-pipeline-banner">
+            <div class="auto-pipeline-info">
+              <div class="auto-pipeline-title">
+                <span>🚀 One-Click Autonomous Flow & Smart Test Data Pipeline</span>
+                <span class="badge badge-cyan">Auto Flow + Auto Test Data</span>
+              </div>
+              <p>
+                ให้ระบบทำงานอัตโนมัติครบวงจรในคลิกเดียว: สำรวจหน้าเว็บจริงด้วย Playwright MCP → สกัด DOM Inputs & API Schema → สังเคราะห์ Test Data (<code>key=value</code>) สำหรับ Positive / Negative / Boundary → วิเคราะห์ Flow Alignment → สร้างโค้ด <code>.spec.ts</code> พร้อมรัน
+              </p>
+            </div>
+            <div class="auto-pipeline-controls">
+              <input
+                type="text"
+                bind:value={exploreUrl}
+                placeholder="ระบุ Target URL สำหรับสำรวจเว็บและสร้าง Flow อัตโนมัติ (เช่น http://localhost:5173)..."
+                aria-label="Target URL สำหรับ Autonomous Pipeline"
+                class="url-input auto-url-input"
+              />
+              <button
+                type="button"
+                class="btn-primary-action"
+                on:click={runAutonomousPipeline}
+                disabled={isRunningAutonomous}
+              >
+                {#if isRunningAutonomous}
+                  <div class="spinner-small"></div> กำลังวิเคราะห์ Flow + สร้าง Test Data & Script...
+                {:else}
+                  🚀 วิเคราะห์เว็บ + สังเคราะห์ Test Data + เจนสคริปต์อัตโนมัติ (1-Click)
+                {/if}
+              </button>
+            </div>
+          </div>
+
           <!-- Mode Selector Tabs -->
           <div class="mode-selector-grid">
             <button
@@ -1507,10 +1826,46 @@
             <div class="sub-panel-box" transition:slide>
               <div class="sub-panel-header">
                 <div>
-                  <h4>📋 คลัง Test Case ของระบบ (System Test Cases — เลือกแล้ว {selectedTestCasesList.length} / {projectTestCases.length} ข้อ)</h4>
-                  <p>รวบรวมจาก QA Document Creation, เอกสาร Test Case ใน Knowledge Base, Traceability Matrix และ Structured Requirements</p>
+                  <h4>📋 คลัง Test Case & Test Data Studio (เลือกแล้ว {selectedTestCasesList.length} / {projectTestCases.length} ข้อ)</h4>
+                  <p>รวบรวมจาก QA Document Creation, Knowledge Base, API Collection และ DOM จริง — สามารถแก้ไข Test Data (<code>key=value</code>) รายข้อ หรือให้ AI สังเคราะห์ตามฟิลด์จริงได้ทันที</p>
                 </div>
                 <div class="sub-panel-actions">
+                  <input
+                    type="file"
+                    accept=".json,.csv"
+                    bind:this={datasetFileInput}
+                    on:change={handleImportDatasetFile}
+                    style="display: none;"
+                  />
+                  <button
+                    type="button"
+                    class="btn-secondary-sm"
+                    on:click={synthesizeSmartTestData}
+                    disabled={isSynthesizingData}
+                    title="ให้ AI วิเคราะห์ฟิลด์จากหน้าเว็บ คลัง API และ Requirement เพื่อสร้าง Test Data (key=value) อัตโนมัติ"
+                  >
+                    {#if isSynthesizingData}
+                      <div class="spinner-small"></div> กำลังสังเคราะห์ Test Data...
+                    {:else}
+                      ✨ AI สังเคราะห์ Test Data ตามฟิลด์จริง
+                    {/if}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-secondary-sm"
+                    on:click={() => datasetFileInput && datasetFileInput.click()}
+                    title="นำเข้าชุดข้อมูลทดสอบ Data-Driven จากไฟล์ CSV หรือ JSON"
+                  >
+                    📥 นำเข้า CSV/JSON
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-secondary-sm"
+                    on:click={() => exportTestDataset('csv')}
+                    title="ส่งออกรายการ Test Case และ Test Data เป็นไฟล์ CSV"
+                  >
+                    📤 ส่งออก CSV
+                  </button>
                   <button
                     type="button"
                     class="btn-secondary-sm"
@@ -1556,6 +1911,14 @@
                   </div>
                   <input type="text" bind:value={newTcForm.title} placeholder="ชื่อกรณีทดสอบ (Test Case Title)..." aria-label="ชื่อกรณีทดสอบ" class="url-input" style="margin-top: 8px; width: 100%;" />
                   <textarea bind:value={newTcForm.test_steps_text} rows="3" placeholder="ขั้นตอนการทดสอบ (บรรทัดละ 1 ขั้นตอน)..." aria-label="ขั้นตอนการทดสอบ" class="url-input" style="margin-top: 8px; width: 100%;"></textarea>
+                  <input
+                    type="text"
+                    bind:value={newTcForm.test_data}
+                    placeholder="ข้อมูลทดสอบ Test Data (เช่น username=qa_user@company.co.th, amount=1500, phone=0812345678)..."
+                    aria-label="ข้อมูลทดสอบ Test Data"
+                    class="url-input"
+                    style="margin-top: 8px; width: 100%;"
+                  />
                   <div class="tc-form-grid" style="margin-top: 8px;">
                     <input type="text" bind:value={newTcForm.expected_result} placeholder="ผลลัพธ์ที่คาดหวัง (Expected Result)..." aria-label="ผลลัพธ์ที่คาดหวัง" class="url-input" />
                     <input type="text" bind:value={newTcForm.business_rule} placeholder="กฎทางธุรกิจของลูกค้า (Business Rule)..." aria-label="กฎทางธุรกิจของลูกค้า" class="url-input" />
@@ -1638,6 +2001,34 @@
                           <strong>🎯 เกณฑ์ Business ของลูกค้าที่ต้องวัดผล:</strong>
                           <p class="biz-rule-highlight">{tc.business_rule || tc.expected_result}</p>
                         </div>
+                      </div>
+
+                      <!-- Inline Editable Test Data Studio Bar -->
+                      <div class="tc-testdata-editor">
+                        <span class="tc-testdata-label">🧪 Test Data (<code>key=value</code>):</span>
+                        <input
+                          type="text"
+                          class="url-input tc-testdata-input"
+                          bind:value={tc.test_data}
+                          placeholder="เช่น username=qa_user@company.co.th, amount=1500, search=DOC-2026"
+                          aria-label="Test Data สำหรับ {tc.tc_id}"
+                        />
+                        <button
+                          type="button"
+                          class="btn-secondary-sm"
+                          on:click={() => saveInlineTestCase(tc, false)}
+                          disabled={savingTcId === (tc.id || tc.tc_id)}
+                        >
+                          {savingTcId === (tc.id || tc.tc_id) ? 'กำลังบันทึก...' : '💾 บันทึก'}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-secondary-sm btn-danger-outline"
+                          on:click={() => deleteTestCaseItem(tc)}
+                          title="ลบ Test Case นี้"
+                        >
+                          🗑️ ลบ
+                        </button>
                       </div>
                     </div>
                   {/each}
@@ -4149,6 +4540,81 @@
     border-radius: 8px;
     color: #fca5a5;
     font-size: 13px;
+  }
+
+  .auto-pipeline-banner {
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .auto-pipeline-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 15px;
+    font-weight: 700;
+    color: #f8fafc;
+    margin-bottom: 4px;
+  }
+
+  .auto-pipeline-info p {
+    margin: 0;
+    font-size: 13px;
+    color: #cbd5e1;
+    line-height: 1.5;
+  }
+
+  .auto-pipeline-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+  }
+
+  .auto-url-input {
+    flex: 1;
+    min-width: 240px;
+  }
+
+  .tc-testdata-editor {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .tc-testdata-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #93c5fd;
+    white-space: nowrap;
+  }
+
+  .tc-testdata-input {
+    flex: 1;
+    min-width: 220px;
+    font-family: monospace;
+    font-size: 12.5px;
+  }
+
+  .btn-danger-outline {
+    border-color: rgba(244, 63, 94, 0.35);
+    color: #fda4af;
+  }
+
+  .btn-danger-outline:hover:not(:disabled) {
+    background: rgba(244, 63, 94, 0.15);
+    border-color: rgba(244, 63, 94, 0.55);
   }
 
   @media (max-width: 900px) {

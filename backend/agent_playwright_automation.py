@@ -973,6 +973,443 @@ def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = Fal
 
 
 # ==============================================================================
+# 2.5 TEST DATA SYNTHESIS, INLINE CRUD & DATA-DRIVEN IMPORT
+# ==============================================================================
+
+def _parse_test_data_map(selected_test_cases: list = None, play_instructions: str = "") -> dict:
+    """
+    Extracts structured key-value pairs from test_cases[i]['test_data'] and play_instructions.
+    Supports formats like:
+      - 'username=somchai, email=somchai@company.co.th, amount=2500'
+      - JSON object string '{"username": "somchai", "amount": 2500}'
+      - play_instructions: 'กรอก email=qa@company.com, ค้นหาคำว่า INV-2026'
+    """
+    data_map = {}
+
+    def _absorb_string(raw_str: str):
+        if not raw_str or not isinstance(raw_str, str):
+            return
+        txt = raw_str.strip()
+        if txt.startswith("{") and txt.endswith("}"):
+            try:
+                parsed = json.loads(txt)
+                if isinstance(parsed, dict):
+                    for k, v in parsed.items():
+                        if k and v is not None:
+                            data_map[str(k).strip().lower()] = str(v).strip()
+                    return
+            except Exception:
+                pass
+        for m in re.finditer(r"([a-zA-Z0-9_\-ก-๙]+)\s*[:=]\s*(['\"]?)([^,'\"\n]+)\2", txt):
+            k = m.group(1).strip().lower()
+            v = m.group(3).strip()
+            if k and v and k not in ("http", "https", "step"):
+                data_map[k] = v
+
+        q_match = re.search(r"(?:ค้นหา(?:คำว่า)?|search(?:\s+for)?)\s+['\"]?([^,'\"\n]{2,40})['\"]?", txt, re.I)
+        if q_match:
+            data_map.setdefault("search", q_match.group(1).strip())
+            data_map.setdefault("q", q_match.group(1).strip())
+
+    for tc in (selected_test_cases or []):
+        if isinstance(tc, dict):
+            _absorb_string(str(tc.get("test_data") or ""))
+
+    _absorb_string(play_instructions)
+    return data_map
+
+
+def _resolve_smart_field_value(el: dict, data_map: dict, tc_type: str = "Positive") -> str:
+    """
+    Matches a live DOM input element against parsed Test Data or generates a realistic
+    domain-appropriate Thai/English value based on input type, name, id, placeholder, and label.
+    """
+    el_type = (el.get("type") or "text").lower()
+    candidates = [
+        (el.get("name") or "").lower(),
+        (el.get("id") or "").lower(),
+        (el.get("placeholder") or "").lower(),
+        (el.get("ariaLabel") or "").lower(),
+        (el.get("text") or "").lower(),
+    ]
+    joined_hint = " ".join(c for c in candidates if c)
+
+    # 1. Exact or substring key match from user/test-case data_map
+    for k, v in data_map.items():
+        if not k or not v:
+            continue
+        if any(k == c or (len(k) >= 3 and k in c) for c in candidates if c):
+            return v
+
+    # 2. Negative / Boundary mode intentional validation values
+    if (tc_type or "").lower() == "negative":
+        if el_type == "email" or "email" in joined_hint or "อีเมล" in joined_hint:
+            return "invalid-email-format@"
+        if el_type == "number" or any(w in joined_hint for w in ("amount", "price", "qty", "ราคา", "จำนวน")):
+            return "-99999"
+        if any(w in joined_hint for w in ("phone", "tel", "เบอร์")):
+            return "abc-invalid-phone"
+        return ""
+
+    # 3. Domain-aware realistic Positive defaults
+    if el_type == "email" or any(w in joined_hint for w in ("email", "e-mail", "อีเมล")):
+        return data_map.get("email") or "qa.automate@spectra-enterprise.co.th"
+    if el_type == "tel" or any(w in joined_hint for w in ("phone", "tel", "mobile", "เบอร์โทร", "โทรศัพท์")):
+        return data_map.get("phone") or "081-234-5678"
+    if el_type == "url" or any(w in joined_hint for w in ("url", "website", "link", "เว็บไซต์")):
+        return data_map.get("url") or "https://spectra-qa.example.com"
+    if el_type == "date" or any(w in joined_hint for w in ("date", "birth", "วันที่")):
+        return data_map.get("date") or "2026-11-30"
+    if el_type == "number" or any(w in joined_hint for w in ("amount", "price", "cost", "total", "qty", "quantity", "ราคา", "จำนวน", "ยอดเงิน")):
+        return data_map.get("amount") or "2500"
+    if any(w in joined_hint for w in ("tax", "citizen", "national", "บัตรประชาชน", "เลขผู้เสียภาษี")):
+        return data_map.get("tax_id") or "1100501234567"
+    if el_type == "search" or any(w in joined_hint for w in ("search", "query", "keyword", "filter", "ค้นหา", "รหัส")):
+        return data_map.get("search") or data_map.get("q") or "REQ-001"
+    if any(w in joined_hint for w in ("user", "username", "login", "account", "ชื่อผู้ใช้")):
+        return data_map.get("username") or "qa_enterprise_user"
+    if any(w in joined_hint for w in ("name", "fullname", "firstname", "customer", "ชื่อ", "ลูกค้า")):
+        return data_map.get("name") or "สมชาย ทดสอบระบบ (QA Verified)"
+    if any(w in joined_hint for w in ("address", "location", "ที่อยู่")):
+        return data_map.get("address") or "99 อาคารสเปกตรา ถนนสุขุมวิท กรุงเทพฯ 10110"
+
+    # Fallback to first available value in data_map or realistic identifier
+    if data_map:
+        first_val = next(iter(data_map.values()))
+        if first_val:
+            return first_val
+    return "Spectra_QA_Verified_2026"
+
+
+def update_project_test_case(project_id: str, tc_identifier: str, updates: dict):
+    """Updates or inserts an edited Test Case (including inline test_data edits) in PostgreSQL."""
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        if not conn:
+            return False, "Database connection unavailable"
+        cursor = conn.cursor()
+
+        steps = updates.get("test_steps")
+        if isinstance(steps, str):
+            steps = [s.strip() for s in steps.split("\n") if s.strip()]
+        elif not isinstance(steps, list):
+            steps = None
+
+        # Match by UUID id or by tc_id within project
+        is_uuid = False
+        try:
+            uuid.UUID(str(tc_identifier))
+            is_uuid = True
+        except Exception:
+            is_uuid = False
+
+        if is_uuid:
+            cursor.execute(
+                "SELECT id FROM qa_automation_testcases WHERE id = %s::uuid AND project_id = %s::uuid",
+                (tc_identifier, project_id)
+            )
+        else:
+            cursor.execute(
+                "SELECT id FROM qa_automation_testcases WHERE tc_id = %s AND project_id = %s::uuid LIMIT 1",
+                (tc_identifier, project_id)
+            )
+        row = cursor.fetchone()
+
+        if row:
+            target_uuid = str(row[0])
+            cursor.execute("""
+                UPDATE qa_automation_testcases
+                SET tc_id = COALESCE(%s, tc_id),
+                    req_code = COALESCE(%s, req_code),
+                    module = COALESCE(%s, module),
+                    title = COALESCE(%s, title),
+                    tc_type = COALESCE(%s, tc_type),
+                    priority = COALESCE(%s, priority),
+                    preconditions = COALESCE(%s, preconditions),
+                    test_steps = COALESCE(%s::jsonb, test_steps),
+                    test_data = COALESCE(%s, test_data),
+                    expected_result = COALESCE(%s, expected_result),
+                    business_rule = COALESCE(%s, business_rule),
+                    selected = COALESCE(%s, selected)
+                WHERE id = %s::uuid
+            """, (
+                updates.get("tc_id"),
+                updates.get("req_code"),
+                updates.get("module"),
+                updates.get("title"),
+                updates.get("type") or updates.get("tc_type"),
+                updates.get("priority"),
+                updates.get("preconditions"),
+                json.dumps(steps, ensure_ascii=False) if steps is not None else None,
+                updates.get("test_data"),
+                updates.get("expected_result"),
+                updates.get("business_rule"),
+                updates.get("selected") if isinstance(updates.get("selected"), bool) else None,
+                target_uuid
+            ))
+            conn.commit()
+            return True, {"id": target_uuid, "updated": True}
+        else:
+            # Insert as new persisted test case
+            cursor.execute("""
+                INSERT INTO qa_automation_testcases
+                (project_id, tc_id, req_code, module, title, tc_type, priority, source_doc,
+                 preconditions, test_steps, test_data, expected_result, business_rule, automatable, selected)
+                VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, TRUE, TRUE)
+                RETURNING id
+            """, (
+                project_id,
+                updates.get("tc_id") or tc_identifier or "TC-CUSTOM-01",
+                updates.get("req_code") or "REQ-001",
+                updates.get("module") or "Custom Module",
+                updates.get("title") or "Custom Test Case",
+                updates.get("type") or "Positive",
+                updates.get("priority") or "P1",
+                updates.get("source_doc") or "Manual / Custom Studio",
+                updates.get("preconditions") or "ผู้ใช้งานพร้อมทดสอบบนหน้าเว็บ",
+                json.dumps(steps or ["1. เปิดหน้าเว็บเป้าหมาย", "2. กรอกข้อมูลตาม Test Data", "3. ตรวจสอบผลลัพธ์"], ensure_ascii=False),
+                updates.get("test_data") or "username=qa_user, status=Active",
+                updates.get("expected_result") or "ระบบทำงานถูกต้องตามข้อกำหนด",
+                updates.get("business_rule") or updates.get("expected_result") or "ตรงตามเกณฑ์ธุรกิจลูกค้า"
+            ))
+            new_id = str(cursor.fetchone()[0])
+            conn.commit()
+            return True, {"id": new_id, "created": True}
+    except Exception as e:
+        logger.error(f"Error updating test case {tc_identifier}: {e}", exc_info=True)
+        return False, str(e)
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+def delete_project_test_case(project_id: str, tc_identifier: str):
+    """Deletes a Test Case from qa_automation_testcases."""
+    conn = None
+    cursor = None
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        try:
+            uuid.UUID(str(tc_identifier))
+            cursor.execute("DELETE FROM qa_automation_testcases WHERE id = %s::uuid AND project_id = %s::uuid", (tc_identifier, project_id))
+        except Exception:
+            cursor.execute("DELETE FROM qa_automation_testcases WHERE tc_id = %s AND project_id = %s::uuid", (tc_identifier, project_id))
+        conn.commit()
+        return True, {"deleted": cursor.rowcount > 0}
+    except Exception as e:
+        return False, str(e)
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+def import_test_cases_dataset(project_id: str, rows: list, replace_existing: bool = False):
+    """Imports Data-Driven Test Cases / Test Data rows (from JSON or CSV) into qa_automation_testcases."""
+    conn = None
+    cursor = None
+    try:
+        if not isinstance(rows, list) or len(rows) == 0:
+            return False, "ไม่พบรายการข้อมูลสำหรับนำเข้า"
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        if replace_existing:
+            cursor.execute("DELETE FROM qa_automation_testcases WHERE project_id = %s::uuid", (project_id,))
+
+        imported_count = 0
+        for idx, r in enumerate(rows, 1):
+            if not isinstance(r, dict):
+                continue
+            tc_id = str(r.get("tc_id") or r.get("id") or f"TC-DATA-{idx:03d}").strip()
+            req_code = str(r.get("req_code") or r.get("requirement") or "REQ-001").strip()
+            module = str(r.get("module") or "Data-Driven Suite").strip()
+            title = str(r.get("title") or r.get("scenario") or f"Data-Driven Test {tc_id}").strip()
+            tc_type = str(r.get("type") or r.get("tc_type") or "Positive").strip()
+            prio = str(r.get("priority") or "P1").strip()
+            steps = r.get("test_steps")
+            if isinstance(steps, str):
+                steps = [s.strip() for s in re.split(r"[\n;|]+", steps) if s.strip()]
+            elif not isinstance(steps, list) or not steps:
+                steps = ["1. เปิดหน้าเว็บเป้าหมาย", "2. กรอกข้อมูลตามชุด Test Data", "3. ตรวจสอบผลลัพธ์"]
+
+            t_data = r.get("test_data")
+            if isinstance(t_data, dict):
+                t_data = ", ".join(f"{k}={v}" for k, v in t_data.items())
+            elif not t_data:
+                # Build key=value string from remaining CSV/JSON columns
+                reserved = {"tc_id", "id", "req_code", "requirement", "module", "title", "scenario", "type", "tc_type", "priority", "test_steps", "test_data", "expected_result", "business_rule", "source_doc", "preconditions"}
+                extra_kv = [f"{k}={v}" for k, v in r.items() if k not in reserved and v not in (None, "")]
+                t_data = ", ".join(extra_kv) if extra_kv else "status=Active"
+
+            exp_res = str(r.get("expected_result") or "ระบบประมวลผลข้อมูลถูกต้องตามเงื่อนไข").strip()
+            biz_rule = str(r.get("business_rule") or exp_res).strip()
+
+            cursor.execute("""
+                INSERT INTO qa_automation_testcases
+                (project_id, tc_id, req_code, module, title, tc_type, priority, source_doc,
+                 preconditions, test_steps, test_data, expected_result, business_rule, automatable, selected)
+                VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, TRUE, TRUE)
+            """, (
+                project_id, tc_id, req_code, module, title, tc_type, prio,
+                str(r.get("source_doc") or "Imported Dataset (CSV/JSON)"),
+                str(r.get("preconditions") or "-"),
+                json.dumps(steps, ensure_ascii=False),
+                str(t_data), exp_res, biz_rule
+            ))
+            imported_count += 1
+
+        conn.commit()
+        ok, latest = get_or_extract_project_test_cases(project_id, force_refresh=False)
+        return True, {"imported_count": imported_count, "test_cases": latest.get("test_cases", []) if ok else []}
+    except Exception as e:
+        logger.error(f"Error importing test dataset: {e}", exc_info=True)
+        return False, str(e)
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+def synthesize_smart_test_data(project_id: str, web_elements: list = None, target_url: str = "", custom_context: str = ""):
+    """
+    Analyzes all Test Cases of the project alongside discovered live DOM input fields (if any)
+    and API Collection endpoints to synthesize concrete, realistic key=value Test Data
+    for Positive, Negative, and Boundary scenarios, persisting them back to the DB.
+    """
+    try:
+        ok, res = get_or_extract_project_test_cases(project_id, force_refresh=False)
+        if not ok or not res.get("test_cases"):
+            ok, res = get_or_extract_project_test_cases(project_id, force_refresh=True)
+        if not ok:
+            return False, res
+
+        test_cases = res.get("test_cases", [])
+        if not test_cases:
+            return False, "ยังไม่มีรายการ Test Case ในโครงการ กรุณาดึง Requirement หรือสร้าง Test Case ก่อน"
+
+        # Collect input field names from web_elements if available
+        input_fields = []
+        for el in (web_elements or []):
+            if isinstance(el, dict) and el.get("tag") in ("input", "textarea", "select"):
+                fname = el.get("name") or el.get("id") or el.get("placeholder") or el.get("ariaLabel")
+                ftype = el.get("type") or el.get("tag")
+                if fname:
+                    input_fields.append({"field": str(fname).strip(), "type": str(ftype).strip()})
+
+        # Collect API sample fields from project API Collections
+        api_endpoints = []
+        try:
+            from api_collections_manager import get_project_all_endpoints
+            ok_api, eps = get_project_all_endpoints(project_id)
+            if ok_api and eps:
+                api_endpoints = [{"method": e.get("method"), "path": e.get("path"), "summary": e.get("summary")} for e in eps[:12]]
+        except Exception:
+            pass
+
+        # Deterministic field-aware test data builder (always succeeds immediately, then optionally enriched by AI)
+        field_names = [f["field"] for f in input_fields[:8]]
+        for idx, tc in enumerate(test_cases, 1):
+            tc_type = (tc.get("type") or "Positive").lower()
+            title_low = (tc.get("title") or "").lower() + " " + (tc.get("module") or "").lower()
+            kv_pairs = []
+
+            if input_fields:
+                for f_obj in input_fields[:5]:
+                    fn = f_obj["field"]
+                    val = _resolve_smart_field_value(
+                        {"name": fn, "type": f_obj["type"], "placeholder": fn},
+                        {},
+                        tc_type=tc.get("type", "Positive")
+                    )
+                    kv_pairs.append(f"{fn}={val if val != '' else '<EMPTY>'}")
+            else:
+                if any(w in title_low for w in ("login", "auth", "เข้าสู่ระบบ", "รหัสผ่าน", "สมาชิก")):
+                    if tc_type == "negative":
+                        kv_pairs = ["username=invalid_user@company.co.th", "password=WrongPass!00", "expected_status=401_Unauthorized"]
+                    elif tc_type == "boundary":
+                        kv_pairs = ["username=a@b.co", "password=MaxLen_72_Chars_Boundary_Check_2026!@#"]
+                    else:
+                        kv_pairs = ["username=qa.admin@spectra.co.th", "password=Spectra@2026!", "role=Admin"]
+                elif any(w in title_low for w in ("search", "filter", "ค้นหา", "รายงาน", "ตาราง")):
+                    if tc_type == "negative":
+                        kv_pairs = ["keyword=__NON_EXISTENT_99999__", "date_from=2026-12-31", "date_to=2026-01-01"]
+                    else:
+                        kv_pairs = [f"keyword={tc.get('req_code', 'REQ-001')}", "status=Active", "page=1", "limit=20"]
+                elif any(w in title_low for w in ("payment", "order", "invoice", "ชำระเงิน", "คำสั่งซื้อ", "ราคา", "งบประมาณ")):
+                    if tc_type == "negative":
+                        kv_pairs = ["order_id=ORD-INVALID", "amount=-500.00", "currency=THB"]
+                    elif tc_type == "boundary":
+                        kv_pairs = ["order_id=ORD-2026-MAX", "amount=9999999.99", "discount_percent=100"]
+                    else:
+                        kv_pairs = [f"order_id=ORD-2026-{idx:03d}", "customer_name=บริษัท สเปกตรา จำกัด", "amount=15400.00", "status=PAID"]
+                else:
+                    if tc_type == "negative":
+                        kv_pairs = [f"record_id=INVALID-{idx:03d}", "input_value=<EMPTY_REQUIRED>", "action=Submit"]
+                    elif tc_type == "boundary":
+                        kv_pairs = [f"record_id=BND-{idx:03d}", "max_length_text=255_CHARS_LIMIT", "min_value=0"]
+                    else:
+                        kv_pairs = [
+                            f"record_id=QA-2026-{idx:03d}",
+                            f"ref_code={tc.get('req_code', 'REQ-001')}",
+                            "name=ข้อมูลทดสอบมาตรฐาน (Verified Input)",
+                            "status=Active"
+                        ]
+
+            tc["test_data"] = ", ".join(kv_pairs)
+
+        # Optional AI refinement for richer domain-specific values if Gemini credits are available
+        try:
+            prompt = f"""
+คุณคือ Principal QA Data Architect จงสร้าง **Test Data (key=value)** ที่สมจริงและพร้อมนำไปกรอกใน Playwright Automate Script
+สำหรับรายการ Test Cases ด้านล่างนี้ โดยอ้างอิงจากฟิลด์บนหน้าเว็บจริง: {json.dumps(field_names, ensure_ascii=False)}
+และ API Endpoints ของโครงการ: {json.dumps(api_endpoints, ensure_ascii=False)}
+บริบทเพิ่มเติม: {custom_context or target_url}
+
+รายการ Test Cases:
+{json.dumps([{"tc_id": t["tc_id"], "title": t["title"], "type": t["type"], "business_rule": t["business_rule"]} for t in test_cases[:20]], ensure_ascii=False, indent=2)}
+
+ตอบกลับเป็น JSON Object ที่จับคู่ `tc_id` กับสตริง `test_data` (รูปแบบ `key1=value1, key2=value2`) เท่านั้น:
+{{
+  "TC-001": "username=somchai@company.co.th, amount=2500, status=Active"
+}}
+"""
+            raw_ai, _ = call_gemini(prompt)
+            ai_map = _clean_json_response(raw_ai)
+            if isinstance(ai_map, dict):
+                for tc in test_cases:
+                    mapped_val = ai_map.get(tc["tc_id"])
+                    if mapped_val and isinstance(mapped_val, str) and len(mapped_val.strip()) > 3:
+                        tc["test_data"] = mapped_val.strip()
+        except Exception as ai_td_err:
+            logger.info(f"Using deterministic field-aware Test Data synthesis: {ai_td_err}")
+
+        # Persist all synthesized test_data values to PostgreSQL
+        conn = get_db_connection()
+        if conn:
+            cur = conn.cursor()
+            for tc in test_cases:
+                cur.execute(
+                    "UPDATE qa_automation_testcases SET test_data = %s WHERE id = %s::uuid AND project_id = %s::uuid",
+                    (tc["test_data"], tc["id"], project_id)
+                )
+            conn.commit()
+            cur.close()
+            conn.close()
+
+        return True, {"test_cases": test_cases, "fields_detected": field_names}
+    except Exception as e:
+        logger.error(f"Error synthesizing smart test data: {e}", exc_info=True)
+        return False, str(e)
+
+
+# ==============================================================================
 # 3. PLAYWRIGHT MCP INTERACTIVE WEB EXPLORER & LIVE ACTION RECORDER
 # ==============================================================================
 
@@ -1216,42 +1653,73 @@ def playwright_mcp_interactive_play(
                 f"Headings: {len(initial_state['headings'])}, Tables: {len(initial_state['tables'])}"
             )
 
-            # Step 4: Interactive Play — Test non-destructive UI controls (Inputs, Tabs, Search, Navigation)
+            # Step 4: Interactive Play — Fill inputs using Smart Test Data & Play Instructions + Capture XHR APIs
+            data_map = _parse_test_data_map(selected_test_cases, play_instructions)
+            active_tc_type = "Positive"
+            if selected_test_cases and isinstance(selected_test_cases[0], dict):
+                active_tc_type = selected_test_cases[0].get("type") or "Positive"
+
             played_interactions = 0
             for el in initial_state["elements"]:
-                if played_interactions >= 5:
+                if played_interactions >= 6:
                     break
                 tag = el.get("tag")
                 el_type = (el.get("type") or "").lower()
                 rec_loc = el.get("recommended_locator") or "page.locator('body')"
                 label_txt = (el.get("text") or "").strip()
 
-                # Try interacting with search / text input safely
-                if tag == "input" and el_type in ("text", "search", "email", "") and played_interactions < 3:
+                # Fill inputs / textareas using context-aware Test Data instead of dummy constant
+                if tag in ("input", "textarea") and el_type in ("text", "search", "email", "tel", "number", "url", "date", "") and played_interactions < 4:
                     try:
-                        sel_str = f"#{el['id']}" if el.get("id") else (f"input[name='{el['name']}']" if el.get("name") else f"input[placeholder='{el['placeholder']}']" if el.get("placeholder") else None)
+                        sel_str = (
+                            f"#{el['id']}"
+                            if el.get("id")
+                            else (
+                                f"{tag}[name='{el['name']}']"
+                                if el.get("name")
+                                else f"{tag}[placeholder='{el['placeholder']}']"
+                                if el.get("placeholder")
+                                else None
+                            )
+                        )
                         if sel_str:
                             loc = page.locator(sel_str).first
                             if loc.count() > 0 and loc.is_visible():
-                                sample_val = "QA_Automation_Check"
+                                sample_val = _resolve_smart_field_value(el, data_map, tc_type=active_tc_type)
                                 loc.fill(sample_val)
+                                safe_val_js = sample_val.replace("'", "\\'")
                                 record_step(
                                     "fill",
                                     "browser_type",
-                                    f"ทดลองกรอกข้อมูลในช่อง '{label_txt}' เพื่อตรวจสอบ Input Binding",
+                                    f"กรอกข้อมูลทดสอบ (Test Data: '{sample_val}') ลงในฟิลด์ '{label_txt}'",
                                     rec_loc,
-                                    f"await {rec_loc}.fill('{sample_val}');"
+                                    f"await {rec_loc}.fill('{safe_val_js}');"
                                 )
                                 played_interactions += 1
                     except Exception:
                         pass
 
-                # Try verifying key buttons or tabs visibility
+                # Verify or click buttons/tabs (prioritizing buttons mentioned in play_instructions)
                 elif tag in ("button", "a") and label_txt and len(label_txt) <= 35:
                     lower_lbl = label_txt.lower()
-                    # Avoid destructive buttons like delete/logout
                     if any(bad in lower_lbl for bad in ("delete", "ลบ", "logout", "ออกจากระบบ", "remove", "reset")):
                         continue
+                    if play_instructions and label_txt.lower() in play_instructions.lower():
+                        try:
+                            btn_loc = page.get_by_text(label_txt).first
+                            if btn_loc.count() > 0 and btn_loc.is_visible():
+                                btn_loc.click(timeout=3000)
+                                record_step(
+                                    "click",
+                                    "browser_click",
+                                    f"คลิกปุ่ม/แท็บ '{label_txt}' ตามคำสั่ง Play Instructions",
+                                    rec_loc,
+                                    f"await {rec_loc}.first().click();"
+                                )
+                                played_interactions += 1
+                                continue
+                        except Exception:
+                            pass
                     record_step(
                         "assert_visible",
                         "browser_verify_element_visible",
@@ -1603,20 +2071,23 @@ Diagram / Sitemap: {diagram_context}
                 recorded_lines = f"await this.page.goto('{target_url}');\n    await expect(this.page.locator('body')).toBeVisible();"
 
             test_blocks = []
-            for tc in tcs_to_use[:6]:
+            for tc in tcs_to_use[:8]:
                 tc_id = tc.get("tc_id", "TC-001")
                 tc_title = (tc.get("title") or "Verify business scenario").replace("'", "\\'")
                 req_c = tc.get("req_code", "REQ-001")
+                tc_data_str = (tc.get("test_data") or "status=Active").replace("'", "\\'").replace("\n", " ")
                 biz_r = (tc.get("business_rule") or tc.get("expected_result") or "").replace("\n", " ")
                 steps_comments = "\n    ".join([f"// Step: {s}" for s in (tc.get("test_steps") or [])])
                 test_blocks.append(f"""
   test('{tc_id}: {tc_title}', async ({{ page }}) => {{
     // @tc_id {tc_id} | @req_code {req_c}
+    // @test_data {tc_data_str}
     // @business_rule {biz_r}
     const appPage = new BusinessFlowPage(page);
+    const testData = '{tc_data_str}';
     {steps_comments}
     await appPage.navigateAndVerifyLoaded();
-    await appPage.executeRecordedBusinessFlow();
+    await appPage.executeRecordedBusinessFlow(testData);
     await appPage.assertBusinessOutcome();
   }});""")
 
@@ -1638,7 +2109,7 @@ export class BusinessFlowPage {{
     await expect(this.page.locator('body')).toBeVisible();
   }}
 
-  async executeRecordedBusinessFlow() {{
+  async executeRecordedBusinessFlow(_testData?: string) {{
     {recorded_lines}
   }}
 

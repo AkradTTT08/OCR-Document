@@ -84,6 +84,172 @@ def handle_project_testcases():
         return jsonify({'error': str(e)}), 500
 
 
+@bp.route('/api/agent/project-testcases/<tc_id>', methods=['PUT', 'DELETE'])
+def handle_single_project_testcase(tc_id):
+    try:
+        from agent_playwright_automation import update_project_test_case, delete_project_test_case
+        if request.method == 'DELETE':
+            project_id = request.args.get('project_id') or (request.get_json(silent=True) or {}).get('project_id')
+            if not project_id:
+                return jsonify({'error': 'Missing project_id'}), 400
+            ok, res = delete_project_test_case(project_id, tc_id)
+            if ok:
+                return jsonify({'success': True, **res})
+            return jsonify({'error': res}), 400
+
+        data = request.get_json(silent=True) or {}
+        project_id = data.get('project_id')
+        if not project_id:
+            return jsonify({'error': 'Missing project_id'}), 400
+        ok, res = update_project_test_case(project_id, tc_id, data)
+        if ok:
+            return jsonify({'success': True, **res})
+        return jsonify({'error': res}), 400
+    except Exception as e:
+        logger.error(f"Error updating/deleting testcase {tc_id}: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/agent/project-testcases/synthesize-data', methods=['POST'])
+def handle_synthesize_smart_test_data():
+    try:
+        from agent_playwright_automation import synthesize_smart_test_data
+        data = request.get_json(silent=True) or {}
+        project_id = data.get('project_id')
+        if not project_id:
+            return jsonify({'error': 'Missing project_id'}), 400
+
+        ok, res = synthesize_smart_test_data(
+            project_id=project_id,
+            web_elements=data.get('web_elements') or [],
+            target_url=data.get('target_url') or '',
+            custom_context=data.get('custom_context') or ''
+        )
+        if ok:
+            return jsonify({'success': True, **res})
+        return jsonify({'error': res}), 400
+    except Exception as e:
+        logger.error(f"Error synthesizing smart test data: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/agent/project-testcases/import', methods=['POST'])
+def handle_import_testcases_dataset():
+    try:
+        from agent_playwright_automation import import_test_cases_dataset
+        data = request.get_json(silent=True) or {}
+        project_id = data.get('project_id')
+        rows = data.get('rows') or []
+        replace_existing = bool(data.get('replace_existing', False))
+        if not project_id:
+            return jsonify({'error': 'Missing project_id'}), 400
+
+        ok, res = import_test_cases_dataset(project_id, rows, replace_existing=replace_existing)
+        if ok:
+            return jsonify({'success': True, **res})
+        return jsonify({'error': res}), 400
+    except Exception as e:
+        logger.error(f"Error importing testcases dataset: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/agent/autonomous-pipeline', methods=['POST'])
+def handle_autonomous_qa_pipeline():
+    """
+    One-Click Autonomous Flow & Script Pipeline:
+    1. Explores live website via Playwright MCP (if url provided) & extracts DOM fields + locators
+    2. Extracts/Refreshes System Test Cases & synthesizes realistic field-aware Test Data
+    3. Runs Flow & Gap Alignment Analysis
+    4. Generates Data-Driven Playwright TypeScript (.spec.ts) POM Suite
+    """
+    try:
+        from agent_playwright_automation import (
+            get_or_extract_project_test_cases,
+            synthesize_smart_test_data,
+            playwright_mcp_interactive_play,
+            generate_accurate_playwright_scripts,
+        )
+        from agent_3_alignment import run_alignment_analysis
+
+        data = request.get_json(silent=True) or {}
+        project_id = data.get('project_id')
+        url = (data.get('url') or '').strip()
+        username = data.get('username', '')
+        password = data.get('password', '')
+        play_instructions = data.get('play_instructions', '')
+        browser_type = data.get('browser_type', 'chromium')
+
+        if not project_id:
+            return jsonify({'error': 'กรุณาเลือกโครงการก่อนเริ่มทำงานอัตโนมัติ'}), 400
+
+        # Step 1: Ensure Test Cases exist & synthesize initial Test Data
+        ok_tc, tc_bundle = get_or_extract_project_test_cases(project_id, force_refresh=False)
+        test_cases = tc_bundle.get('test_cases', []) if (ok_tc and isinstance(tc_bundle, dict)) else []
+
+        # Step 2: Live Web Exploration with Playwright MCP (if URL provided)
+        web_state = None
+        web_state_file = None
+        if url:
+            ok_play, play_res = playwright_mcp_interactive_play(
+                project_id=project_id,
+                url=url,
+                username=username,
+                password=password,
+                play_instructions=play_instructions,
+                selected_test_cases=test_cases[:10],
+                browser_type=browser_type,
+            )
+            if ok_play and isinstance(play_res, dict):
+                web_state = play_res.get('web_state')
+                web_state_file = play_res.get('file_saved')
+
+        # Step 3: Synthesize Smart Test Data matched to discovered DOM input elements
+        dom_elements = (web_state or {}).get('interactive_elements') or []
+        ok_syn, syn_res = synthesize_smart_test_data(
+            project_id=project_id,
+            web_elements=dom_elements,
+            target_url=url,
+            custom_context=play_instructions,
+        )
+        if ok_syn and isinstance(syn_res, dict) and syn_res.get('test_cases'):
+            test_cases = syn_res['test_cases']
+
+        # Step 4: Alignment & Gap Analysis
+        alignment_report = None
+        try:
+            ok_align, align_res = run_alignment_analysis(project_id, web_state_file)
+            if ok_align:
+                alignment_report = align_res
+        except Exception as align_err:
+            logger.warning(f"Autonomous alignment step note: {align_err}")
+
+        # Step 5: Generate Playwright TypeScript POM Suites
+        gen_mode = 'hybrid' if web_state else 'testcase'
+        ok_gen, script_res = generate_accurate_playwright_scripts(
+            project_id=project_id,
+            mode=gen_mode,
+            selected_test_cases=[t for t in test_cases if t.get('selected', True)],
+            web_state_file=web_state_file,
+            recorded_actions=(web_state or {}).get('recorded_actions') or [],
+            gap_analysis_data=alignment_report or {},
+            target_url=url or 'http://localhost:5173',
+        )
+        if not ok_gen:
+            return jsonify({'error': script_res}), 500
+
+        return jsonify({
+            'success': True,
+            'test_cases': test_cases,
+            'web_state': web_state,
+            'file_saved': web_state_file,
+            'alignment_report': alignment_report,
+            'test_script': script_res,
+        })
+    except Exception as e:
+        logger.error(f"Error in autonomous pipeline: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
 @bp.route('/api/agent/mcp-play-web', methods=['POST'])
 def mcp_play_web():
     data = request.get_json() or {}

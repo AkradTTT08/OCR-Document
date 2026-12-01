@@ -140,11 +140,19 @@ def _apply_it_keyword_correction(text: str) -> str:
     return modified_text
 
 
-def _generate_fallback_words(text: str, width: int, height: int) -> list:
+def _generate_fallback_words(text: str, width: int, height: int, pil_image=None) -> list:
     """
     สร้าง Bounding Box จำลองสำหรับแต่ละคำในกรณีที่ API ไม่ได้คืนค่า Box มาให้
     เพื่อให้ระบบ Highlight คำผิดในหน้า Frontend ยังพอทำงานได้คร่าวๆ
+    (รองรับพารามิเตอร์ pil_image แบบ optional เพื่อความเข้ากันได้กับ caller ทุกจุด)
     """
+    if pil_image is not None and (not width or not height):
+        try:
+            width, height = pil_image.size
+        except Exception:
+            pass
+    width = width or 2481
+    height = height or 3508
     words = []
     lines = text.split('\n')
     num_lines = max(len(lines), 1)
@@ -483,8 +491,12 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
         # Post-processing
         text = _apply_it_keyword_correction(text)
 
-        # Generate visual bounding boxes aligned to actual ink bands on the page image
-        words = _generate_fallback_words(text, w, h, pil_image=pil_image)
+        # Generate visual bounding boxes safely (never discard valid OCR text if box generation fails)
+        try:
+            words = _generate_fallback_words(text, w, h, pil_image=pil_image)
+        except Exception as box_err:
+            logger.warning(f"Fallback word box generation failed (keeping OCR text): {box_err}")
+            words = []
 
         return {
             'text': text,

@@ -486,10 +486,18 @@ def qa_consult_api():
                         max_workers=3
                     )
                     extracted_chunks = []
+                    ocr_error_pages = []
                     total_pages = len(ocr_results)
                     for idx_p, page in enumerate(ocr_results):
                         p_num = int(page.get('page_number') or (idx_p + 1))
-                        p_text = (page.get('text') or '').strip() if ('error' not in page or not page['error']) else ''
+                        raw_p_text = (page.get('text') or '').strip()
+                        has_page_err = bool(page.get('error')) or raw_p_text.startswith('❌')
+                        if has_page_err:
+                            err_detail = str(page.get('error') or raw_p_text).lstrip('❌').strip()
+                            ocr_error_pages.append((p_num, err_detail))
+                            p_text = ''
+                        else:
+                            p_text = raw_p_text
                         pages_list.append({
                             'page_number': p_num,
                             'label': f'หน้า {p_num}',
@@ -498,6 +506,14 @@ def qa_consult_api():
                         })
                         if p_text:
                             extracted_chunks.append(f"--- [หน้า {p_num}] ---\n{p_text}")
+                    if total_pages > 0 and len(extracted_chunks) == 0 and ocr_error_pages:
+                        sample_err = ocr_error_pages[0][1]
+                        msg_queue.put({
+                            'type': 'error',
+                            'message': f'ไม่สามารถอ่านข้อความจากเอกสาร PDF ได้ ({len(ocr_error_pages)}/{total_pages} หน้าเกิดข้อผิดพลาด OCR: {sample_err}) กรุณาลองอัปโหลดตรวจสอบใหม่อีกครั้ง'
+                        })
+                        msg_queue.put(None)
+                        return
                     extracted_text = "\n\n".join(extracted_chunks)
                 
                 _ensure_not_cancelled()
