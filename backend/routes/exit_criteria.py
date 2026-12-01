@@ -23,6 +23,8 @@ from core.auth import admin_required, get_request_user_payload, token_required
 from core.qa_helpers import (
     _is_false_future_be_date_claim,
     _split_text_into_logical_pages,
+    annotate_pages_with_roles,
+    build_document_structure_map,
 )
 
 def normalize_exit_criteria_category(raw_cat: str, item_code: str = '') -> str:
@@ -473,12 +475,18 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                 findings_summary += f"  [Medium] {f.get('issue','')}\n"
         findings_summary += """
 **แนวทางการประเมินตามเนื้อหาเอกสารจริง (Exit Criteria Quality Gate Rules):**
-- ข้อตรวจเรื่อง Defect ระดับ Critical / High (เช่น ข้อ 1.1):
-  * หากผลการตรวจ QA Analysis รอบปัจจุบันยังมี Critical/High Findings > 0 รายการ และเป็นข้อบกพร่องจริงในเนื้อหาเอกสาร ให้ตัดสินสอดคล้องกับผล QA Findings (FAIL พร้อมระบุประเด็น Critical/High ที่พบ)
-  * หาก Critical/High Findings = 0 รายการ หรือเอกสารมีตาราง Revision History / Audit Resolution Log ที่แก้ไขประเด็นรอบก่อนครบถ้วนแล้ว 100% ให้ถือว่า **PASS**
-- ข้อ [2.1] (ข้อมูลทั่วไปของเอกสารและโครงการ / General Information / Scope): หากเอกสารมี Section 1 (ตารางข้อมูลควบคุมเอกสาร Document Control, Title, Version, Project Code, Scope, Business Objectives) และเนื้อหาครอบคลุมตาม Scope โดยไม่มี Critical Defect เรื่องขอบเขตขาดหาย ให้ถือว่า **PASS**
-- ข้อ [1.2] หรือข้อตรวจเรื่องความครบถ้วนของ Requirement: หากเอกสารมีระบุ Requirement IDs (เช่น REQ-xxx) พร้อม Main Path, Unhappy Path/Error Handling และตาราง Acceptance Criteria ครบถ้วนโดยไม่มี Critical Defect ให้ถือว่า **PASS**
-- ข้อ [3.1] Format & Consistency: หากเอกสารจัดรูปแบบด้วย Markdown (Headings, Tables, Bullets) เป็นระเบียบ ชัดเจน อ่านง่าย ไม่แตกขอบ ให้ถือว่า **PASS**
+- **สำคัญที่สุด — ประเมินแต่ละข้อตรงตาม `คำถามเกณฑ์` ของข้อนั้นเท่านั้น (Strict Item-Specific Evaluation)**:
+  * เฉพาะข้อที่คำถามระบุเรื่อง "ไม่มีข้อบกพร่อง / Defect ระดับ Critical หรือ High" เท่านั้น ที่ให้ผูกกับจำนวน Critical/High Findings รวมทั้งเอกสาร
+  * หากข้อ `1.1` หรือข้ออื่นในเทมเพลตเฉพาะประเภท (เช่น SRS) ถามเฉพาะเจาะจง เช่น **"เอกสารต้องระบุ Req No. อย่างชัดเจน"** ให้ตรวจเฉพาะว่าในส่วน **เนื้อหาหลัก (Main Content)** ของเอกสารมีการระบุ `Req No.` (เช่น `REQ-001`, `FR-01`) ชัดเจนหรือไม่ **ห้ามตัดสิน FAIL ข้อ Req No. เพียงเพราะมี Finding อื่นที่ไม่เกี่ยวข้อง (เช่น ขาด NFR หรือขาด Metadata) และห้ามคาดหวังให้หน้าปก/หน้าลงนาม/สารบัญต้องมี Req No.**
+- **การแยกแยะบทบาทของแต่ละหน้าเอกสาร (Document Structure & Page-Role Awareness)**:
+  * เอกสารประกอบด้วยส่วนหน้าที่ต่างกัน ได้แก่ `หน้าปก (Cover Page)`, `หน้าลงนามอนุมัติ (Approval / Sign-off)`, `ประวัติการแก้ไข (Revision History)`, `สารบัญ (Table of Contents)`, `ข้อมูลควบคุมเอกสาร (Document Control)`, และ `เนื้อหาหลัก (Main Content)`
+  * ให้ตรวจสอบเกณฑ์แต่ละข้อเฉพาะกับ **ส่วนของเอกสารที่เกี่ยวข้องจริง** เท่านั้น:
+    - ข้อเรื่อง `Req No.`, `Functional/Non-Functional Requirements`, `Scope`, `Input/Output`, `Error Handling`, `Acceptance Criteria`, `Test Case` → ตรวจเฉพาะใน **เนื้อหาหลัก** (ห้ามตรวจบนหน้าปก หน้าลงนาม หรือสารบัญ)
+    - ข้อเรื่อง `Document Title / Version / Date / Author / Metadata` → ตรวจที่ **หน้าปก / ข้อมูลควบคุมเอกสาร / ประวัติการแก้ไข** (ห้ามบังคับว่าหน้าลงนามอนุมัติต้องมี Document ID/Status ในส่วนหัว)
+    - ข้อเรื่อง `Revision History` → ตรวจที่ **ประวัติการแก้ไข**
+- ข้อ [2.1] (ข้อมูลทั่วไปของเอกสารและโครงการ / General Information / Scope): หากเอกสารมีข้อมูลควบคุมเอกสาร (Title, Version, Project, Scope, Objectives) ในส่วนข้อมูลเอกสารหรือหัวข้อบทนำ/ขอบเขตครบถ้วน โดยไม่มี Critical Defect เรื่องขอบเขตขาดหาย ให้ถือว่า **PASS**
+- ข้อ [1.2] หรือข้อตรวจเรื่องความครบถ้วนของ Requirement: หากเนื้อหาหลักของเอกสารมีระบุ Requirement IDs (เช่น REQ-xxx) พร้อม Main Path, Unhappy Path/Error Handling และตาราง Acceptance Criteria ครบถ้วนโดยไม่มี Critical Defect ให้ถือว่า **PASS**
+- ข้อ [3.1] Format & Consistency: หากเอกสารจัดรูปแบบหัวข้อ ตาราง และรายการเป็นระเบียบ ชัดเจน อ่านง่าย ไม่แตกขอบ ให้ถือว่า **PASS**
 - ข้อ [Test Case-1.1] และ [Test Case-1.2] หรือข้อตรวจ Requirement Coverage & Traceability:
   * วิเคราะห์ความครอบคลุม (Coverage) ตามขอบเขต Requirement และ Business Rules ใน SRS เป็นหลัก
   * ห้ามตัดสินว่า FAIL เพียงเพราะจำนวนข้อของเอกสาร (เช่น 96 ข้อ) น้อยกว่าจำนวนข้อที่ AI แตกแบบ Granular (เช่น 150 ข้อ) ตราบใดที่เนื้อหาของ Test Case ครอบคลุม Requirement หลักครบทุกข้อ และมีทั้งกรณี Happy Path (Positive) และกรณี Validation/Error (Negative)
@@ -491,6 +499,12 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
   * ห้ามนำข้อความใน Document Change History ที่บันทึกการตัดสินใจทางวิศวกรรม (เช่น การปฏิเสธคอลัมน์ที่ซ้ำซ้อนตามข้อตกลง Template ของโครงการ) มาตัดสินว่าเป็นข้อผิดพลาดหรือ Defect
 - ให้ประเมินผลตามเนื้อหาจริงในเอกสารที่ส่งตรวจเป็นหลักอย่างเป็นธรรมและตรงตามมาตรฐานวิศวกรรม
 """
+
+    _doc_pages_for_ec = annotate_pages_with_roles(_split_text_into_logical_pages(doc_text or ""))
+    _ec_structure_map = build_document_structure_map(_doc_pages_for_ec)
+    _doc_text_for_prompt = doc_text[:250000]
+    if _ec_structure_map and not _doc_text_for_prompt.startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
+        _doc_text_for_prompt = f"{_ec_structure_map}\n\n{_doc_text_for_prompt}"
 
     _now_ec = datetime.now()
     _ec_ad_year = _now_ec.year
@@ -506,20 +520,21 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
 {checklist_formatted}{findings_summary}{skill_context}
 
 === เนื้อหาเอกสารที่ตรวจ ===
-{doc_text[:250000]}
+{_doc_text_for_prompt}
 
 === หลักเกณฑ์การประเมินที่เป็นธรรมและแม่นยำ (Fair & Deterministic Evaluation Guidelines) ===
-1. ให้ประเมินจากเนื้อหาจริงในเอกสารควบคู่กับผล QA Analysis Findings ด้านบน ห้ามขัดแย้งกันเอง
+1. ให้ประเมินจากเนื้อหาจริงในเอกสารควบคู่กับผล QA Analysis Findings ด้านบน ห้ามขัดแย้งกันเอง และต้องประเมินแต่ละข้อตาม `คำถามเกณฑ์` ของข้อนั้นโดยตรง
 2. สำคัญมาก: ฟิลด์ "item_code" ใน JSON ที่ส่งกลับ ต้องตรงกับค่า item_code ในรายการข้อตรวจข้างต้นแบบตัวต่อตัว (เช่น "1.1" หรือ "Test Case-1.1" ห้ามใส่เครื่องหมายก้ามปู [] ครอบ)
 3. ข้อ Content Completeness (หมวด 2.x): หากเอกสารมีเนื้อหาครบถ้วนตาม Scope ที่ระบุใน Document Control และไม่มี Critical/High Finding เรื่องเนื้อหาขาดหาย ให้ถือว่า PASS
 4. ข้อ Attachments / Appendix (2.4): หากเอกสารไม่ได้ระบุว่ามี Attachment แล้วไม่แนบ หรือเอกสารมี Inline Diagrams/Tables แทน Attachment แยก ให้ถือว่า PASS (หรือ NA ถ้าไม่เกี่ยวข้อง)
 5. ข้อ Typo Rate (3.x): ให้ FAIL เฉพาะกรณีพบคำผิดจำนวนมาก (>5 จุด) ที่ชัดเจน หากพบเล็กน้อย 1-3 จุด หรือเป็นศัพท์เฉพาะทาง/ชื่อเฉพาะ ให้ถือว่า PASS
-6. ข้อ Governance & Control (4.1): หากเอกสารมี Document Title, Version, Date, Author ใน Section 1 Document Control ให้ถือว่า PASS
+6. ข้อ Governance & Control (4.1): หากเอกสารมี Document Title, Version, Date, Author ในหน้าปก/Document Control/Revision History ครบถ้วน ให้ถือว่า PASS
 7. **การตรวจสอบวันที่ พ.ศ. (Buddhist Era) และ ค.ศ. (A.D.)**: วันปัจจุบันคือ {_ec_date_ad} (ค.ศ. {_ec_ad_year}) ซึ่งตรงกับ {_ec_date_be} (พ.ศ. {_ec_be_year}) เอกสารไทยสามารถใช้วันที่ พ.ศ. (ปีช่วง 2400–2700 เช่น 2567, 2568, 2569 หรือ 2 หลัก 67–69) ได้อย่างถูกต้อง ให้ลบ 543 เพื่อแปลงเป็น ค.ศ. ก่อนตรวจสอบเสมอ **ห้ามตัดสินว่าวันที่ พ.ศ. ที่เป็นอดีตหรือปัจจุบัน (<= {_ec_date_be}) เป็น "วันที่ในอนาคต" โดยเด็ดขาด**
-8. **ข้อบังคับการระบุหมายเลขหน้าและตำแหน่งที่ชัดเจน (ห้ามคลุมเครือ)**:
-   - เนื้อหาเอกสารมีการแบ่งหน้าชัดเจนด้วย `--- [หน้า N] ---`
-   - ทุกข้อที่ประเมินเป็น **FAIL** (รวมถึงกรณีข้อมูลขาดหาย) **ต้องระบุ `"page_numbers"` (อาร์เรย์เลขหน้า เช่น `[1]`, `[2, 4]`) และ `"location"` (ตำแหน่งชัดเจน เช่น `"หน้า 1 — ตาราง Document Control"`, `"หน้า 3 — ตาราง Test Case แถว TC-004 คอลัมน์ Test Data"`)** เสมอ
-   - ห้ามตอบแบบคลุมเครือโดยไม่ระบุหน้าและจุดแก้ไข: หากขาดข้อมูล Metadata / ชื่อผู้ทดสอบ / วันที่ / Revision History ให้ระบุหน้า `1` พร้อมตำแหน่ง `"หน้า 1 — ส่วนหัวเอกสาร / Document Control"`; หากขาดคอลัมน์ในตารางให้ระบุหน้าที่ตารางนั้นปรากฏอยู่จริง
+8. **ข้อบังคับการระบุหมายเลขหน้าตามบทบาทหน้าเอกสาร (Structure-Aware Page Attribution)**:
+   - เนื้อหาเอกสารแบ่งหน้าและระบุบทบาทหน้าชัดเจนด้วย `--- [หน้า N | บทบาทหน้า] ---` และแผนผังโครงสร้างเอกสารด้านบน
+   - เฉพาะกรณีที่พบข้อบกพร่องเจาะจงบนหน้าเนื้อหาจริงเท่านั้น ให้ระบุ `"page_numbers"` เป็นอาร์เรย์เลขหน้าที่เกิดปัญหาจริง (เช่น `[13, 14]`) พร้อม `"location"` ชัดเจน
+   - **ห้ามระบุเลขหน้า `หน้าปก`, `หน้าลงนามอนุมัติ`, `สารบัญ` หรือ `ประวัติการแก้ไข` ใน `"page_numbers"` สำหรับข้อตรวจเรื่อง Requirement / Req No. / NFR / Scope / Test Case โดยเด็ดขาด**
+   - หากเป็นข้อตรวจระดับภาพรวมทั้งเอกสาร หรือเป็นหัวข้อที่ขาดหายไปทั้งเล่ม (เช่น ขาดส่วน NFRs ทั้งเอกสาร หรือผลรวม Critical/High Defects จากหลายหน้า) ให้ระบุ `"page_numbers": []` และ `"location": "ภาพรวมทั้งเอกสาร"` เพื่อไม่ให้ไปแปะบนหน้าปกหรือหน้าลงนามอนุมัติอย่างผิดพลาด
 
 กรุณาประเมินข้อตรวจทุกข้อให้ครบถ้วน โดยส่งคืนผลลัพธ์เป็น JSON Array เท่านั้น ห้ามมีข้อความอื่น
 แต่ละ Object ใน JSON Array มีโครงสร้างดังนี้:
@@ -527,10 +542,10 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
   {{
     "item_code": "ต้องตรงกับ item_code ในรายการข้อตรวจทุกตัวอักษร",
     "status": "PASS" | "FAIL" | "NA",
-    "page_numbers": [1],
-    "location": "ระบุหน้าและตำแหน่งชัดเจน เช่น 'หน้า 2 — หัวข้อ 2.1 ตาราง Test Case คอลัมน์ Test Data'",
+    "page_numbers": [],
+    "location": "ระบุหน้าและตำแหน่งชัดเจน (หรือ 'ภาพรวมทั้งเอกสาร' สำหรับเกณฑ์ระดับทั้งเล่ม)",
     "remarks": "เหตุผลสรุปผลการตรวจที่ชัดเจน อ้างอิงข้อเท็จจริงในเอกสาร",
-    "evidence_text": "[หน้า 2 | ตาราง Test Case] ข้อความอ้างอิงจากเอกสาร หรือจุดที่ผิดพลาดจริง"
+    "evidence_text": "ข้อความอ้างอิงจากเอกสาร หรือจุดที่ผิดพลาดจริง"
   }}
 ]
 """
@@ -656,6 +671,38 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                 remarks = 'ผลการตรวจ QA Analysis ไม่พบ Defect ระดับ Critical หรือ High คงค้างในเอกสาร (0 Critical/High Findings)'
                 evidence = 'QA Audit Findings: 0 Critical / 0 High'
 
+        # Deterministic Cross-Check 1b: Item checking "ระบุ Req No." should NOT fail due to unrelated findings or front-matter pages
+        is_req_no_gate_item = (
+            not is_crit_defect_gate_item
+            and any(k in q_lower for k in ['req no', 'req id', 'req-', 'รหัสความต้องการ', 'หมายเลขความต้องการ'])
+        )
+        if is_req_no_gate_item and status == 'FAIL':
+            _content_req_hits = []
+            for _dp in _doc_pages_for_ec:
+                if _dp.get('is_frontmatter'):
+                    continue
+                _found_ids = re.findall(r'\b(?:REQ|FR|NFR|UR|BR)[-_]\d{2,}\b', _dp.get('text') or '', re.I)
+                if _found_ids:
+                    _content_req_hits.append((int(_dp['page_number']), _found_ids))
+            _rem_ev_low = f"{remarks} {evidence}".lower()
+            _wrongly_failed_for_unrelated = (
+                any(k in _rem_ev_low for k in ['แม้ว่า req', 'มีการระบุ req', 'critical/high findings', 'หน้าปก', 'หน้าลงนาม', 'สารบัญ'])
+                or (len(_content_req_hits) >= 2 and 'ไม่พบ req' not in _rem_ev_low and 'ไม่มี req' not in _rem_ev_low)
+            )
+            if _content_req_hits and _wrongly_failed_for_unrelated:
+                _sample_ids = []
+                for _, _ids in _content_req_hits:
+                    for _rid in _ids:
+                        if _rid.upper() not in _sample_ids:
+                            _sample_ids.append(_rid.upper())
+                        if len(_sample_ids) >= 5:
+                            break
+                    if len(_sample_ids) >= 5:
+                        break
+                status = 'PASS'
+                remarks = f"ตรวจสอบส่วนเนื้อหาหลักของเอกสารแล้วพบการระบุ Req No. ชัดเจนจำนวน {len(_content_req_hits)} หน้า (เช่น {', '.join(_sample_ids)}) ตรงตามเกณฑ์"
+                evidence = f"พบ Req No. ในเนื้อหาหลัก ({', '.join(_sample_ids)}) — หน้าปก/หน้าลงนาม/สารบัญไม่จำเป็นต้องระบุ Req No."
+
         # Smart guard for Item 4.1 Governance & Control
         if ('4.1' in base_code_clean or 'Governance' in cat_text) and status == 'FAIL':
             lower_ev = (evidence + " " + remarks).lower()
@@ -702,7 +749,7 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
 
         # Fallback reasoning from findings if AI evaluation didn't return a valid status for this item
         if not status or status not in ['PASS', 'FAIL', 'NA']:
-            if base_code_clean == '1.1' and high_critical:
+            if is_crit_defect_gate_item and high_critical:
                 status = 'FAIL'
                 top_lines = [
                     f"{idx_h}. [{f.get('severity','High')}] {f.get('issue','')}"
@@ -746,10 +793,11 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
         else:
             na_count += 1
 
-            
-        # Resolve page numbers AND exact location deterministically for this Exit Criteria item
+        # Resolve page numbers AND exact location deterministically with Page-Role Awareness
+        _page_roles_map = {int(dp['page_number']): dp for dp in _doc_pages_for_ec if dp.get('page_number')}
         _ec_p_set = set()
         _ec_location = (ai_eval.get('location') or '').strip() if isinstance(ai_eval, dict) else ''
+        _ai_explicitly_set_pages = isinstance(ai_eval, dict) and isinstance(ai_eval.get('page_numbers'), list)
         if isinstance(ai_eval, dict):
             _raw_pns = ai_eval.get('page_numbers')
             if isinstance(_raw_pns, list):
@@ -758,52 +806,68 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                         _ec_p_set.add(int(str(_x).strip()))
             elif ai_eval.get('page_number') is not None and str(ai_eval.get('page_number')).strip().isdigit():
                 _ec_p_set.add(int(str(ai_eval.get('page_number')).strip()))
-        if is_crit_defect_gate_item and high_critical:
-            for _hf in high_critical[:5]:
-                if _hf.get('page_number') is not None and str(_hf.get('page_number')).strip().isdigit():
-                    _ec_p_set.add(int(str(_hf.get('page_number')).strip()))
-                if not _ec_location and _hf.get('location'):
-                    _ec_location = str(_hf.get('location')).strip()
-        for _pm in re.findall(r'(?:หน้า|page|p\.)\s*[:#]?\s*(\d+)', f"{_ec_location} {evidence} {remarks}", re.I):
-            _ec_p_set.add(int(_pm))
 
-        # Fallback: match evidence_text against logical pages in doc_text
-        if not _ec_p_set and evidence and len(evidence.strip()) >= 8 and doc_text:
-            _doc_pages_for_ec = _split_text_into_logical_pages(doc_text)
-            _norm_ev_ec = re.sub(r'\s+', ' ', evidence).lower()
-            _ev_parts = [pt.strip() for pt in re.split(r'[,;\n\|/()\"\'“”]+', _norm_ev_ec) if len(pt.strip()) >= 8]
-            _ev_parts.sort(key=len, reverse=True)
-            for _pt in _ev_parts[:4]:
-                for _dp in _doc_pages_for_ec:
-                    if _pt in re.sub(r'\s+', ' ', (_dp.get('text') or '')).lower():
-                        _ec_p_set.add(int(_dp['page_number']))
-                        break
-                if _ec_p_set:
-                    break
+        # Only parse page numbers from location (NOT remarks/evidence prose) when AI didn't explicitly return page_numbers
+        if not _ec_p_set and not _ai_explicitly_set_pages and _ec_location:
+            for _pm in re.findall(r'(?:หน้า|page|p\.)\s*[:#]?\s*(\d+)', _ec_location, re.I):
+                _ec_p_set.add(int(_pm))
 
-        # Fallback for FAIL items on cover/metadata/governance/revision/table headers -> pinpoint Page 1 or first table page
+        # Strip front-matter pages (Cover, Approval/Sign-off, TOC, Revision History) when the criterion does NOT belong there
+        _q_cat_low = f"{q_lower} {cat_text.lower()}"
+        _is_rev_history_item = any(k in _q_cat_low for k in ['revision', 'ประวัติการแก้ไข', 'ประวัติเอกสาร', 'change log', '4.2'])
+        _is_toc_item = any(k in _q_cat_low for k in ['สารบัญ', 'table of contents', 'bookmark'])
+        _is_approval_item = any(k in _q_cat_low for k in ['อนุมัติ', 'sign-off', 'sign off', 'ลงนาม', 'approved'])
+        _is_cover_meta_item = any(k in _q_cat_low for k in ['governance', 'metadata', 'document title', 'version', 'author', 'ผู้แต่ง', 'ผู้จัดทำ', '4.1'])
+        _is_content_req_item = any(k in _q_cat_low for k in ['req no', 'req-', 'requirement', 'scope', 'nfr', 'non-functional', 'functional', 'test case', 'acceptance', 'input', 'output', 'logic', 'flow', 'exception', 'edge case', 'defect', 'completeness'])
+
+        if _ec_p_set and _page_roles_map:
+            _filtered_p_set = set()
+            for _pn in _ec_p_set:
+                _pmeta = _page_roles_map.get(_pn)
+                if not _pmeta:
+                    continue
+                _role = _pmeta.get('page_role')
+                if _role == 'approval' and not _is_approval_item:
+                    continue
+                if _role == 'cover' and (_is_content_req_item or not _is_cover_meta_item):
+                    continue
+                if _role == 'toc' and not _is_toc_item:
+                    continue
+                if _role == 'revision_history' and not _is_rev_history_item and not _is_cover_meta_item:
+                    continue
+                _filtered_p_set.add(_pn)
+            _ec_p_set = _filtered_p_set
+
+        # Document-wide gates (e.g., Critical/High defect total or >3 scattered pages) belong to 'ภาพรวมทั้งเอกสาร'
+        if is_crit_defect_gate_item or len(_ec_p_set) > 4:
+            _ec_p_set = set()
+            if not _ec_location or re.search(r'หน้า\s*1\b', _ec_location):
+                _ec_location = "ภาพรวมทั้งเอกสาร"
+
+        # Smart fallback ONLY to the matching role page (never blindly dump missing content onto Cover Page 1!)
         if status == 'FAIL' and not _ec_p_set:
-            _q_cat_low = f"{q_lower} {cat_text.lower()}"
-            if any(k in _q_cat_low for k in ['governance', 'metadata', 'ผู้ทดสอบ', 'วันที่', 'author', 'version', 'revision', 'header', 'ส่วนหัว', 'title', '4.1', '4.2', '1.3']):
-                _ec_p_set.add(1)
-                if not _ec_location:
-                    _ec_location = "หน้า 1 — ส่วนหัวเอกสาร / Document Control"
-            elif any(k in _q_cat_low for k in ['test case', 'test data', 'expected result', 'actual result', 'ตาราง', 'คอลัมน์', 'table']):
-                # Find first page containing a markdown table or Test Case header
-                _doc_pages_for_ec = _split_text_into_logical_pages(doc_text or "")
-                _tbl_page = next((int(_dp['page_number']) for _dp in _doc_pages_for_ec if '|' in (_dp.get('text') or '') or 'tc' in (_dp.get('text') or '').lower()), 1)
-                _ec_p_set.add(_tbl_page)
-                if not _ec_location:
-                    _ec_location = f"หน้า {_tbl_page} — โครงสร้างตาราง Test Case / เนื้อหาหลัก"
-            elif doc_text:
-                _ec_p_set.add(1)
-                if not _ec_location:
-                    _ec_location = "หน้า 1 — โครงสร้างหลักของเอกสาร"
+            if _is_rev_history_item:
+                _rev_p = next((int(dp['page_number']) for dp in _doc_pages_for_ec if dp.get('page_role') == 'revision_history'), None)
+                if _rev_p:
+                    _ec_p_set.add(_rev_p)
+                    if not _ec_location:
+                        _ec_location = f"หน้า {_rev_p} — ประวัติการแก้ไขเอกสาร"
+            elif _is_cover_meta_item:
+                _dc_p = next((int(dp['page_number']) for dp in _doc_pages_for_ec if dp.get('page_role') == 'document_control'), None)
+                if _dc_p:
+                    _ec_p_set.add(_dc_p)
+                    if not _ec_location:
+                        _ec_location = f"หน้า {_dc_p} — ข้อมูลควบคุมเอกสาร (Document Control)"
 
         _ec_ordered_pages = sorted(_ec_p_set)
-        _ec_page_ref = ("หน้า " + ", ".join(str(x) for x in _ec_ordered_pages)) if _ec_ordered_pages else "หน้า 1"
+        _ec_page_ref = ("หน้า " + ", ".join(str(x) for x in _ec_ordered_pages)) if _ec_ordered_pages else "ภาพรวมทั้งเอกสาร"
         if not _ec_location:
             _ec_location = _ec_page_ref
+        elif not _ec_ordered_pages and _page_roles_map:
+            # Avoid contradictory location text referencing Cover/Sign-off when re-routed to global
+            _loc_pages = [int(x) for x in re.findall(r'(?:หน้า|page|p\.)\s*[:#]?\s*(\d+)', _ec_location, re.I)]
+            if _loc_pages and all((_page_roles_map.get(lp) or {}).get('is_frontmatter') for lp in _loc_pages):
+                _ec_location = "ภาพรวมทั้งเอกสาร"
         if status == 'FAIL' and _ec_ordered_pages and evidence and not re.search(r'(?:หน้า|page)\s*\d+', evidence, re.I):
             evidence = f"[{_ec_page_ref} | {_ec_location}] {evidence}"
 

@@ -38,23 +38,65 @@
     _sev: String(f.severity || "Info").toLowerCase()
   }));
 
+  $: pageRoleLookup = (() => {
+    const map = new Map();
+    (pages || []).forEach(p => {
+      if (p && p.page_number) map.set(Number(p.page_number), p);
+    });
+    (pageIssueSummary?.pages || []).forEach(p => {
+      if (p && p.page_number && !map.has(Number(p.page_number))) {
+        map.set(Number(p.page_number), p);
+      } else if (p && p.page_number && p.page_role) {
+        map.set(Number(p.page_number), { ...map.get(Number(p.page_number)), ...p });
+      }
+    });
+    return map;
+  })();
+
   $: failedExitCriteria = (exitCriteriaItems || [])
     .filter(item => String(item.status || "").toUpperCase() === "FAIL")
     .map(item => {
       const nums = new Set();
-      if (Array.isArray(item.page_numbers)) {
+      const hasExplicitArray = Array.isArray(item.page_numbers);
+      if (hasExplicitArray) {
         item.page_numbers.forEach(n => { if (Number(n) > 0) nums.add(Number(n)); });
+      } else if (item.page_number && Number(item.page_number) > 0) {
+        nums.add(Number(item.page_number));
+      } else {
+        // Legacy fallback: only read from page_ref / location (never scrape random page numbers from remarks prose)
+        const locOnly = `${item.page_ref || ""} ${item.location || ""}`;
+        const rx = /(?:หน้า|page|p\.)\s*[:#]?\s*(\d+)/gi;
+        let m;
+        while ((m = rx.exec(locOnly)) !== null) {
+          if (Number(m[1]) > 0) nums.add(Number(m[1]));
+        }
       }
-      if (item.page_number && Number(item.page_number) > 0) nums.add(Number(item.page_number));
-      const txt = `${item.page_ref || ""} ${item.evidence_text || ""} ${item.remarks || ""}`;
-      const rx = /(?:หน้า|page|p\.)\s*[:#]?\s*(\d+)/gi;
-      let m;
-      while ((m = rx.exec(txt)) !== null) {
-        if (Number(m[1]) > 0) nums.add(Number(m[1]));
+
+      // Guard: never attach requirement/content-only Exit Criteria gates onto Cover/Approval/TOC front-matter pages
+      const qCatLow = `${item.question_text || ""} ${item.category || ""}`.toLowerCase();
+      const isApprovalGate = /อนุมัติ|sign-off|sign off|ลงนาม|approved/.test(qCatLow);
+      const isTocGate = /สารบัญ|table of contents|bookmark/.test(qCatLow);
+      const isRevGate = /revision|ประวัติการแก้ไข|change log|4\.2/.test(qCatLow);
+      const isContentGate = /req no|req-|requirement|scope|nfr|non-functional|functional|test case|acceptance|defect|completeness/.test(qCatLow);
+
+      let filteredNums = Array.from(nums).filter(pn => {
+        const pMeta = pageRoleLookup.get(Number(pn));
+        if (!pMeta || !pMeta.page_role) return true;
+        if (pMeta.page_role === "approval" && !isApprovalGate) return false;
+        if (pMeta.page_role === "cover" && isContentGate) return false;
+        if (pMeta.page_role === "toc" && !isTocGate) return false;
+        if (pMeta.page_role === "revision_history" && !isRevGate && isContentGate) return false;
+        return true;
+      });
+
+      // Document-wide gates (>4 scattered pages) show cleanly under 'ภาพรวมทั้งเอกสาร'
+      if (filteredNums.length > 4) {
+        filteredNums = [];
       }
+
       return {
         ...item,
-        _pageNums: Array.from(nums).sort((a, b) => a - b)
+        _pageNums: filteredNums.sort((a, b) => a - b)
       };
     });
 
@@ -70,9 +112,13 @@
 
     basePages.forEach(p => {
       const pn = Number(p.page_number);
+      const roleMeta = pageRoleLookup.get(pn);
       byPage.set(pn, {
         page_number: pn,
         label: p.label || `หน้า ${pn}`,
+        page_role: p.page_role || roleMeta?.page_role || "content",
+        page_role_label: p.page_role_label || roleMeta?.page_role_label || "",
+        is_frontmatter: Boolean(p.is_frontmatter || roleMeta?.is_frontmatter),
         total_issues: 0,
         critical_high: 0,
         medium: 0,
@@ -408,7 +454,7 @@
           class="page-chip sev-{sevLevel}"
           class:active={selectedPageNumber === pStat.page_number}
           on:click={() => selectPage(pStat.page_number)}
-          title={pStat.total_issues > 0 ? `${pStat.label}: พบ ${pStat.total_issues} ประเด็น` : `${pStat.label}: ไม่พบข้อผิดพลาด`}
+          title={pStat.total_issues > 0 ? `${pStat.label}${pStat.page_role_label ? ` (${pStat.page_role_label})` : ""}: พบ ${pStat.total_issues} ประเด็น` : `${pStat.label}${pStat.page_role_label ? ` (${pStat.page_role_label})` : ""}: ไม่พบข้อผิดพลาด`}
         >
           <span class="page-chip-dot" aria-hidden="true"></span>
           <span class="page-chip-label">{pStat.label}</span>
@@ -453,6 +499,11 @@
               {:else if activePageObj}
                 {activePageObj.label || `หน้า ${activePageObj.page_number}`}
                 <span class="page-total-muted">/ {pages.length}</span>
+                {#if activePageObj.page_role_label}
+                  <span class="page-role-pill" class:frontmatter={activePageObj.is_frontmatter} title="บทบาทหน้าที่ระบบจำแนกให้อัตโนมัติ">
+                    {activePageObj.page_role_label}
+                  </span>
+                {/if}
               {:else}
                 เลือกหน้าเอกสาร
               {/if}
@@ -1231,6 +1282,24 @@
   }
   .btn-jump-error:hover { background: rgba(239, 68, 68, 0.28); }
   .empty-page-text { color: #94a3b8; text-align: center; padding: 36px 16px; font-size: 13px; }
+  .page-role-pill {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(99, 102, 241, 0.16);
+    border: 1px solid rgba(129, 140, 248, 0.35);
+    color: #c7d2fe;
+    vertical-align: middle;
+  }
+  .page-role-pill.frontmatter {
+    background: rgba(148, 163, 184, 0.14);
+    border-color: rgba(148, 163, 184, 0.32);
+    color: #cbd5e1;
+  }
   .doc-inspector-card :is(button, [role="button"], mark):focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
 
   @media (max-width: 1024px) {

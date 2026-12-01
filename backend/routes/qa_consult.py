@@ -24,8 +24,12 @@ from core.qa_helpers import (
     _attach_finding_pages,
     _build_page_issue_summary,
     _filter_false_future_be_date_findings,
+    _filter_irrelevant_frontmatter_findings,
     _is_false_future_be_date_claim,
     _split_text_into_logical_pages,
+    annotate_pages_with_roles,
+    build_document_structure_map,
+    format_pages_with_role_headers,
 )
 from db_ingestion import search_knowledge_base
 from email_service import send_qa_report
@@ -290,6 +294,7 @@ def qa_consult_transaction_pages(transaction_id):
 
         findings_list = qa_findings if isinstance(qa_findings, list) else []
         enriched_findings = _attach_finding_pages(findings_list, pages_list)
+        enriched_findings = _filter_irrelevant_frontmatter_findings(enriched_findings, pages_list)
         summary = _build_page_issue_summary(enriched_findings, pages_list)
         return jsonify({
             'success': True,
@@ -514,13 +519,20 @@ def qa_consult_api():
                         })
                         msg_queue.put(None)
                         return
-                    extracted_text = "\n\n".join(extracted_chunks)
+                    pages_list = annotate_pages_with_roles(pages_list)
+                    extracted_text = format_pages_with_role_headers(pages_list)
                 
                 _ensure_not_cancelled()
                 if not extracted_text.strip():
                     msg_queue.put({'type': 'error', 'message': 'ไม่พบเนื้อหาข้อความในเอกสารที่อัปโหลด'})
                     msg_queue.put(None)
                     return
+
+                # Ensure all document types (PDF/Word/Excel/Markdown) have page roles classified and a Document Structure Map
+                pages_list = annotate_pages_with_roles(pages_list)
+                doc_structure_map = build_document_structure_map(pages_list)
+                if doc_structure_map and not extracted_text.startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
+                    extracted_text = f"{doc_structure_map}\n\n{extracted_text}"
 
                 # Check if explicit doc_type flow is selected or auto-discovery
                 is_explicit = bool(doc_type and ((isinstance(doc_type, list) and len(doc_type) > 0) or (isinstance(doc_type, str) and doc_type.strip())))
@@ -747,6 +759,7 @@ def qa_consult_api():
                     qa_findings = _parse_findings(report, original_filename)
                     qa_findings = _filter_false_future_be_date_findings(qa_findings, doc_text=extracted_text)
                     qa_findings = _attach_finding_pages(qa_findings, pages_list)
+                    qa_findings = _filter_irrelevant_frontmatter_findings(qa_findings, pages_list)
                 except Exception as pf_err:
                     logger.error(f"Failed to parse QA findings: {pf_err}")
 

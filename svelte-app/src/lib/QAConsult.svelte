@@ -107,29 +107,38 @@
         const v = Number(n);
         if (Number.isInteger(v) && v > 0) nums.add(v);
       });
-    }
-    if (item.page_number !== null && item.page_number !== undefined && Number(item.page_number) > 0) {
+    } else if (item.page_number !== null && item.page_number !== undefined && Number(item.page_number) > 0) {
       nums.add(Number(item.page_number));
-    }
-    const text = `${item.page_ref || ''} ${item.evidence_text || ''} ${item.remarks || ''}`;
-    const rx = /(?:หน้า|page|p\.)\s*[:#]?\s*(\d+)/gi;
-    let m;
-    while ((m = rx.exec(text)) !== null) {
-      const v = Number(m[1]);
-      if (Number.isInteger(v) && v > 0) nums.add(v);
-    }
-    if (nums.size === 0 && item.status === 'FAIL' && Array.isArray(scanResult?.qa_findings)) {
-      const baseCode = String(item.item_code || '').replace(/^.*-/, '').trim();
-      if (baseCode === '1.1' || String(item.category || '').includes('Defect')) {
-        scanResult.qa_findings.forEach(f => {
-          const sev = String(f.severity || '').toLowerCase();
-          if ((sev === 'critical' || sev === 'high') && f.page_number && Number(f.page_number) > 0) {
-            nums.add(Number(f.page_number));
-          }
-        });
+    } else {
+      const locText = `${item.page_ref || ''} ${item.location || ''}`;
+      const rx = /(?:หน้า|page|p\.)\s*[:#]?\s*(\d+)/gi;
+      let m;
+      while ((m = rx.exec(locText)) !== null) {
+        const v = Number(m[1]);
+        if (Number.isInteger(v) && v > 0) nums.add(v);
       }
     }
-    return Array.from(nums).sort((a, b) => a - b);
+
+    const pagesArr = Array.isArray(scanResult?.pages) ? scanResult.pages : [];
+    const roleMap = new Map(pagesArr.map(p => [Number(p.page_number), p]));
+    const qCatLow = `${item.question_text || ''} ${item.category || ''}`.toLowerCase();
+    const isApprovalGate = /อนุมัติ|sign-off|sign off|ลงนาม|approved/.test(qCatLow);
+    const isTocGate = /สารบัญ|table of contents|bookmark/.test(qCatLow);
+    const isRevGate = /revision|ประวัติการแก้ไข|change log|4\.2/.test(qCatLow);
+    const isContentGate = /req no|req-|requirement|scope|nfr|non-functional|functional|test case|acceptance|defect|completeness/.test(qCatLow);
+
+    const filtered = Array.from(nums).filter(pn => {
+      const pMeta = roleMap.get(Number(pn));
+      if (!pMeta || !pMeta.page_role) return true;
+      if (pMeta.page_role === 'approval' && !isApprovalGate) return false;
+      if (pMeta.page_role === 'cover' && isContentGate) return false;
+      if (pMeta.page_role === 'toc' && !isTocGate) return false;
+      if (pMeta.page_role === 'revision_history' && !isRevGate && isContentGate) return false;
+      return true;
+    });
+
+    if (filtered.length > 4) return [];
+    return filtered.sort((a, b) => a - b);
   }
 
   function jumpToPageInInspector(pageNum) {
@@ -851,27 +860,63 @@
   /** @type {any} */
   let file = null;
 
+  const EMAIL_HISTORY_KEY = 'qa_consult_email_history';
+  const EMAIL_DISMISSED_KEY = 'qa_consult_email_dismissed';
+  const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+  function normalizeEmail(raw) {
+    return String(raw || '').trim().toLowerCase();
+  }
+
+  function isValidEmail(raw) {
+    return EMAIL_PATTERN.test(String(raw || '').trim());
+  }
+
+  function loadStoredEmailList(storageKey) {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.map(v => String(v || '').trim()).filter(v => isValidEmail(v));
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  function persistEmailHistory(list) {
+    try {
+      localStorage.setItem(EMAIL_HISTORY_KEY, JSON.stringify(list.slice(0, 30)));
+    } catch (e) {}
+  }
+
+  function persistDismissedEmails(list) {
+    try {
+      localStorage.setItem(EMAIL_DISMISSED_KEY, JSON.stringify(list.slice(0, 50)));
+    } catch (e) {}
+  }
+
   const getInitialUserEmail = () => {
-    const fromAuthEmail = ($authEmail || '').trim();
-    if (fromAuthEmail && fromAuthEmail.includes('@')) return [fromAuthEmail];
-
-    const storedAuthEmail = (localStorage.getItem('auth_email') || '').trim();
-    if (storedAuthEmail && storedAuthEmail.includes('@')) return [storedAuthEmail];
-
     const lastQa = (localStorage.getItem('last_qa_email') || '').trim();
     if (lastQa && lastQa.includes('@')) {
-      const parts = lastQa.split(',').map(p => p.trim()).filter(p => p.includes('@'));
-      if (parts.length > 0) return parts;
+      const parts = lastQa.split(',').map(p => p.trim()).filter(p => isValidEmail(p));
+      if (parts.length > 0) return Array.from(new Set(parts));
     }
 
+    const fromAuthEmail = ($authEmail || '').trim();
+    if (isValidEmail(fromAuthEmail)) return [fromAuthEmail];
+
+    const storedAuthEmail = (localStorage.getItem('auth_email') || '').trim();
+    if (isValidEmail(storedAuthEmail)) return [storedAuthEmail];
+
     const fromAuth = ($authUser || '').trim();
-    if (fromAuth && fromAuth.includes('@')) return [fromAuth];
+    if (isValidEmail(fromAuth)) return [fromAuth];
 
     const u = (localStorage.getItem('auth_user') || '').trim();
-    if (u && u.includes('@')) return [u];
+    if (isValidEmail(u)) return [u];
 
     const rem = (localStorage.getItem('remembered_email') || '').trim();
-    if (rem && rem.includes('@')) return [rem];
+    if (isValidEmail(rem)) return [rem];
 
     return [];
   };
@@ -879,44 +924,219 @@
   let emailInput = "";
   let emailList = getInitialUserEmail();
   let userEmailInitialized = emailList.length > 0;
+  let dismissedEmailHistory = loadStoredEmailList(EMAIL_DISMISSED_KEY);
+  let savedEmailHistory = (() => {
+    const seeded = [
+      ...loadStoredEmailList(EMAIL_HISTORY_KEY),
+      ...emailList
+    ];
+    const seen = new Set();
+    const out = [];
+    for (const item of seeded) {
+      const key = normalizeEmail(item);
+      if (key && !seen.has(key) && isValidEmail(item)) {
+        seen.add(key);
+        out.push(item.trim());
+      }
+    }
+    return out;
+  })();
+  let showEmailSuggestions = false;
+  let activeEmailSuggestionIdx = -1;
+  let emailBlurTimer = null;
+
   $: email = emailList.join(",");
 
-  // Automatically keep user email in emailList if available
-  $: if (($authEmail || $authUser) && emailList.length === 0) {
-    const cand = ($authEmail || '').trim() || (localStorage.getItem('auth_email') || '').trim() || (($authUser || '').includes('@') ? ($authUser || '').trim() : '');
-    if (cand && cand.includes('@') && !emailList.includes(cand)) {
-      emailList = [cand];
-      userEmailInitialized = true;
+  function rememberEmails(candidates) {
+    if (!Array.isArray(candidates) || candidates.length === 0) return;
+    let changed = false;
+    let next = [...savedEmailHistory];
+    let nextDismissed = [...dismissedEmailHistory];
+    let dismissedChanged = false;
+
+    for (const raw of candidates) {
+      const trimmed = String(raw || '').trim();
+      if (!isValidEmail(trimmed)) continue;
+      const key = normalizeEmail(trimmed);
+      if (nextDismissed.some(d => normalizeEmail(d) === key)) {
+        nextDismissed = nextDismissed.filter(d => normalizeEmail(d) !== key);
+        dismissedChanged = true;
+      }
+      const existingIdx = next.findIndex(e => normalizeEmail(e) === key);
+      if (existingIdx !== 0) {
+        if (existingIdx > 0) next.splice(existingIdx, 1);
+        next.unshift(trimmed);
+        changed = true;
+      }
+    }
+    if (dismissedChanged) {
+      dismissedEmailHistory = nextDismissed;
+      persistDismissedEmails(nextDismissed);
+    }
+    if (changed) {
+      savedEmailHistory = next.slice(0, 30);
+      persistEmailHistory(savedEmailHistory);
     }
   }
 
-  // Save last used QA email to localStorage whenever emailList changes
+  function forgetSavedEmail(targetEmail) {
+    const key = normalizeEmail(targetEmail);
+    savedEmailHistory = savedEmailHistory.filter(e => normalizeEmail(e) !== key);
+    persistEmailHistory(savedEmailHistory);
+    if (!dismissedEmailHistory.some(d => normalizeEmail(d) === key)) {
+      dismissedEmailHistory = [targetEmail.trim(), ...dismissedEmailHistory];
+      persistDismissedEmails(dismissedEmailHistory);
+    }
+    activeEmailSuggestionIdx = -1;
+  }
+
+  // Seed remembered emails from past QA Consult DB history automatically
+  $: if (Array.isArray($qaHistory) && $qaHistory.length > 0) {
+    const dismissedKeys = new Set(dismissedEmailHistory.map(normalizeEmail));
+    const existingKeys = new Set(savedEmailHistory.map(normalizeEmail));
+    const discovered = [];
+    for (const item of $qaHistory) {
+      const rawEmailStr = String(item?.email || '').trim();
+      if (!rawEmailStr) continue;
+      for (const part of rawEmailStr.split(/[,;\s]+/)) {
+        const cleaned = part.trim();
+        const key = normalizeEmail(cleaned);
+        if (key && isValidEmail(cleaned) && !existingKeys.has(key) && !dismissedKeys.has(key)) {
+          existingKeys.add(key);
+          discovered.push(cleaned);
+        }
+      }
+    }
+    if (discovered.length > 0) {
+      savedEmailHistory = [...savedEmailHistory, ...discovered].slice(0, 30);
+      persistEmailHistory(savedEmailHistory);
+    }
+  }
+
+  // Automatically initialize user email once if not initialized yet
+  $: if (!userEmailInitialized && ($authEmail || $authUser) && emailList.length === 0) {
+    const cand = ($authEmail || '').trim() || (localStorage.getItem('auth_email') || '').trim() || (($authUser || '').includes('@') ? ($authUser || '').trim() : '');
+    if (isValidEmail(cand)) {
+      emailList = [cand];
+      userEmailInitialized = true;
+      rememberEmails([cand]);
+    }
+  }
+
+  // Save last used QA email set to localStorage whenever emailList changes
   $: if (emailList.length > 0) {
     try {
       localStorage.setItem('last_qa_email', emailList.join(','));
     } catch(e) {}
   }
 
+  $: availableSavedEmails = savedEmailHistory.filter(
+    saved => !emailList.some(cur => normalizeEmail(cur) === normalizeEmail(saved))
+  );
+
+  $: filteredEmailSuggestions = availableSavedEmails.filter(saved => {
+    const q = normalizeEmail(emailInput);
+    return !q || normalizeEmail(saved).includes(q);
+  });
+
+  function selectSuggestedEmail(targetEmail) {
+    const trimmed = String(targetEmail || '').trim();
+    if (!isValidEmail(trimmed)) return;
+    if (!emailList.some(cur => normalizeEmail(cur) === normalizeEmail(trimmed))) {
+      emailList = [...emailList, trimmed];
+    }
+    rememberEmails([trimmed]);
+    emailInput = "";
+    activeEmailSuggestionIdx = -1;
+    showEmailSuggestions = false;
+  }
+
+  function addAllSavedEmails() {
+    if (availableSavedEmails.length === 0) return;
+    const toAdd = availableSavedEmails.slice(0, 10);
+    emailList = [...emailList, ...toAdd];
+    rememberEmails(toAdd);
+    showEmailSuggestions = false;
+  }
+
   function addEmail() {
-    if (emailInput && emailInput.includes("@")) {
-      const emailTrimmed = emailInput.trim();
-      if (!emailList.includes(emailTrimmed)) {
-        emailList = [...emailList, emailTrimmed];
+    const raw = (emailInput || '').trim();
+    if (!raw) return;
+    const parts = raw.split(/[,;\s]+/).map(p => p.trim()).filter(Boolean);
+    const validParts = [];
+    const invalidParts = [];
+    for (const part of parts) {
+      if (isValidEmail(part)) {
+        validParts.push(part);
+      } else {
+        invalidParts.push(part);
       }
-      emailInput = "";
-    } else if (emailInput) {
-      toast("รูปแบบอีเมลไม่ถูกต้อง", "warning");
+    }
+    if (validParts.length > 0) {
+      const nextList = [...emailList];
+      for (const vp of validParts) {
+        if (!nextList.some(cur => normalizeEmail(cur) === normalizeEmail(vp))) {
+          nextList.push(vp);
+        }
+      }
+      emailList = nextList;
+      rememberEmails(validParts);
+      emailInput = invalidParts.join(', ');
+      activeEmailSuggestionIdx = -1;
+      showEmailSuggestions = false;
+    }
+    if (invalidParts.length > 0) {
+      toast(`รูปแบบอีเมลไม่ถูกต้อง: ${invalidParts[0]}`, "warning");
     }
   }
 
   function removeEmail(index) {
     emailList = emailList.filter((_, i) => i !== index);
+    if (emailList.length === 0) {
+      try {
+        localStorage.removeItem('last_qa_email');
+      } catch (e) {}
+    }
+  }
+
+  function handleEmailFocus() {
+    if (emailBlurTimer) clearTimeout(emailBlurTimer);
+    showEmailSuggestions = true;
+  }
+
+  function handleEmailBlur() {
+    emailBlurTimer = setTimeout(() => {
+      showEmailSuggestions = false;
+      activeEmailSuggestionIdx = -1;
+    }, 160);
   }
   
   function handleEmailKeydown(e) {
-    if (e.key === 'Enter') {
+    if (e.key === 'ArrowDown') {
+      if (filteredEmailSuggestions.length > 0) {
+        e.preventDefault();
+        showEmailSuggestions = true;
+        activeEmailSuggestionIdx = (activeEmailSuggestionIdx + 1) % filteredEmailSuggestions.length;
+      }
+    } else if (e.key === 'ArrowUp') {
+      if (filteredEmailSuggestions.length > 0) {
+        e.preventDefault();
+        showEmailSuggestions = true;
+        activeEmailSuggestionIdx =
+          activeEmailSuggestionIdx <= 0
+            ? filteredEmailSuggestions.length - 1
+            : activeEmailSuggestionIdx - 1;
+      }
+    } else if (e.key === 'Escape') {
+      showEmailSuggestions = false;
+      activeEmailSuggestionIdx = -1;
+    } else if (e.key === 'Enter') {
       e.preventDefault();
-      addEmail();
+      if (showEmailSuggestions && activeEmailSuggestionIdx >= 0 && filteredEmailSuggestions[activeEmailSuggestionIdx]) {
+        selectSuggestedEmail(filteredEmailSuggestions[activeEmailSuggestionIdx]);
+      } else {
+        addEmail();
+      }
     }
   }
 
@@ -1247,11 +1467,10 @@
 
   async function processQAConsult() {
     if (emailInput.trim() !== "") {
-      const emailTrimmed = emailInput.trim();
-      if (emailTrimmed.includes("@") && !emailList.includes(emailTrimmed)) {
-        emailList = [...emailList, emailTrimmed];
-      }
-      emailInput = "";
+      addEmail();
+    }
+    if (emailList.length > 0) {
+      rememberEmails(emailList);
     }
 
     const finalEmail = (emailList && emailList.length > 0) 
@@ -2524,33 +2743,132 @@
           </div>
 
           <div class="setting-group">
-            <label for="qa-email-input">อีเมลผู้รับผลการตรวจสอบ</label>
-            <div class="email-input-container">
-              <input 
-                id="qa-email-input"
-                type="text" 
-                bind:value={emailInput} 
-                placeholder="ระบุอีเมลแล้วกด Enter หรือปุ่ม +" 
-                on:keydown={handleEmailKeydown}
-              />
-              <button type="button" class="btn-add-email" on:click={addEmail} disabled={!emailInput} title="เพิ่มอีเมล" aria-label="เพิ่มอีเมล">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-              </button>
+            <div class="email-label-row">
+              <label for="qa-email-input">อีเมลผู้รับผลการตรวจสอบ</label>
+              {#if emailList.length > 0}
+                <span class="email-count-pill">{emailList.length} ผู้รับ</span>
+              {/if}
+            </div>
+            <div class="email-combobox-wrap">
+              <div class="email-input-container">
+                <input 
+                  id="qa-email-input"
+                  type="text"
+                  autocomplete="off"
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={showEmailSuggestions && filteredEmailSuggestions.length > 0}
+                  aria-controls="qa-email-suggestions-listbox"
+                  aria-activedescendant={activeEmailSuggestionIdx >= 0 ? `qa-email-opt-${activeEmailSuggestionIdx}` : undefined}
+                  bind:value={emailInput} 
+                  placeholder="พิมพ์หรือเลือกอีเมลที่เคยใช้ แล้วกด Enter หรือ +" 
+                  on:focus={handleEmailFocus}
+                  on:blur={handleEmailBlur}
+                  on:input={() => { showEmailSuggestions = true; activeEmailSuggestionIdx = -1; }}
+                  on:keydown={handleEmailKeydown}
+                />
+                <button type="button" class="btn-add-email" on:click={addEmail} disabled={!emailInput.trim()} title="เพิ่มอีเมล" aria-label="เพิ่มอีเมล">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+              </div>
+
+              {#if showEmailSuggestions && filteredEmailSuggestions.length > 0}
+                <div id="qa-email-suggestions-listbox" class="email-suggestions-dropdown" role="listbox" aria-label="อีเมลที่เคยใช้ก่อนหน้านี้">
+                  <div class="email-suggestions-header">
+                    <span>อีเมลที่เคยใช้ก่อนหน้านี้ ({filteredEmailSuggestions.length})</span>
+                    {#if filteredEmailSuggestions.length > 1}
+                      <button
+                        type="button"
+                        class="btn-add-all-saved"
+                        on:mousedown|preventDefault={addAllSavedEmails}
+                      >
+                        เพิ่มทั้งหมด
+                      </button>
+                    {/if}
+                  </div>
+                  {#each filteredEmailSuggestions as savedMail, idx (savedMail)}
+                    <div
+                      id="qa-email-opt-{idx}"
+                      class="email-suggestion-item"
+                      class:active={idx === activeEmailSuggestionIdx}
+                      role="option"
+                      aria-selected={idx === activeEmailSuggestionIdx}
+                    >
+                      <button
+                        type="button"
+                        class="email-suggestion-select"
+                        on:mousedown|preventDefault={() => selectSuggestedEmail(savedMail)}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>
+                        <span class="email-suggestion-text">{savedMail}</span>
+                        <span class="email-suggestion-add">+ เพิ่ม</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="email-suggestion-forget"
+                        title="ลบออกจากประวัติที่จำไว้"
+                        aria-label="ลบ {savedMail} ออกจากประวัติ"
+                        on:mousedown|preventDefault|stopPropagation={() => forgetSavedEmail(savedMail)}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
             </div>
             
             {#if emailList.length > 0}
               <div class="email-tags">
-                {#each emailList as e, i}
+                {#each emailList as e, i (e)}
                   <div class="email-tag">
-                    {e}
-                    <button type="button" class="remove-tag" aria-label="ลบอีเมล" title="ลบอีเมล" on:click={() => removeEmail(i)}>
+                    <span>{e}</span>
+                    <button type="button" class="remove-tag" aria-label="ลบอีเมล {e}" title="ลบอีเมล" on:click={() => removeEmail(i)}>
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                     </button>
                   </div>
                 {/each}
               </div>
             {/if}
-            <span class="hint-text">รายงานการเปรียบเทียบจะถูกจัดส่งไปยังอีเมลทั้งหมดนี้</span>
+
+            {#if availableSavedEmails.length > 0}
+              <div class="recent-emails-bar">
+                <div class="recent-emails-head">
+                  <span class="recent-emails-label">อีเมลที่จำไว้ (คลิกเพื่อเพิ่ม):</span>
+                  {#if availableSavedEmails.length > 1}
+                    <button type="button" class="btn-link-subtle" on:click={addAllSavedEmails}>
+                      + เพิ่มทั้งหมด ({availableSavedEmails.length})
+                    </button>
+                  {/if}
+                </div>
+                <div class="recent-emails-chips">
+                  {#each availableSavedEmails.slice(0, 6) as savedMail (savedMail)}
+                    <div class="recent-email-chip">
+                      <button
+                        type="button"
+                        class="recent-chip-add"
+                        title="เพิ่ม {savedMail} เข้าผู้รับ"
+                        on:click={() => selectSuggestedEmail(savedMail)}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                        <span>{savedMail}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="recent-chip-forget"
+                        title="ลบออกจากประวัติที่จำไว้"
+                        aria-label="ลบ {savedMail} ออกจากประวัติ"
+                        on:click={() => forgetSavedEmail(savedMail)}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="11" height="11" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            <span class="hint-text">รายงานการเปรียบเทียบจะถูกจัดส่งไปยังอีเมลทั้งหมดนี้ และระบบจะจดจำอีเมลไว้ให้เลือกซ้ำได้อัตโนมัติ</span>
           </div>
 
           <div class="submit-action-area">
@@ -3710,6 +4028,25 @@
     color: var(--text-muted, #94a3b8);
   }
 
+  .email-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .email-count-pill {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #d8b4fe;
+    background: rgba(168, 85, 247, 0.14);
+    border: 1px solid rgba(168, 85, 247, 0.32);
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-variant-numeric: tabular-nums;
+  }
+  .email-combobox-wrap {
+    position: relative;
+  }
   .email-input-container {
     display: flex;
     gap: 8px;
@@ -3718,6 +4055,199 @@
   .email-input-container input {
     flex: 1;
     min-width: 0;
+  }
+  .email-suggestions-dropdown {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    z-index: 40;
+    background: rgba(15, 17, 26, 0.98);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    padding: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .email-suggestions-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px 4px;
+    font-size: 11.5px;
+    color: var(--text-muted, #94a3b8);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    margin-bottom: 4px;
+  }
+  .btn-add-all-saved,
+  .btn-link-subtle {
+    background: none;
+    border: none;
+    color: #a5b4fc;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: 6px;
+    transition: background 0.16s ease, color 0.16s ease;
+  }
+  .btn-add-all-saved:hover,
+  .btn-link-subtle:hover {
+    background: rgba(99, 102, 241, 0.16);
+    color: #e0e7ff;
+  }
+  .email-suggestion-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 8px;
+    transition: background 0.15s ease;
+  }
+  .email-suggestion-item:hover,
+  .email-suggestion-item.active {
+    background: rgba(99, 102, 241, 0.16);
+  }
+  .email-suggestion-select {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: none;
+    border: none;
+    color: var(--text-main, #f8fafc);
+    font-size: 13px;
+    padding: 8px 10px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .email-suggestion-select svg {
+    color: var(--text-muted, #94a3b8);
+    flex-shrink: 0;
+  }
+  .email-suggestion-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .email-suggestion-add {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #a5b4fc;
+    flex-shrink: 0;
+  }
+  .email-suggestion-forget {
+    background: none;
+    border: none;
+    color: var(--text-muted, #94a3b8);
+    width: 28px;
+    height: 28px;
+    margin-right: 4px;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .email-suggestion-forget:hover {
+    background: rgba(244, 63, 94, 0.18);
+    color: #fda4af;
+  }
+  .recent-emails-bar {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .recent-emails-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .recent-emails-label {
+    font-size: 11.5px;
+    color: var(--text-muted, #94a3b8);
+  }
+  .recent-emails-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .recent-email-chip {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+    transition: border-color 0.16s ease, background 0.16s ease;
+  }
+  .recent-email-chip:hover {
+    border-color: rgba(99, 102, 241, 0.55);
+    background: rgba(99, 102, 241, 0.14);
+  }
+  .recent-chip-add {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: none;
+    border: none;
+    color: #cbd5e1;
+    font-size: 12px;
+    padding: 4px 6px 4px 10px;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .recent-chip-add span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 210px;
+  }
+  .recent-chip-add:hover {
+    color: #ffffff;
+  }
+  .recent-chip-add:focus-visible,
+  .recent-chip-forget:focus-visible,
+  .btn-add-all-saved:focus-visible,
+  .btn-link-subtle:focus-visible {
+    outline: 2px solid var(--primary, #6366f1);
+    outline-offset: 2px;
+    border-radius: 999px;
+  }
+  .recent-chip-forget {
+    background: none;
+    border: none;
+    color: var(--text-muted, #94a3b8);
+    width: 22px;
+    height: 22px;
+    margin-right: 3px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .recent-chip-forget:hover {
+    background: rgba(244, 63, 94, 0.2);
+    color: #fda4af;
   }
   .btn-add-email {
     background: rgba(99, 102, 241, 0.16);
