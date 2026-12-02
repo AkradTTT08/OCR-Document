@@ -26,6 +26,16 @@
   let isViewingHistorySnapshot = false;
   let activeHistoryTimestamp = "";
 
+  // Information / How-to-Use Guide Modal State
+  let showInfoModal = false;
+  let infoActiveTab = "overview"; // 'overview' | 'modes' | 'standards' | 'auth'
+
+  function handleWindowKeydown(e) {
+    if (e.key === "Escape" && showInfoModal) {
+      showInfoModal = false;
+    }
+  }
+
   // Collapsible Findings State
   let collapsedFindingIds = new Set();
   let copiedFindingId = "";
@@ -806,6 +816,8 @@ def load_session_blob(raw_bytes):
   });
 </script>
 
+<svelte:window on:keydown={handleWindowKeydown} />
+
 <div class="qa-security-container" in:fade>
   {#if !selectedProjectObj}
     <ProjectSelection
@@ -866,6 +878,22 @@ def load_session_blob(raw_bytes):
           </p>
         </div>
       </div>
+
+      <button
+        type="button"
+        class="btn-info-guide"
+        aria-haspopup="dialog"
+        aria-expanded={showInfoModal}
+        title="คู่มือและวิธีใช้งานเมนู QA Security"
+        on:click={() => { infoActiveTab = "overview"; showInfoModal = true; }}
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="16" x2="12" y2="12"/>
+          <line x1="12" y1="8" x2="12.01" y2="8"/>
+        </svg>
+        <span>วิธีใช้งาน (Info)</span>
+      </button>
     </div>
 
     <!-- 4-Mode Selector Bar -->
@@ -1832,6 +1860,206 @@ def load_session_blob(raw_bytes):
       </section>
     </div>
   {/if}
+
+  {#if showInfoModal}
+    <div
+      class="sec-info-backdrop"
+      transition:fade={{ duration: 150 }}
+      role="presentation"
+      on:click|self={() => (showInfoModal = false)}
+    >
+      <div
+        class="sec-info-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sec-info-modal-title"
+      >
+        <div class="sec-info-header">
+          <div class="sec-info-header-left">
+            <div class="sec-info-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="12" y1="16" x2="12" y2="12"/>
+                <line x1="12" y1="8" x2="12.01" y2="8"/>
+              </svg>
+            </div>
+            <div>
+              <h3 id="sec-info-modal-title">คู่มือการใช้งาน QA Security Scanner</h3>
+              <p>สรุปขั้นตอน โหมดการสแกน 4 รูปแบบ มาตรฐาน OWASP/CWE และการตั้งค่าสแกนเว็บหลัง Login</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="sec-info-close"
+            aria-label="ปิดหน้าต่างคู่มือการใช้งาน"
+            on:click={() => (showInfoModal = false)}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="sec-info-tabs" role="tablist" aria-label="หมวดหมู่คู่มือการใช้งาน">
+          <button
+            type="button"
+            role="tab"
+            class="sec-info-tab"
+            class:active={infoActiveTab === "overview"}
+            aria-selected={infoActiveTab === "overview"}
+            on:click={() => (infoActiveTab = "overview")}
+          >
+            ภาพรวม &amp; ขั้นตอนใช้งาน
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="sec-info-tab"
+            class:active={infoActiveTab === "modes"}
+            aria-selected={infoActiveTab === "modes"}
+            on:click={() => (infoActiveTab = "modes")}
+          >
+            4 โหมดการสแกน
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="sec-info-tab"
+            class:active={infoActiveTab === "standards"}
+            aria-selected={infoActiveTab === "standards"}
+            on:click={() => (infoActiveTab = "standards")}
+          >
+            4 มาตรฐานความปลอดภัย
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="sec-info-tab"
+            class:active={infoActiveTab === "auth"}
+            aria-selected={infoActiveTab === "auth"}
+            on:click={() => (infoActiveTab = "auth")}
+          >
+            สแกนเว็บหลัง Login &amp; รายงาน
+          </button>
+        </div>
+
+        <div class="sec-info-body">
+          {#if infoActiveTab === "overview"}
+            <div class="info-steps-list">
+              <div class="info-step-item">
+                <div class="info-step-num">1</div>
+                <div>
+                  <h4>เลือกโหมดการตรวจสอบ (ด้านบน)</h4>
+                  <p>เลือกให้ตรงกับเป้าหมายที่ต้องการตรวจ ได้แก่ <strong>สแกนเว็บไซต์จริง (Live Web &amp; SPA)</strong>, <strong>สแกนคลัง API โครงการ</strong>, <strong>สแกน Source Code / อัปโหลดไฟล์</strong> หรือ <strong>สแกน GitHub Repository</strong></p>
+                </div>
+              </div>
+              <div class="info-step-item">
+                <div class="info-step-num">2</div>
+                <div>
+                  <h4>เลือกมาตรฐานความปลอดภัย &amp; ระบุข้อมูลเป้าหมาย (ฝั่งซ้าย)</h4>
+                  <p>เลือกมาตรฐานอ้างอิง (OWASP Top 10 / OWASP API / OWASP ASVS / CWE Top 25) ระบุ URL, API Collection หรือโค้ดที่ต้องการตรวจ และตั้งค่า <strong>Authentication</strong> หากระบบต้องเข้าสู่ระบบก่อน</p>
+                </div>
+              </div>
+              <div class="info-step-item">
+                <div class="info-step-num">3</div>
+                <div>
+                  <h4>กดเริ่มสแกน ดูผลวิเคราะห์ และออกรายงาน Excel (ฝั่งขวา)</h4>
+                  <p>ระบบทำงานแบบ Deterministic Engine 100% (รวดเร็ว ไม่เปลืองโควต้า AI; หรือติ๊กเปิด <em>AI Security Architect</em> เพื่อให้ Gemini สรุปคำแนะนำเพิ่ม) หลังตรวจเสร็จจะได้คะแนนเกรด <strong>A–F</strong>, รายการช่องโหว่พร้อมแนวทางแก้, ประวัติย้อนหลัง และปุ่ม <strong>ออกรายงาน Excel (.xlsx) 4 ชีท</strong></p>
+                </div>
+              </div>
+            </div>
+
+            <div class="info-notice-box">
+              <strong>ข้อควรระวัง (Responsible Security Testing):</strong>
+              ระบบนี้ใช้ Active Safe Probes เพื่อตรวจจับช่องโหว่อย่างปลอดภัย กรุณาใช้สแกนเฉพาะเว็บไซต์, Staging, Localhost หรือ API ของโครงการที่ได้รับอนุญาตเท่านั้น
+            </div>
+          {:else if infoActiveTab === "modes"}
+            <div class="info-cards-grid">
+              <div class="info-guide-card">
+                <div class="guide-card-head">
+                  <span class="guide-tag cyan">Web DAST</span>
+                  <h4>1. สแกนเว็บไซต์จริง (Live Web &amp; SPA)</h4>
+                </div>
+                <p>ตรวจ HTTPS/TLS, Security Headers (CSP, HSTS, X-Frame-Options), CORS, Cookie Flags, ฟอร์ม/CSRF, ล่า Secret ที่หลุดในไฟล์ JS Bundle, สแกนไฟล์อ่อนไหว (<code>/.env</code>, <code>/.git</code>), Crawl หลายหน้า และทดสอบ Active Safe Probes (Reflected XSS / Open Redirect)</p>
+              </div>
+              <div class="info-guide-card">
+                <div class="guide-card-head">
+                  <span class="guide-tag violet">API Audit</span>
+                  <h4>2. สแกนคลัง API โครงการ</h4>
+                </div>
+                <p>ดึง Endpoints จากเมนู <strong>API Collection</strong> ของโครงการมายิงตรวจจริง หาช่องโหว่ Missing Auth, BOLA/IDOR เบื้องต้น, Excessive Data Exposure (ข้อมูลลับ/Password หลุดใน JSON), Stack Trace 5xx และ API Headers</p>
+              </div>
+              <div class="info-guide-card">
+                <div class="guide-card-head">
+                  <span class="guide-tag emerald">SAST Code</span>
+                  <h4>3. สแกน Source Code / อัปโหลดไฟล์</h4>
+                </div>
+                <p>วางโค้ดหรืออัปโหลดไฟล์ (Python, JS/TS, PHP, Java, Go, Svelte ฯลฯ) เพื่อตรวจ SQL Injection, OS Command Injection, XSS, Path Traversal, Hardcoded API Key/Secret, Weak Hash (MD5/SHA1) และ Insecure Deserialization</p>
+              </div>
+              <div class="info-guide-card">
+                <div class="guide-card-head">
+                  <span class="guide-tag amber">GitHub</span>
+                  <h4>4. สแกน GitHub Repository</h4>
+                </div>
+                <p>วางลิงก์ GitHub Repo เพื่อให้ระบบดึงไฟล์ Source Code ทั้งโปรเจกต์มาสแกนหาช่องโหว่ SAST และ Secrets ที่เผลอ commit ขึ้น Repository แบบอัตโนมัติ</p>
+              </div>
+            </div>
+          {:else if infoActiveTab === "standards"}
+            <div class="info-standards-list">
+              <div class="info-std-row">
+                <div class="std-name">OWASP Top 10 (2021)</div>
+                <div class="std-desc">มาตรฐานสากลสำหรับเว็บและแอปพลิเคชันทั่วไป ครอบคลุม <code>A01–A10</code> (Access Control, Crypto, Injection, Misconfiguration, Auth) — <strong>เหมาะเป็นค่าเริ่มต้นสำหรับทุกเว็บ</strong></div>
+              </div>
+              <div class="info-std-row">
+                <div class="std-name">OWASP API Security Top 10 (2023)</div>
+                <div class="std-desc">เน้นตรวจ REST/GraphQL API โดยเฉพาะ จับคู่หมวด <code>API1–API10</code> เพิ่มการตรวจ BOLA, Broken Auth, Unrestricted Resource, Excessive Data Exposure และ API Rate-Limit Headers</div>
+              </div>
+              <div class="info-std-row">
+                <div class="std-name">OWASP ASVS 4.0.3 (Level 2)</div>
+                <div class="std-desc">เกณฑ์ตรวจเชิงลึกด้านสถาปัตยกรรมความมั่นคงปลอดภัย จับคู่รหัส <code>V1–V14</code> ตรวจเข้มเรื่อง HSTS Preload, CSP Nonce/Unsafe-Inline, SameSite/HttpOnly Cookie, Cache-Control และ Subresource Integrity</div>
+              </div>
+              <div class="info-std-row">
+                <div class="std-name">CWE Top 25</div>
+                <div class="std-desc">โฟกัสจุดอ่อนซอฟต์แวร์ 25 อันดับอันตรายสูงสุด (<code>CWE-79</code> XSS, <code>CWE-89</code> SQLi, <code>CWE-78</code> OS Command Injection, <code>CWE-22</code> Path Traversal, <code>CWE-798</code> Hardcoded Credentials)</div>
+              </div>
+            </div>
+          {:else}
+            <div class="info-tips-stack">
+              <div class="info-guide-card">
+                <h4>การเลือก Scan Profile สำหรับเว็บแต่ละประเภท</h4>
+                <ul>
+                  <li><strong>Quick Single-Page Audit:</strong> ตรวจหน้าเดียวแบบเร็ว (Headers, TLS, Cookies, JS Secrets) เหมาะสำหรับเช็คด่วน</li>
+                  <li><strong>Full Web &amp; Multi-Page Crawl:</strong> ไต่ลิงก์ภายในเว็บอัตโนมัติ (กำหนดจำนวนหน้าสูงสุดได้) พร้อม Sensitive Path Probe และ Active Safe Probes</li>
+                  <li><strong>SPA Headless Browser (Playwright):</strong> เปิด Chromium จริงเพื่อเรนเดอร์เว็บ React / Vue / Svelte / Angular ก่อนสแกน DOM, JS Bundles และฟอร์มที่สร้างด้วย JavaScript</li>
+                </ul>
+              </div>
+              <div class="info-guide-card">
+                <h4>การสแกนหน้าเว็บหรือ API ที่ต้อง Login</h4>
+                <p>คลิกเปิดแถบ <strong>ตั้งค่าการยืนยันตัวตน (Authentication &amp; Custom Headers)</strong> ทางฝั่งซ้าย แล้วเลือกรูปแบบที่ระบบเป้าหมายใช้:</p>
+                <ul>
+                  <li><strong>Bearer Token / JWT:</strong> วาง Token จาก DevTools → ระบบส่ง <code>Authorization: Bearer ...</code> ให้ทุก Request</li>
+                  <li><strong>Session Cookie:</strong> วางค่า Cookie หลัง Login → สแกนหน้า Dashboard/Admin ที่ต้องมี Session ได้</li>
+                  <li><strong>API Key / Basic Auth / Custom Headers:</strong> รองรับ Header เฉพาะ เช่น <code>X-API-Key</code> หรือ <code>X-Tenant-Id</code></li>
+                </ul>
+              </div>
+              <div class="info-guide-card">
+                <h4>การดูประวัติและการออกรายงาน Excel (.xlsx)</h4>
+                <p>ทุกการสแกนจะถูกบันทึกลง <strong>ประวัติการสแกน</strong> (มุมขวาบน) สามารถคลิกเปิดดูย้อนหลังหรือกด <strong>สแกนซ้ำ</strong> ได้ทันที และกดปุ่ม <strong>ออกรายงาน Excel (.xlsx)</strong> เพื่อดาวน์โหลดไฟล์ 4 ชีท (Executive Summary, Vulnerabilities Detail, OWASP/CWE Mapping, Scan Surface &amp; Headers)</p>
+              </div>
+            </div>
+          {/if}
+        </div>
+
+        <div class="sec-info-footer">
+          <span class="sec-info-shortcut">กด <code>Esc</code> หรือคลิกด้านนอกเพื่อปิด</span>
+          <button type="button" class="btn-info-confirm" on:click={() => (showInfoModal = false)}>
+            เข้าใจแล้ว เริ่มใช้งาน
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1926,6 +2154,34 @@ def load_session_blob(raw_bytes):
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 20px;
     padding: 18px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .btn-info-guide {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 15px;
+    border-radius: 12px;
+    border: 1px solid rgba(99, 102, 241, 0.38);
+    background: rgba(99, 102, 241, 0.14);
+    color: #e0e7ff;
+    font-family: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+  }
+
+  .btn-info-guide:hover {
+    background: rgba(99, 102, 241, 0.28);
+    border-color: rgba(129, 140, 248, 0.7);
+    color: #ffffff;
   }
 
   .header-title-wrap {
@@ -3556,8 +3812,329 @@ def load_session_blob(raw_bytes):
     .mode-selector-grid,
     .two-col-fields,
     .surface-stats-grid,
-    .capability-matrix {
+    .capability-matrix,
+    .info-cards-grid {
       grid-template-columns: 1fr;
     }
+    .sec-info-modal {
+      max-height: 90vh;
+    }
+  }
+
+  /* Information / User Guide Modal */
+  .sec-info-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(5, 7, 14, 0.76);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+
+  .sec-info-modal {
+    width: 100%;
+    max-width: 780px;
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+    background: #12141c;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 18px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    color: #f8fafc;
+  }
+
+  .sec-info-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 20px 24px 16px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .sec-info-header-left {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .sec-info-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: rgba(99, 102, 241, 0.18);
+    border: 1px solid rgba(129, 140, 248, 0.35);
+    color: #a5b4fc;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .sec-info-header h3 {
+    margin: 0 0 3px;
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .sec-info-header p {
+    margin: 0;
+    font-size: 0.82rem;
+    color: #94a3b8;
+  }
+
+  .sec-info-close {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.04);
+    color: #cbd5e1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.16s ease, color 0.16s ease;
+  }
+
+  .sec-info-close:hover {
+    background: rgba(239, 68, 68, 0.18);
+    border-color: rgba(248, 113, 113, 0.4);
+    color: #fecaca;
+  }
+
+  .sec-info-tabs {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 12px 24px;
+    background: rgba(255, 255, 255, 0.02);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .sec-info-tab {
+    padding: 7px 13px;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: transparent;
+    color: #94a3b8;
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+  }
+
+  .sec-info-tab:hover {
+    color: #f8fafc;
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .sec-info-tab.active {
+    background: rgba(99, 102, 241, 0.2);
+    border-color: rgba(129, 140, 248, 0.5);
+    color: #ffffff;
+  }
+
+  .sec-info-body {
+    padding: 20px 24px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .info-steps-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .info-step-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .info-step-num {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #6366f1, #a855f7);
+    color: #ffffff;
+    font-size: 0.85rem;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .info-step-item h4 {
+    margin: 0 0 4px;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .info-step-item p {
+    margin: 0;
+    font-size: 0.82rem;
+    color: #cbd5e1;
+    line-height: 1.55;
+  }
+
+  .info-notice-box {
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.32);
+    color: #fde68a;
+    font-size: 0.8rem;
+    line-height: 1.55;
+  }
+
+  .info-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .info-guide-card {
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .guide-card-head {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .guide-tag {
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .guide-tag.cyan { background: rgba(6, 182, 212, 0.16); color: #67e8f9; border: 1px solid rgba(6, 182, 212, 0.35); }
+  .guide-tag.violet { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.35); }
+  .guide-tag.emerald { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
+  .guide-tag.amber { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
+
+  .info-guide-card h4 {
+    margin: 0 0 6px;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .info-guide-card p,
+  .info-guide-card li {
+    margin: 0;
+    font-size: 0.81rem;
+    color: #cbd5e1;
+    line-height: 1.55;
+  }
+
+  .info-guide-card ul {
+    margin: 8px 0 0 18px;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .info-standards-list,
+  .info-tips-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .info-std-row {
+    padding: 13px 15px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .std-name {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: #c7d2fe;
+  }
+
+  .std-desc {
+    font-size: 0.81rem;
+    color: #cbd5e1;
+    line-height: 1.55;
+  }
+
+  .sec-info-body code {
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 0.78rem;
+  }
+
+  .sec-info-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 24px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  .sec-info-shortcut {
+    font-size: 0.76rem;
+    color: #94a3b8;
+  }
+
+  .sec-info-shortcut code {
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+
+  .btn-info-confirm {
+    padding: 9px 18px;
+    border-radius: 10px;
+    border: none;
+    background: linear-gradient(135deg, #6366f1, #a855f7);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.16s ease;
+  }
+
+  .btn-info-confirm:hover {
+    opacity: 0.92;
   }
 </style>
