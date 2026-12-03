@@ -880,7 +880,7 @@ def inspect_zap_traffic(
         engine_used = "passive_http_fallback"
         passive = check_target_security_headers_passive(url)
         messages_inspected = 1
-        for idx, mf in enumerate(passive.get("missing_headers") or [], start=1):
+        for idx, mf in enumerate(passive.get("missing_recommended_headers") or passive.get("missing_headers") or [], start=1):
             findings.append({
                 "id": f"HDR-{idx:03d}",
                 "severity": "Medium",
