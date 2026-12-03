@@ -8,6 +8,8 @@ Supports all web architectures:
   5. Source Code, Uploaded Files, and GitHub Repositories (Deterministic SAST + Optional Gemini AI Enrichment)
 """
 
+import hashlib
+import html
 import ipaddress
 import json
 import logging
@@ -15,16 +17,159 @@ import os
 import re
 import socket
 import ssl
+import tempfile
 import time
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse, urlencode, parse_qsl, urlunparse
 
+from html.parser import HTMLParser
 import requests
-from bs4 import BeautifulSoup
+
+try:
+    from bs4 import BeautifulSoup  # type: ignore
+except ImportError:
+    class _SimpleHTMLNode:
+        def __init__(self, tag: str, attrs: Optional[Dict[str, str]] = None):
+            self.name = (tag or "").lower()
+            self.attrs = {str(k).lower(): (v if v is not None else "") for k, v in (attrs or {}).items()}
+            self.children: List["_SimpleHTMLNode"] = []
+
+        def get(self, key: str, default: Any = None) -> Any:
+            return self.attrs.get(str(key).lower(), default)
+
+        def _matches(self, name: Any, attrs_dict: Dict[str, Any]) -> bool:
+            if name is not None:
+                if isinstance(name, (list, tuple, set)):
+                    allowed = {str(n).lower() for n in name}
+                    if self.name not in allowed:
+                        return False
+                elif self.name != str(name).lower():
+                    return False
+            for k, expected in attrs_dict.items():
+                kl = str(k).lower()
+                if expected is True:
+                    if kl not in self.attrs or not str(self.attrs.get(kl) or "").strip():
+                        return False
+                elif expected is False:
+                    if kl in self.attrs:
+                        return False
+                else:
+                    if str(self.attrs.get(kl) or "").lower() != str(expected).lower():
+                        return False
+            return True
+
+        def find_all(self, name: Any = None, attrs: Optional[Dict[str, Any]] = None, **kwargs: Any) -> List["_SimpleHTMLNode"]:
+            criteria: Dict[str, Any] = {}
+            if isinstance(attrs, dict):
+                criteria.update(attrs)
+            criteria.update(kwargs)
+            matched: List["_SimpleHTMLNode"] = []
+            stack = list(reversed(self.children))
+            while stack:
+                node = stack.pop()
+                if node._matches(name, criteria):
+                    matched.append(node)
+                if node.children:
+                    stack.extend(reversed(node.children))
+            return matched
+
+    class _SimpleHTMLTreeBuilder(HTMLParser):
+        _VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.root = _SimpleHTMLNode("document")
+            self._stack = [self.root]
+
+        def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+            node = _SimpleHTMLNode(tag, dict(attrs))
+            self._stack[-1].children.append(node)
+            if node.name not in self._VOID_TAGS:
+                self._stack.append(node)
+
+        def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+            node = _SimpleHTMLNode(tag, dict(attrs))
+            self._stack[-1].children.append(node)
+
+        def handle_endtag(self, tag: str) -> None:
+            tl = (tag or "").lower()
+            for idx in range(len(self._stack) - 1, 0, -1):
+                if self._stack[idx].name == tl:
+                    del self._stack[idx:]
+                    break
+
+    def BeautifulSoup(markup: str, _parser: str = "html.parser") -> _SimpleHTMLNode:  # type: ignore
+        builder = _SimpleHTMLTreeBuilder()
+        try:
+            builder.feed(markup or "")
+            builder.close()
+        except Exception:
+            pass
+        return builder.root
 
 logger = logging.getLogger(__name__)
+
+AVAILABLE_SECURITY_STANDARDS = [
+    "OWASP Top 10 (2021)",
+    "OWASP API Security Top 10 (2023)",
+    "OWASP ASVS 4.0.3",
+    "CWE Top 25 Most Dangerous",
+]
+
+
+def normalize_security_standards(
+    raw_standards: Any = None,
+    fallback_standard: str = "OWASP Top 10 (2021)",
+) -> Tuple[List[str], str]:
+    """
+    Normalizes single or multiple security standards (list or comma-separated string)
+    into a de-duplicated canonical list and a clean display string.
+    """
+    candidates: List[str] = []
+    if isinstance(raw_standards, (list, tuple, set)):
+        for item in raw_standards:
+            txt = str(item or "").strip()
+            if txt:
+                candidates.append(txt)
+    elif isinstance(raw_standards, str) and raw_standards.strip():
+        for part in re.split(r"[,;\n]+", raw_standards):
+            txt = part.strip()
+            if txt:
+                candidates.append(txt)
+
+    if not candidates and fallback_standard:
+        for part in re.split(r"[,;\n]+", str(fallback_standard)):
+            txt = part.strip()
+            if txt:
+                candidates.append(txt)
+
+    canonical_map = {s.lower(): s for s in AVAILABLE_SECURITY_STANDARDS}
+    normalized: List[str] = []
+    seen = set()
+    for item in candidates:
+        low = item.lower()
+        if low in canonical_map:
+            val = canonical_map[low]
+        elif "api" in low and "owasp" in low:
+            val = "OWASP API Security Top 10 (2023)"
+        elif "asvs" in low:
+            val = "OWASP ASVS 4.0.3"
+        elif "cwe" in low:
+            val = "CWE Top 25 Most Dangerous"
+        elif "owasp" in low and "top 10" in low:
+            val = "OWASP Top 10 (2021)"
+        else:
+            val = item
+        if val not in seen:
+            seen.add(val)
+            normalized.append(val)
+
+    if not normalized:
+        normalized = ["OWASP Top 10 (2021)"]
+
+    return normalized, ", ".join(normalized)
 
 SEVERITY_WEIGHTS = {
     "Critical": 22,
@@ -49,7 +194,7 @@ def init_security_scans_table() -> None:
                 project_id VARCHAR(120),
                 scan_mode VARCHAR(50) NOT NULL,
                 target_label TEXT NOT NULL,
-                standard VARCHAR(120) DEFAULT 'OWASP Top 10 (2021)',
+                standard TEXT DEFAULT 'OWASP Top 10 (2021)',
                 security_score INTEGER DEFAULT 100,
                 grade VARCHAR(8) DEFAULT 'A',
                 vulnerabilities_found INTEGER DEFAULT 0,
@@ -60,6 +205,10 @@ def init_security_scans_table() -> None:
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        try:
+            cur.execute("ALTER TABLE qa_security_scans ALTER COLUMN standard TYPE TEXT;")
+        except Exception:
+            conn.rollback()
         conn.commit()
         cur.close()
         conn.close()
@@ -165,6 +314,7 @@ def get_security_scan_history(project_id: Optional[str] = None, limit: int = 25)
                     "scan_mode": r[2],
                     "target_label": r[3],
                     "standard": r[4],
+                    "standards": normalize_security_standards(r[4])[0],
                     "security_score": r[5],
                     "grade": r[6],
                     "vulnerabilities_found": r[7],
@@ -322,14 +472,37 @@ def _compute_score_and_grade(findings: List[Dict[str, Any]], standard: str = "")
         "CWE-306": "CWE Top 25 #20 — Missing Authentication",
     }
 
+    standards_list, _ = normalize_security_standards(standard)
+    has_owasp_web = any("TOP 10 (2021)" in s.upper() or ("OWASP" in s.upper() and "API" not in s.upper() and "ASVS" not in s.upper()) for s in standards_list)
+    has_asvs = "ASVS" in std_upper
+    has_api = "API" in std_upper
+    has_cwe = "CWE" in std_upper
+
     for f in findings:
         cwe_code = str(f.get("cwe") or "")
-        if "ASVS" in std_upper and cwe_code in asvs_map:
-            f["owasp"] = asvs_map[cwe_code]
-        elif "API" in std_upper and cwe_code in api_map:
-            f["owasp"] = api_map[cwe_code]
-        elif "CWE" in std_upper and cwe_code in cwe_top25_map:
-            f["owasp"] = cwe_top25_map[cwe_code]
+        orig_owasp = str(f.get("owasp") or "").strip()
+        mapped_tags: List[str] = []
+
+        if has_owasp_web and orig_owasp:
+            mapped_tags.append(orig_owasp)
+        if has_asvs and cwe_code in asvs_map:
+            mapped_tags.append(asvs_map[cwe_code])
+        if has_api and cwe_code in api_map:
+            mapped_tags.append(api_map[cwe_code])
+        if has_cwe and cwe_code in cwe_top25_map:
+            mapped_tags.append(cwe_top25_map[cwe_code])
+
+        # De-duplicate preserving order; fall back to original tag if none mapped
+        dedup_tags: List[str] = []
+        for t in mapped_tags:
+            if t and t not in dedup_tags:
+                dedup_tags.append(t)
+        if not dedup_tags and orig_owasp:
+            dedup_tags = [orig_owasp]
+
+        if dedup_tags:
+            f["owasp"] = " • ".join(dedup_tags)
+            f["standard_tags"] = dedup_tags
 
     counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Info": 0}
     penalty = 0
@@ -1450,6 +1623,7 @@ def scan_web_application(
         "scan_mode": "web_url",
         "target": final_url,
         "standard": standard,
+        "standards": normalize_security_standards(standard)[0],
         "security_score": score,
         "grade": grade,
         "vulnerabilities_found": counts["Critical"] + counts["High"] + counts["Medium"] + counts["Low"],
@@ -1689,6 +1863,7 @@ def scan_project_api_collection(
         "scan_mode": "api_collection",
         "target": target_label,
         "standard": standard,
+        "standards": normalize_security_standards(standard)[0],
         "security_score": score,
         "grade": grade,
         "vulnerabilities_found": counts["Critical"] + counts["High"] + counts["Medium"] + counts["Low"],
@@ -1946,6 +2121,7 @@ def scan_source_code_sast(
         "scan_mode": "source_code",
         "target": target_label,
         "standard": standard,
+        "standards": normalize_security_standards(standard)[0],
         "security_score": score,
         "grade": grade,
         "vulnerabilities_found": counts["Critical"] + counts["High"] + counts["Medium"] + counts["Low"],
@@ -2424,5 +2600,705 @@ def generate_security_excel_bytes(scan_data: Dict[str, Any]) -> bytes:
     wb.save(out)
     out.seek(0)
     return out.getvalue()
+
+
+# =========================================================================
+# 5. SPECTRA QA SECURITY VERIFICATION CERTIFICATE (LANDSCAPE A4 PDF)
+# =========================================================================
+
+SCAN_MODE_CERT_LABELS = {
+    "web_url": "Live Web & SPA Security Audit (DAST)",
+    "api_collection": "Project API Collection Security Audit",
+    "source_code": "Source Code Static Security Audit (SAST)",
+    "paste": "Source Code Static Security Audit (SAST)",
+    "github": "GitHub Repository Security Audit (SAST)",
+}
+
+
+def build_certificate_metadata(scan_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Builds canonical, tamper-evident metadata for a Zero-Vulnerability Security Certificate."""
+    target = str(scan_data.get("target") or scan_data.get("target_label") or "Verified Application").strip()
+    raw_stds = scan_data.get("standards") or scan_data.get("standard") or "OWASP Top 10 (2021)"
+    standards_list, standard_display = normalize_security_standards(raw_stds)
+    scan_mode = str(scan_data.get("scan_mode") or "web_url").strip().lower()
+    scan_mode_label = SCAN_MODE_CERT_LABELS.get(scan_mode, scan_mode.upper())
+    score = int(scan_data.get("security_score", 100))
+    grade = str(scan_data.get("grade") or ("A+" if score >= 100 else "A")).strip()
+    if score >= 100 and grade.upper() == "A":
+        grade = "A+"
+
+    project_name = str(scan_data.get("project_name") or "Spectra QA Enterprise Workspace").strip()
+    project_code = str(scan_data.get("project_code") or "").strip()
+    project_display = f"{project_code} — {project_name}" if project_code and project_code not in project_name else project_name
+
+    signatory_name = str(scan_data.get("signatory_name") or "Spectra QA Security Assurance").strip()
+    signatory_title = str(scan_data.get("signatory_title") or "Lead QA Security Architect").strip()
+    organization = str(scan_data.get("organization") or "Spectra QA Enterprise Platform").strip()
+
+    meta = scan_data.get("scan_meta") if isinstance(scan_data.get("scan_meta"), dict) else {}
+    raw_ts = str(meta.get("timestamp") or scan_data.get("created_at") or datetime.now().isoformat())
+    try:
+        dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+    except Exception:
+        dt = datetime.now()
+
+    issued_date_str = dt.strftime("%d %B %Y")
+    issued_time_str = dt.strftime("%H:%M")
+    date_compact = dt.strftime("%Y%m%d")
+
+    scan_id = str(scan_data.get("scan_id") or scan_data.get("id") or "").strip()
+    digest_source = f"{scan_id}|{project_display}|{target}|{standard_display}|{score}|{dt.strftime('%Y-%m-%dT%H:%M')}"
+    full_hash = hashlib.sha256(digest_source.encode("utf-8")).hexdigest().upper()
+    serial_no = f"SQA-CERT-{date_compact}-{full_hash[:6]}"
+    verify_hash = f"SHA256-{full_hash[:16]}"
+
+    pages_scanned = int(meta.get("pages_scanned") or 1)
+    duration_sec = meta.get("duration_sec")
+
+    return {
+        "serial_no": serial_no,
+        "verify_hash": verify_hash,
+        "target": target,
+        "standards": standards_list,
+        "standard_display": standard_display,
+        "scan_mode": scan_mode,
+        "scan_mode_label": scan_mode_label,
+        "score": score,
+        "grade": grade,
+        "vulnerabilities_found": int(scan_data.get("vulnerabilities_found") or 0),
+        "project_display": project_display,
+        "signatory_name": signatory_name,
+        "signatory_title": signatory_title,
+        "organization": organization,
+        "issued_date": issued_date_str,
+        "issued_time": issued_time_str,
+        "pages_scanned": pages_scanned,
+        "duration_sec": duration_sec,
+    }
+
+
+def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
+    """
+    Renders a full-bleed Landscape A4 Security Verification Certificate HTML document
+    aligned with the Spectra QA Obsidian + Neon Iris (#6366f1) + Plasma Violet (#a855f7) + Emerald (#10b981) theme.
+    """
+    c = build_certificate_metadata(scan_data)
+    esc = html.escape
+
+    std_pills_html = "".join(
+        f"""<span class="std-pill">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"/>
+            </svg>
+            <span>{esc(s)}</span>
+        </span>"""
+        for s in c["standards"]
+    )
+
+    duration_badge = (
+        f" &bull; Audit Time: {esc(str(c['duration_sec']))}s"
+        if c.get("duration_sec") is not None
+        else ""
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8" />
+<title>Spectra QA Security Verification Certificate — {esc(c['serial_no'])}</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Prompt:wght@300;400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap');
+
+  @page {{
+    size: 297mm 210mm;
+    margin: 0;
+  }}
+
+  * {{
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }}
+
+  html, body {{
+    width: 297mm;
+    height: 210mm;
+    overflow: hidden;
+    background: #070912;
+    color: #f8fafc;
+    font-family: 'Prompt', 'Sarabun', 'Segoe UI', Tahoma, sans-serif;
+  }}
+
+  .cert-canvas {{
+    position: relative;
+    width: 297mm;
+    height: 210mm;
+    background:
+      radial-gradient(ellipse 68% 58% at 14% 12%, rgba(99, 102, 241, 0.24) 0%, transparent 65%),
+      radial-gradient(ellipse 56% 52% at 88% 88%, rgba(168, 85, 247, 0.20) 0%, transparent 65%),
+      radial-gradient(ellipse 42% 40% at 84% 16%, rgba(16, 185, 129, 0.14) 0%, transparent 60%),
+      linear-gradient(145deg, #070912 0%, #0b0f1e 50%, #090c18 100%);
+    padding: 9.5mm;
+    overflow: hidden;
+  }}
+
+  /* Subtle precision security grid background */
+  .grid-overlay {{
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(99, 102, 241, 0.055) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(99, 102, 241, 0.055) 1px, transparent 1px);
+    background-size: 14mm 14mm;
+    pointer-events: none;
+  }}
+
+  /* Top rainbow-iris specular accent bar */
+  .top-ribbon {{
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2.2mm;
+    background: linear-gradient(90deg, #6366f1 0%, #a855f7 48%, #10b981 100%);
+  }}
+
+  /* Outer & Inner Security Borders */
+  .outer-frame {{
+    position: relative;
+    z-index: 2;
+    width: 100%;
+    height: 100%;
+    border: 1.5px solid rgba(129, 140, 248, 0.42);
+    border-radius: 6mm;
+    padding: 3.2mm;
+    background: rgba(10, 13, 25, 0.56);
+    box-shadow: inset 0 0 42px rgba(99, 102, 241, 0.10);
+  }}
+
+  .inner-frame {{
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    border-radius: 4mm;
+    padding: 8mm 12mm 7.5mm 12mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+
+  /* Ornamental Corner Brackets */
+  .corner {{
+    position: absolute;
+    width: 11mm;
+    height: 11mm;
+    pointer-events: none;
+  }}
+  .corner.tl {{ top: -1px; left: -1px; border-top: 2.5px solid #818cf8; border-left: 2.5px solid #818cf8; border-top-left-radius: 4mm; }}
+  .corner.tr {{ top: -1px; right: -1px; border-top: 2.5px solid #34d399; border-right: 2.5px solid #34d399; border-top-right-radius: 4mm; }}
+  .corner.bl {{ bottom: -1px; left: -1px; border-bottom: 2.5px solid #a855f7; border-left: 2.5px solid #a855f7; border-bottom-left-radius: 4mm; }}
+  .corner.br {{ bottom: -1px; right: -1px; border-bottom: 2.5px solid #818cf8; border-right: 2.5px solid #818cf8; border-bottom-right-radius: 4mm; }}
+
+  /* Header Bar */
+  .cert-header {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 4.5mm;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  }}
+
+  .brand-lockup {{
+    display: flex;
+    align-items: center;
+    gap: 3.8mm;
+  }}
+
+  .brand-shield {{
+    width: 12mm;
+    height: 12mm;
+    border-radius: 3mm;
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(168, 85, 247, 0.24));
+    border: 1px solid rgba(129, 140, 248, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 0 18px rgba(99, 102, 241, 0.28);
+  }}
+
+  .brand-name {{
+    font-family: 'Outfit', 'Prompt', sans-serif;
+    font-size: 16pt;
+    font-weight: 800;
+    letter-spacing: 0.10em;
+    color: #f8fafc;
+    line-height: 1.05;
+  }}
+
+  .brand-sub {{
+    font-family: 'Outfit', sans-serif;
+    font-size: 7.2pt;
+    letter-spacing: 0.18em;
+    color: #94a3b8;
+    margin-top: 1mm;
+    text-transform: uppercase;
+  }}
+
+  .header-right {{
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1.6mm;
+  }}
+
+  .verified-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 2mm;
+    padding: 1.2mm 3.6mm;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.52);
+    color: #6ee7b7;
+    font-family: 'Outfit', sans-serif;
+    font-size: 7.8pt;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }}
+
+  .serial-tag {{
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 8pt;
+    color: #cbd5e1;
+    letter-spacing: 0.04em;
+  }}
+
+  /* Main Body Proclamation */
+  .cert-body {{
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3.4mm;
+    padding: 2mm 0;
+  }}
+
+  .eyebrow {{
+    font-family: 'Outfit', sans-serif;
+    font-size: 8.8pt;
+    font-weight: 700;
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+    color: #a5b4fc;
+  }}
+
+  .main-title {{
+    font-size: 23.5pt;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.18;
+    color: #f8fafc;
+  }}
+
+  .proclamation-copy {{
+    font-size: 9.8pt;
+    color: #cbd5e1;
+    max-width: 215mm;
+    line-height: 1.5;
+  }}
+
+  /* Target & Project Showcase Box */
+  .target-showcase {{
+    width: 100%;
+    max-width: 228mm;
+    background: linear-gradient(135deg, rgba(17, 22, 41, 0.92) 0%, rgba(22, 25, 48, 0.84) 100%);
+    border: 1px solid rgba(129, 140, 248, 0.34);
+    border-radius: 3.6mm;
+    padding: 4.2mm 7mm;
+    display: grid;
+    grid-template-columns: 1.15fr 1.6fr 1.05fr;
+    gap: 5mm;
+    text-align: left;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  }}
+
+  .meta-col {{
+    display: flex;
+    flex-direction: column;
+    gap: 0.8mm;
+    min-width: 0;
+  }}
+
+  .meta-col.bordered {{
+    border-left: 1px solid rgba(148, 163, 184, 0.16);
+    padding-left: 5mm;
+  }}
+
+  .meta-label {{
+    font-family: 'Outfit', 'Prompt', sans-serif;
+    font-size: 7.2pt;
+    font-weight: 600;
+    letter-spacing: 0.10em;
+    text-transform: uppercase;
+    color: #94a3b8;
+  }}
+
+  .meta-val {{
+    font-size: 10.6pt;
+    font-weight: 600;
+    color: #f8fafc;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }}
+
+  .meta-val.mono {{
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.6pt;
+    color: #a5b4fc;
+  }}
+
+  /* Standards Row */
+  .standards-section {{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2mm;
+    margin-top: 0.8mm;
+  }}
+
+  .standards-label {{
+    font-size: 7.8pt;
+    color: #94a3b8;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-family: 'Outfit', 'Prompt', sans-serif;
+  }}
+
+  .standards-row {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 2.4mm;
+  }}
+
+  .std-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 1.6mm;
+    padding: 1.3mm 3.4mm;
+    border-radius: 2.2mm;
+    background: rgba(99, 102, 241, 0.14);
+    border: 1px solid rgba(129, 140, 248, 0.40);
+    color: #e2e8f0;
+    font-size: 8.3pt;
+    font-weight: 500;
+  }}
+
+  /* Footer 3-Column Grid */
+  .cert-footer {{
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: end;
+    gap: 8mm;
+    padding-top: 4mm;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+  }}
+
+  .metrics-box {{
+    display: flex;
+    align-items: center;
+    gap: 4mm;
+    background: rgba(15, 20, 36, 0.72);
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    border-radius: 3mm;
+    padding: 3.2mm 4.6mm;
+  }}
+
+  .score-ring {{
+    width: 15.5mm;
+    height: 15.5mm;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(16, 185, 129, 0.22) 0%, rgba(16, 185, 129, 0.06) 70%);
+    border: 2px solid #10b981;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }}
+
+  .score-grade {{
+    font-family: 'Outfit', sans-serif;
+    font-size: 13pt;
+    font-weight: 800;
+    color: #6ee7b7;
+    line-height: 1;
+  }}
+
+  .score-pts {{
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 6.8pt;
+    color: #a7f3d0;
+    margin-top: 0.5mm;
+  }}
+
+  .metrics-list {{
+    display: flex;
+    flex-direction: column;
+    gap: 0.7mm;
+    font-size: 8pt;
+    color: #cbd5e1;
+  }}
+
+  .metrics-list strong {{
+    color: #ffffff;
+    font-weight: 600;
+  }}
+
+  .metrics-list .zero-ok {{
+    color: #34d399;
+    font-weight: 700;
+  }}
+
+  /* Official Seal */
+  .seal-wrap {{
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: -1mm;
+  }}
+
+  /* Signatory Block */
+  .signatory-box {{
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    text-align: right;
+    gap: 1.2mm;
+  }}
+
+  .sig-script {{
+    font-family: 'Outfit', 'Prompt', sans-serif;
+    font-size: 13pt;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    color: #e0e7ff;
+    padding-bottom: 1.4mm;
+    border-bottom: 1px solid rgba(129, 140, 248, 0.45);
+    min-width: 66mm;
+  }}
+
+  .sig-title {{
+    font-size: 8.2pt;
+    color: #cbd5e1;
+    font-weight: 500;
+  }}
+
+  .sig-org {{
+    font-size: 7.4pt;
+    color: #94a3b8;
+  }}
+
+  .hash-badge {{
+    margin-top: 1.2mm;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 6.9pt;
+    color: #94a3b8;
+    background: rgba(15, 23, 42, 0.8);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    padding: 0.8mm 2.4mm;
+    border-radius: 1.5mm;
+  }}
+</style>
+</head>
+<body>
+  <div class="cert-canvas">
+    <div class="top-ribbon"></div>
+    <div class="grid-overlay"></div>
+
+    <div class="outer-frame">
+      <div class="inner-frame">
+        <div class="corner tl"></div>
+        <div class="corner tr"></div>
+        <div class="corner bl"></div>
+        <div class="corner br"></div>
+
+        <!-- TOP HEADER -->
+        <header class="cert-header">
+          <div class="brand-lockup">
+            <div class="brand-shield">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                <defs>
+                  <linearGradient id="shieldGrad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#818cf8"/>
+                    <stop offset="55%" stop-color="#c084fc"/>
+                    <stop offset="100%" stop-color="#34d399"/>
+                  </linearGradient>
+                </defs>
+                <path d="M12 2.5L4 6v5.8c0 5.1 3.4 9.6 8 10.7 4.6-1.1 8-5.6 8-10.7V6l-8-3.5z" stroke="url(#shieldGrad)" stroke-width="2" fill="rgba(99,102,241,0.16)"/>
+                <path d="M8.8 12.2l2.2 2.2 4.4-4.6" stroke="#6ee7b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <div>
+              <div class="brand-name">SPECTRA QA</div>
+              <div class="brand-sub">Enterprise Security Assurance &amp; Audit Platform</div>
+            </div>
+          </div>
+
+          <div class="header-right">
+            <div class="verified-pill">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.6">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                <polyline points="22 4 12 14.01 9 11.01"/>
+              </svg>
+              <span>ZERO VULNERABILITIES VERIFIED</span>
+            </div>
+            <div class="serial-tag">CERT NO: {esc(c['serial_no'])}</div>
+          </div>
+        </header>
+
+        <!-- CENTERPIECE PROCLAMATION -->
+        <main class="cert-body">
+          <div class="eyebrow">Certificate of Security Verification</div>
+          <h1 class="main-title">ใบรับรองผลการตรวจสอบความปลอดภัยระบบ</h1>
+          <p class="proclamation-copy">
+            ขอยืนยันว่าแอปพลิเคชัน / ระบบเป้าหมายดังต่อไปนี้ ได้ผ่านกระบวนการตรวจสอบความปลอดภัยอัตโนมัติเชิงลึก
+            โดย <strong>ไม่พบช่องโหว่ความเสี่ยง (0 Vulnerabilities)</strong> ภายใต้ขอบเขตและมาตรฐานความปลอดภัยที่อ้างอิง
+          </p>
+
+          <div class="target-showcase">
+            <div class="meta-col">
+              <span class="meta-label">โครงการ (Project)</span>
+              <span class="meta-val">{esc(c['project_display'])}</span>
+            </div>
+            <div class="meta-col bordered">
+              <span class="meta-label">ระบบ / เป้าหมายที่ผ่านการรับรอง (Audited Target)</span>
+              <span class="meta-val mono">{esc(c['target'])}</span>
+            </div>
+            <div class="meta-col bordered">
+              <span class="meta-label">ขอบเขตการทดสอบ (Audit Scope)</span>
+              <span class="meta-val">{esc(c['scan_mode_label'])}</span>
+            </div>
+          </div>
+
+          <div class="standards-section">
+            <div class="standards-label">มาตรฐานความปลอดภัยที่ผ่านการตรวจสอบ ({len(c['standards'])} Verified Standards)</div>
+            <div class="standards-row">
+              {std_pills_html}
+            </div>
+          </div>
+        </main>
+
+        <!-- FOOTER: METRICS + SEAL + SIGNATORY -->
+        <footer class="cert-footer">
+          <div class="metrics-box">
+            <div class="score-ring">
+              <span class="score-grade">{esc(c['grade'])}</span>
+              <span class="score-pts">{c['score']}/100</span>
+            </div>
+            <div class="metrics-list">
+              <div>สถานะการประเมิน: <span class="zero-ok">ผ่านเกณฑ์ 100% (0 Vulnerabilities)</span></div>
+              <div>วันที่ออกใบรับรอง: <strong>{esc(c['issued_date'])} &bull; {esc(c['issued_time'])}</strong></div>
+              <div>ขอบเขตที่ตรวจ: <strong>{c['pages_scanned']} Asset(s)</strong>{duration_badge}</div>
+            </div>
+          </div>
+
+          <!-- Official Vector Verified Seal -->
+          <div class="seal-wrap">
+            <svg width="96" height="96" viewBox="0 0 120 120" fill="none">
+              <defs>
+                <linearGradient id="sealRing" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#818cf8"/>
+                  <stop offset="50%" stop-color="#a855f7"/>
+                  <stop offset="100%" stop-color="#10b981"/>
+                </linearGradient>
+                <radialGradient id="sealBg" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#151b33"/>
+                  <stop offset="100%" stop-color="#090d1a"/>
+                </radialGradient>
+              </defs>
+              <circle cx="60" cy="60" r="54" fill="url(#sealBg)" stroke="url(#sealRing)" stroke-width="2.5"/>
+              <circle cx="60" cy="60" r="47" stroke="rgba(129,140,248,0.45)" stroke-width="1" stroke-dasharray="3 3"/>
+              <circle cx="60" cy="60" r="36" fill="rgba(16,185,129,0.10)" stroke="rgba(52,211,153,0.65)" stroke-width="1.5"/>
+              <path d="M60 35l-16 6.8v11.6c0 10.2 6.8 19.3 16 21.6 9.2-2.3 16-11.4 16-21.6V41.8L60 35z" fill="rgba(99,102,241,0.22)" stroke="url(#sealRing)" stroke-width="2"/>
+              <path d="M52.5 54.5l5 5.2 10.5-10.8" stroke="#34d399" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <text x="60" y="96" text-anchor="middle" fill="#a7f3d0" font-family="Outfit, sans-serif" font-size="7.2" font-weight="700" letter-spacing="1.8">VERIFIED</text>
+              <text x="60" y="21" text-anchor="middle" fill="#c7d2fe" font-family="Outfit, sans-serif" font-size="6.6" font-weight="700" letter-spacing="1.6">SPECTRA QA</text>
+            </svg>
+          </div>
+
+          <div class="signatory-box">
+            <div class="sig-script">{esc(c['signatory_name'])}</div>
+            <div class="sig-title">{esc(c['signatory_title'])}</div>
+            <div class="sig-org">{esc(c['organization'])}</div>
+            <div class="hash-badge">DIGEST: {esc(c['verify_hash'])}</div>
+          </div>
+        </footer>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+
+def generate_security_certificate_pdf_bytes(scan_data: Dict[str, Any]) -> bytes:
+    """
+    Renders the Spectra QA Security Verification Certificate to a full-bleed Landscape A4 PDF
+    using Playwright Headless Chromium.
+    """
+    html_doc = build_security_certificate_html(scan_data)
+    tmp_path = None
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp_path = tmp.name
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                headless=True,
+                args=[
+                    "--no-sandbox",
+                    "--disable-setuid-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                    "--font-render-hinting=none",
+                ],
+            )
+            page = browser.new_page(viewport={"width": 1122, "height": 793})
+            page.set_content(html_doc, wait_until="load", timeout=30000)
+            try:
+                page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
+            except Exception:
+                pass
+            page.pdf(
+                path=tmp_path,
+                format="A4",
+                landscape=True,
+                print_background=True,
+                prefer_css_page_size=True,
+                margin={"top": "0", "bottom": "0", "left": "0", "right": "0"},
+            )
+            browser.close()
+
+        with open(tmp_path, "rb") as f:
+            pdf_bytes = f.read()
+        if not pdf_bytes:
+            raise RuntimeError("Generated PDF certificate is empty")
+        return pdf_bytes
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+
 
 

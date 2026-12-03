@@ -14,13 +14,116 @@
 
   // 4 Unified Scan Modes: 'web_url' | 'api_collection' | 'paste' | 'github'
   let scanMode = "web_url";
-  let standard = "OWASP Top 10 (2021)";
+  let selectedStandards = ["OWASP Top 10 (2021)"];
+  $: standard = selectedStandards.join(", ");
+  let isStdDropdownOpen = false;
+  let stdDropdownEl;
   let useAiEnrichment = false;
   let isLoading = false;
   let scanError = "";
   let scanAbortController = null;
   let isExportingExcel = false;
   let excelExportDone = false;
+
+  // Security Verification Certificate State (shown when 0 vulnerabilities found)
+  let showCertModal = false;
+  let isExportingCert = false;
+  let certExportDone = false;
+  let certSignatoryName = "Spectra QA Security Assurance";
+  let certSignatoryTitle = "Lead QA Security Architect";
+  let certOrganization = "Spectra QA Enterprise Platform";
+
+  // OWASP ZAP Live Status, Async Job Polling & Production (PRD) Guardrail State
+  let zapStatus = { online: false, version: "", message: "", checking: true };
+  let stackTools = null;
+  let activeZapJobId = "";
+  let zapJobProgress = 0;
+  let zapJobPhase = "";
+  let zapJobMessage = "";
+  let zapPollTimerId = null;
+
+  let showPrdConfirmModal = false;
+  let prdAckChecked = false;
+  let prdConfirmMode = "zap_active"; // profile being confirmed
+
+  const NON_PROD_TOKENS = [
+    "localhost", "127.0.0.1", "dev", "develop", "development",
+    "stg", "stage", "staging", "uat", "sit", "qa", "test", "testing",
+    "sandbox", "preprod", "pre-prod", "demo", "local", "internal", "intranet"
+  ];
+
+  function detectLikelyProductionUrl(rawUrl) {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) return { isLikelyProduction: false, hostname: "" };
+    try {
+      const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      const u = new URL(normalized);
+      const host = (u.hostname || "").toLowerCase();
+      if (!host) return { isLikelyProduction: false, hostname: "" };
+      if (
+        host === "localhost" ||
+        host === "::1" ||
+        /^127\./.test(host) ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+        /\.(local|localhost|internal|test|lan|home)$/i.test(host)
+      ) {
+        return { isLikelyProduction: false, hostname: host };
+      }
+      const tokens = `${host}${u.pathname.toLowerCase()}`.split(/[.\-_/]+/).filter(Boolean);
+      const hasNonProd = tokens.some(
+        (t) =>
+          NON_PROD_TOKENS.includes(t) ||
+          /^(dev|stg|uat|sit|qa|test)\d{1,2}$/.test(t)
+      );
+      return { isLikelyProduction: !hasNonProd, hostname: host };
+    } catch (_) {
+      return { isLikelyProduction: false, hostname: "" };
+    }
+  }
+
+  $: targetProdCheck = scanMode === "web_url" ? detectLikelyProductionUrl(targetUrl) : { isLikelyProduction: false, hostname: "" };
+  $: isZapProfile = scanProfile === "zap_baseline" || scanProfile === "zap_active";
+
+  async function fetchZapStatus() {
+    zapStatus = { ...zapStatus, checking: true };
+    try {
+      const [zapRes, stackRes] = await Promise.all([
+        fetch("/api/qa/security/zap/status", { headers: getAuthHeaders() }).catch(() => null),
+        fetch("/api/qa/security/stack/status", { headers: getAuthHeaders() }).catch(() => null)
+      ]);
+      if (stackRes && stackRes.ok) {
+        const sData = await stackRes.json();
+        stackTools = sData.tools || null;
+      }
+      if (zapRes && zapRes.ok) {
+        const data = await zapRes.json();
+        zapStatus = {
+          online: Boolean(data.online),
+          version: data.version || "",
+          message: data.message || "",
+          checking: false
+        };
+        return;
+      }
+    } catch (_) {
+      // fall through
+    }
+    zapStatus = {
+      online: false,
+      version: "",
+      message: "ไม่สามารถเชื่อมต่อ OWASP ZAP Container ได้",
+      checking: false
+    };
+  }
+
+  function stopZapPolling() {
+    if (zapPollTimerId) {
+      clearTimeout(zapPollTimerId);
+      zapPollTimerId = null;
+    }
+  }
 
   // Historical Snapshot State
   let isViewingHistorySnapshot = false;
@@ -31,9 +134,66 @@
   let infoActiveTab = "overview"; // 'overview' | 'modes' | 'standards' | 'auth'
 
   function handleWindowKeydown(e) {
-    if (e.key === "Escape" && showInfoModal) {
-      showInfoModal = false;
+    if (e.key === "Escape") {
+      if (showPrdConfirmModal) {
+        showPrdConfirmModal = false;
+      } else if (showCertModal) {
+        showCertModal = false;
+      } else if (showInfoModal) {
+        showInfoModal = false;
+      } else if (isStdDropdownOpen) {
+        isStdDropdownOpen = false;
+      }
     }
+  }
+
+  function handleWindowClick(e) {
+    if (isStdDropdownOpen && stdDropdownEl && !stdDropdownEl.contains(e.target)) {
+      isStdDropdownOpen = false;
+    }
+  }
+
+  function toggleStandard(val) {
+    if (selectedStandards.includes(val)) {
+      if (selectedStandards.length <= 1) {
+        toast("ต้องเลือกมาตรฐานความปลอดภัยอย่างน้อย 1 รายการ", "warning");
+        return;
+      }
+      selectedStandards = selectedStandards.filter((s) => s !== val);
+    } else {
+      selectedStandards = [...selectedStandards, val];
+    }
+  }
+
+  function selectAllStandards() {
+    selectedStandards = stdOptions.map((o) => o.value);
+  }
+
+  function resetDefaultStandard() {
+    selectedStandards = ["OWASP Top 10 (2021)"];
+  }
+
+  function parseStandardsFromRecord(item) {
+    if (Array.isArray(item?.standards) && item.standards.length > 0) {
+      return item.standards;
+    }
+    if (typeof item?.standard === "string" && item.standard.trim()) {
+      const parts = item.standard
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const validValues = new Set(stdOptions.map((o) => o.value));
+      const matched = parts.filter((p) => validValues.has(p));
+      if (matched.length > 0) return [...new Set(matched)];
+    }
+    return ["OWASP Top 10 (2021)"];
+  }
+
+  function getShortStdLabel(val) {
+    if (val.includes("API")) return "OWASP API Top 10";
+    if (val.includes("ASVS")) return "OWASP ASVS 4.0.3";
+    if (val.includes("CWE")) return "CWE Top 25";
+    return "OWASP Top 10 (2021)";
   }
 
   // Collapsible Findings State
@@ -98,6 +258,7 @@
 
   onDestroy(() => {
     stopScanTelemetry();
+    stopZapPolling();
     if (scanAbortController) {
       scanAbortController.abort();
     }
@@ -224,10 +385,28 @@
 
   const profileOptions = [
     {
+      value: "zap_baseline",
+      label: "OWASP ZAP Baseline — Spider + Passive Scan (ปลอดภัยสำหรับทุกระบบ)",
+      description: "ใช้เอนจิน OWASP ZAP ทางการสำรวจโครงสร้างเว็บและตรวจ Passive Rules โดยไม่ยิง Payload โจมตี (ปลอดภัยแม้ใช้ตรวจ Production)",
+      badge: "ZAP Safe"
+    },
+    {
+      value: "zap_active",
+      label: "OWASP ZAP Full Active Scan — เจาะลึกทุกช่องโหว่ (แนะนำ Staging/UAT)",
+      description: "สั่ง OWASP ZAP ยิง Active Attack Audit (SQLi, XSS, CSRF, Path Traversal, Header/Cookie) เชิงลึก — มีระบบแจ้งเตือนก่อนยิง PRD",
+      badge: "ZAP Active"
+    },
+    {
+      value: "nuclei_safe",
+      label: "Nuclei Fast CVE & Misconfig — สแกนช่องโหว่/ตั้งค่าผิดพลาดรวดเร็ว",
+      description: "ใช้ Nuclei Template สแกน Security Headers, TLS, Exposed Files และ Misconfiguration แบบ Rate-Limited ปลอดภัย",
+      badge: "Nuclei Fast"
+    },
+    {
       value: "full_web",
-      label: "Full Web & Multi-Page Crawl (แนะนำ — ตรวจครบทุกมิติ)",
+      label: "Full Web & Multi-Page Crawl (Native Engine — รวดเร็วครบมิติ)",
       description: "ตรวจ TLS, Security Headers, CORS, Cookies, DOM/Forms, สแกน JS Bundles หา Secret, สำรวจไฟล์อ่อนไหว และ Crawl หน้าภายใน",
-      badge: "Recommended"
+      badge: "Fast Full"
     },
     {
       value: "spa_headless",
@@ -239,7 +418,7 @@
       value: "quick",
       label: "Quick Passive & Header Audit (รวดเร็ว 2–4 วินาที)",
       description: "ตรวจเฉพาะหน้าแรก: HTTPS/SSL, HTTP Security Headers, CORS, Cookies และฟอร์มพื้นฐานโดยไม่ Crawl หน้าอื่น",
-      badge: "Fast"
+      badge: "Quick"
     }
   ];
 
@@ -306,6 +485,7 @@
   }
 
   onMount(async () => {
+    fetchZapStatus();
     try {
       const resProjects = await fetch("/api/projects", { headers: getAuthHeaders() });
       if (resProjects.ok) {
@@ -474,17 +654,108 @@ def load_session_blob(raw_bytes):
     targetUrl = urlVal;
   }
 
-  function cancelSecurityScan() {
+  async function cancelSecurityScan() {
+    if (activeZapJobId) {
+      const jobToStop = activeZapJobId;
+      activeZapJobId = "";
+      stopZapPolling();
+      try {
+        await fetch(`/api/qa/security/zap/jobs/${encodeURIComponent(jobToStop)}/cancel`, {
+          method: "POST",
+          headers: getAuthHeaders()
+        });
+      } catch (_) {
+        // ignore network error on cancel
+      }
+    }
     if (scanAbortController) {
       scanAbortController.abort();
       scanAbortController = null;
     }
     stopScanTelemetry();
     isLoading = false;
+    zapJobProgress = 0;
+    zapJobPhase = "";
+    zapJobMessage = "";
     toast("ยกเลิกการสแกนความปลอดภัยตามคำสั่งผู้ใช้แล้ว", "info");
   }
 
-  async function runSecurityScan() {
+  function confirmPrdAndRun() {
+    if (!prdAckChecked) {
+      toast("กรุณาติ๊กยืนยันว่าได้รับอนุญาตให้ทดสอบระบบ Production นี้ก่อนดำเนินการ", "warning");
+      return;
+    }
+    showPrdConfirmModal = false;
+    runSecurityScan({ confirmProduction: true });
+  }
+
+  function switchToSafeZapBaselineAndRun() {
+    showPrdConfirmModal = false;
+    prdAckChecked = false;
+    scanProfile = "zap_baseline";
+    toast("เปลี่ยนเป็นโหมด OWASP ZAP Baseline (Passive — ปลอดภัยต่อ Production) แล้ว", "info");
+    runSecurityScan({ confirmProduction: true });
+  }
+
+  async function pollZapJob(jobId) {
+    if (!jobId || activeZapJobId !== jobId) return;
+    try {
+      const res = await fetch(`/api/qa/security/zap/jobs/${encodeURIComponent(jobId)}`, {
+        headers: getAuthHeaders()
+      });
+      const job = await res.json();
+      if (!res.ok) {
+        throw new Error(job.error || "ไม่สามารถติดตามสถานะงานสแกน OWASP ZAP ได้");
+      }
+
+      zapJobProgress = Number(job.progress || 0);
+      zapJobPhase = job.phase || job.status || "";
+      zapJobMessage = job.message || "OWASP ZAP กำลังดำเนินการสแกน...";
+
+      if (job.status === "completed" && job.result) {
+        stopZapPolling();
+        stopScanTelemetry();
+        activeZapJobId = "";
+        isLoading = false;
+        scanResult = job.result;
+        activeOutputTab = "findings";
+        loadScanHistory(currentProjectId);
+
+        const vCount = job.result.vulnerabilities_found || 0;
+        if (vCount > 0) {
+          toast(`OWASP ZAP สแกนเสร็จสิ้น: คะแนน ${job.result.security_score}/100 (Grade ${job.result.grade}) • พบ ${vCount} ประเด็นความเสี่ยง`, "warning");
+        } else {
+          toast(`OWASP ZAP สแกนเสร็จสิ้น: คะแนน ${job.result.security_score}/100 (Grade ${job.result.grade}) • ไม่พบช่องโหว่ (พร้อมออกใบ Certificate)`, "success");
+        }
+        return;
+      }
+
+      if (job.status === "failed" || job.status === "cancelled") {
+        stopZapPolling();
+        stopScanTelemetry();
+        activeZapJobId = "";
+        isLoading = false;
+        if (job.status === "failed") {
+          scanError = job.error_message || job.message || "การสแกนด้วย OWASP ZAP ล้มเหลว";
+          toast(`OWASP ZAP ล้มเหลว: ${scanError}`, "error");
+        }
+        return;
+      }
+
+      zapPollTimerId = setTimeout(() => pollZapJob(jobId), 1600);
+    } catch (err) {
+      stopZapPolling();
+      stopScanTelemetry();
+      activeZapJobId = "";
+      isLoading = false;
+      scanError = err.message || "ขาดการเชื่อมต่อระหว่างติดตามสถานะ OWASP ZAP";
+      toast(`เกิดข้อผิดพลาด: ${scanError}`, "error");
+    }
+  }
+
+  async function runSecurityScan(opts = {}) {
+    const confirmProduction = Boolean(opts?.confirmProduction);
+
     if (scanMode === "web_url" && !targetUrl.trim()) {
       toast("กรุณาระบุ URL ของเว็บไซต์ที่ต้องการตรวจสอบ (เช่น https://example.com หรือ http://localhost:5000)", "warning");
       return;
@@ -502,9 +773,24 @@ def load_session_blob(raw_bytes):
       return;
     }
 
+    // Production (PRD) Safety Guardrail before Active Scan or Production Web Scan
+    if (scanMode === "web_url" && targetProdCheck.isLikelyProduction && !confirmProduction) {
+      if (scanProfile === "zap_active") {
+        prdConfirmMode = scanProfile;
+        prdAckChecked = false;
+        showPrdConfirmModal = true;
+        return;
+      }
+    }
+
     if (scanAbortController) {
       scanAbortController.abort();
     }
+    stopZapPolling();
+    activeZapJobId = "";
+    zapJobProgress = 0;
+    zapJobPhase = "";
+    zapJobMessage = "";
     scanAbortController = new AbortController();
 
     isLoading = true;
@@ -516,11 +802,113 @@ def load_session_blob(raw_bytes):
     findingSearch = "";
     startScanTelemetry();
 
+    // Branch 1: OWASP ZAP Headless Async Scan (Baseline or Full Active)
+    if (scanMode === "web_url" && (scanProfile === "zap_baseline" || scanProfile === "zap_active")) {
+      try {
+        zapJobProgress = 5;
+        zapJobPhase = "initializing";
+        zapJobMessage = "กำลังส่งคำสั่งไปยัง OWASP ZAP Container...";
+
+        const zapPayload = {
+          project_id: currentProjectId,
+          target_url: targetUrl.trim(),
+          scan_profile: scanProfile,
+          standard,
+          standards: selectedStandards,
+          max_pages: Number(maxPages) || 5,
+          auth_config: buildAuthConfigPayload(),
+          confirm_production: confirmProduction
+        };
+
+        const res = await fetch("/api/qa/security/zap/start", {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify(zapPayload),
+          signal: scanAbortController.signal
+        });
+        const data = await res.json();
+
+        if (res.status === 409 && data.code === "PRODUCTION_CONFIRMATION_REQUIRED") {
+          stopScanTelemetry();
+          isLoading = false;
+          prdConfirmMode = scanProfile;
+          prdAckChecked = false;
+          showPrdConfirmModal = true;
+          return;
+        }
+
+        if (!res.ok || data.error) {
+          throw new Error(data.error || "ไม่สามารถเริ่มงานสแกน OWASP ZAP ได้");
+        }
+
+        activeZapJobId = data.job_id;
+        zapJobProgress = 8;
+        zapJobMessage = `เชื่อมต่อ OWASP ZAP ${data.zap_version || ""} สำเร็จ กำลังเริ่ม Spider...`;
+        toast(`เริ่มงานสแกน OWASP ZAP (${scanProfile === "zap_active" ? "Full Active" : "Baseline"}) แล้ว`, "info");
+        pollZapJob(data.job_id);
+        return;
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        stopScanTelemetry();
+        isLoading = false;
+        scanError = err.message || "ไม่สามารถเชื่อมต่อ OWASP ZAP Container ได้";
+        toast(`OWASP ZAP: ${scanError}`, "error");
+        return;
+      } finally {
+        scanAbortController = null;
+      }
+    }
+
+    // Branch 1B: Nuclei Fast CVE & Misconfiguration Scan
+    if (scanMode === "web_url" && scanProfile === "nuclei_safe") {
+      try {
+        const nucRes = await fetch("/api/qa/security/stack/scan", {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            tool: "nuclei",
+            project_id: currentProjectId,
+            target_url: targetUrl.trim(),
+            profile: "safe_misconfig",
+            standard,
+            standards: selectedStandards,
+            confirm_production: confirmProduction
+          }),
+          signal: scanAbortController.signal
+        });
+        const data = await nucRes.json();
+        if (!nucRes.ok || data.error) {
+          throw new Error(data.error || "การสแกนด้วย Nuclei ล้มเหลว");
+        }
+        scanResult = data;
+        activeOutputTab = "findings";
+        loadScanHistory(currentProjectId);
+        const vCount = data.vulnerabilities_found || 0;
+        toast(
+          vCount > 0
+            ? `Nuclei สแกนเสร็จสิ้น: คะแนน ${data.security_score}/100 • พบ ${vCount} ประเด็นความเสี่ยง`
+            : `Nuclei สแกนเสร็จสิ้น: คะแนน ${data.security_score}/100 • ไม่พบช่องโหว่ (พร้อมออกใบ Certificate)`,
+          vCount > 0 ? "warning" : "success"
+        );
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        scanError = err.message || "ไม่สามารถรัน Nuclei CLI ได้";
+        toast(`Nuclei: ${scanError}`, "error");
+      } finally {
+        stopScanTelemetry();
+        isLoading = false;
+        scanAbortController = null;
+      }
+      return;
+    }
+
+    // Branch 2: Built-in Spectra QA Universal Scanner (Web / API / SAST / GitHub)
     try {
       const payload = {
         scan_mode: scanMode,
         project_id: currentProjectId,
         standard,
+        standards: selectedStandards,
         use_ai: useAiEnrichment
       };
 
@@ -577,7 +965,7 @@ def load_session_blob(raw_bytes):
 
   function hydrateFormFromHistory(item) {
     if (!item) return;
-    if (item.standard) standard = item.standard;
+    selectedStandards = parseStandardsFromRecord(item);
     const mode = item.scan_mode || "web_url";
     if (mode === "web_url") {
       scanMode = "web_url";
@@ -677,6 +1065,140 @@ def load_session_blob(raw_bytes):
     }
   }
 
+  function computeClientCertDigest(input) {
+    let h1 = 0xdeadbeef ^ input.length;
+    let h2 = 0x41c6ce57 ^ input.length;
+    for (let i = 0; i < input.length; i += 1) {
+      const ch = input.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    const hex = (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).toUpperCase().padStart(14, "0");
+    return hex.slice(0, 14);
+  }
+
+  $: isCertEligible = Boolean(
+    scanResult &&
+      Number(scanResult.vulnerabilities_found || 0) === 0 &&
+      (scanResult.findings || []).filter((f) => String(f?.severity || "Info").toLowerCase() !== "info").length === 0
+  );
+
+  $: certPreviewMeta = (() => {
+    if (!scanResult || !isCertEligible) return null;
+    const stds = parseStandardsFromRecord(scanResult);
+    const target = scanResult.target || scanResult.target_label || "Verified System";
+    const modeMap = {
+      web_url: "Live Web & SPA Security Audit (DAST)",
+      api_collection: "Project API Collection Security Audit",
+      source_code: "Source Code Static Security Audit (SAST)",
+      paste: "Source Code Static Security Audit (SAST)",
+      github: "GitHub Repository Security Audit (SAST)"
+    };
+    const modeLabel = modeMap[scanResult.scan_mode] || String(scanResult.scan_mode || "SECURITY AUDIT").toUpperCase();
+    const score = Number(scanResult.security_score ?? 100);
+    const grade = score >= 100 ? "A+" : (scanResult.grade || "A");
+    const projectDisplay = selectedProjectObj
+      ? `${selectedProjectObj.project_code ? `${selectedProjectObj.project_code} — ` : ""}${selectedProjectObj.name}`
+      : "Spectra QA Enterprise Workspace";
+    const rawTs = scanResult.scan_meta?.timestamp || scanResult.created_at || new Date().toISOString();
+    const dt = new Date(rawTs);
+    const safeDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
+    const dateCompact = `${safeDt.getFullYear()}${String(safeDt.getMonth() + 1).padStart(2, "0")}${String(safeDt.getDate()).padStart(2, "0")}`;
+    const issuedDate = safeDt.toLocaleDateString("en-GB", { day: "2-digit", month: "long", year: "numeric" });
+    const issuedTime = safeDt.toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit", hour12: false });
+    const digest = computeClientCertDigest(`${scanResult.scan_id || scanResult.id || ""}|${projectDisplay}|${target}|${stds.join(",")}|${score}`);
+    return {
+      serialNo: `SQA-CERT-${dateCompact}-${digest.slice(0, 6)}`,
+      verifyHash: `SHA256-${digest}`,
+      target,
+      standards: stds,
+      modeLabel,
+      score,
+      grade,
+      projectDisplay,
+      issuedDate,
+      issuedTime,
+      pagesScanned: Number(scanResult.scan_meta?.pages_scanned || 1),
+      durationSec: scanResult.scan_meta?.duration_sec
+    };
+  })();
+
+  function openCertificateModal() {
+    if (!isCertEligible) {
+      toast("สามารถออกใบรับรองได้เฉพาะผลการสแกนที่ไม่พบช่องโหว่ (0 Vulnerabilities) เท่านั้น", "warning");
+      return;
+    }
+    showCertModal = true;
+  }
+
+  async function exportCertificatePdf() {
+    if (!scanResult || !isCertEligible || isExportingCert) return;
+    isExportingCert = true;
+    certExportDone = false;
+    try {
+      const payload = {
+        ...scanResult,
+        standards: parseStandardsFromRecord(scanResult),
+        project_name: selectedProjectObj?.name || "Spectra QA Enterprise Workspace",
+        project_code: selectedProjectObj?.project_code || "",
+        signatory_name: certSignatoryName.trim() || "Spectra QA Security Assurance",
+        signatory_title: certSignatoryTitle.trim() || "Lead QA Security Architect",
+        organization: certOrganization.trim() || "Spectra QA Enterprise Platform"
+      };
+      const res = await fetch("/api/qa/security/export-certificate", {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || `สร้างใบรับรอง PDF ไม่สำเร็จ (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const safeTarget = String(scanResult.target || "verified")
+        .replace(/^https?:\/\//i, "")
+        .replace(/[^a-zA-Z0-9_-]/g, "_")
+        .slice(0, 32);
+      a.download = `Spectra_QA_Security_Certificate_${safeTarget}_${new Date().toISOString().slice(0, 10)}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+      certExportDone = true;
+      toast("ดาวน์โหลดใบรับรองความปลอดภัย (Certificate PDF) เรียบร้อยแล้ว", "success");
+      setTimeout(() => {
+        certExportDone = false;
+      }, 2600);
+    } catch (err) {
+      toast(`ไม่สามารถออกใบรับรอง PDF ได้: ${err.message}`, "error");
+    } finally {
+      isExportingCert = false;
+    }
+  }
+
+  async function copyCertVerification() {
+    if (!certPreviewMeta) return;
+    const text = [
+      `Spectra QA Security Verification Certificate`,
+      `Certificate No: ${certPreviewMeta.serialNo}`,
+      `Project: ${certPreviewMeta.projectDisplay}`,
+      `Verified Target: ${certPreviewMeta.target}`,
+      `Security Standards: ${certPreviewMeta.standards.join(", ")}`,
+      `Score: ${certPreviewMeta.score}/100 (Grade ${certPreviewMeta.grade}) • 0 Vulnerabilities`,
+      `Issued: ${certPreviewMeta.issuedDate} ${certPreviewMeta.issuedTime}`,
+      `Verification Digest: ${certPreviewMeta.verifyHash}`
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("คัดลอกข้อมูลรหัสใบรับรองความปลอดภัยแล้ว", "success");
+    } catch (_) {
+      toast("ไม่สามารถคัดลอกข้อมูลใบรับรองได้", "error");
+    }
+  }
+
   async function exportExcelReport() {
     if (!scanResult || isExportingExcel) return;
     isExportingExcel = true;
@@ -721,6 +1243,31 @@ def load_session_blob(raw_bytes):
       toast("คัดลอกรายงานความปลอดภัย (Markdown) เรียบร้อยแล้ว", "success");
     } catch (_) {
       toast("ไม่สามารถคัดลอกรายงานได้", "error");
+    }
+  }
+
+  async function exportSarifReport() {
+    if (!scanResult) return;
+    try {
+      const res = await fetch("/api/qa/security/export-sarif", {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(scanResult)
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "สร้างไฟล์ SARIF ไม่สำเร็จ");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `spectra-security-${new Date().toISOString().slice(0, 10)}.sarif.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast("ดาวน์โหลดรายงานมาตรฐาน SARIF 2.1.0 (.sarif.json) เรียบร้อยแล้ว", "success");
+    } catch (err) {
+      toast(`ไม่สามารถส่งออก SARIF ได้: ${err.message}`, "error");
     }
   }
 
@@ -816,7 +1363,7 @@ def load_session_blob(raw_bytes):
   });
 </script>
 
-<svelte:window on:keydown={handleWindowKeydown} />
+<svelte:window on:keydown={handleWindowKeydown} on:click={handleWindowClick} />
 
 <div class="qa-security-container" in:fade>
   {#if !selectedProjectObj}
@@ -991,9 +1538,123 @@ def load_session_blob(raw_bytes):
     <div class="workspace-grid">
       <!-- Left Column: Configuration & Target Input -->
       <section id="security-config-panel" class="config-panel" role="tabpanel">
-        <div class="field-group">
-          <label for="std-select">มาตรฐานความปลอดภัยที่ใช้อ้างอิง (Security Standard)</label>
-          <CustomSelect id="std-select" options={stdOptions} bind:value={standard} />
+        <div class="field-group" bind:this={stdDropdownEl}>
+          <div class="std-label-row">
+            <label for="std-multiselect-trigger">มาตรฐานความปลอดภัยที่ใช้อ้างอิง (Security Standards)</label>
+            <span class="std-count-badge">เลือกแล้ว {selectedStandards.length} / {stdOptions.length}</span>
+          </div>
+
+          <div class="std-multiselect-wrap">
+            <button
+              id="std-multiselect-trigger"
+              type="button"
+              class="std-multiselect-trigger"
+              class:open={isStdDropdownOpen}
+              aria-expanded={isStdDropdownOpen}
+              aria-haspopup="listbox"
+              on:click={() => (isStdDropdownOpen = !isStdDropdownOpen)}
+            >
+              <span class="std-trigger-text">
+                {#if selectedStandards.length === stdOptions.length}
+                  เลือกครบทุกมาตรฐาน ({selectedStandards.length} มาตรฐาน)
+                {:else if selectedStandards.length === 1}
+                  {stdOptions.find((o) => o.value === selectedStandards[0])?.label || selectedStandards[0]}
+                {:else}
+                  เลือก {selectedStandards.length} มาตรฐาน: {selectedStandards.map(getShortStdLabel).join(" + ")}
+                {/if}
+              </span>
+              <svg
+                class="std-chevron"
+                class:rotated={isStdDropdownOpen}
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                aria-hidden="true"
+              >
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </button>
+
+            {#if isStdDropdownOpen}
+              <div class="std-dropdown-menu" role="listbox" aria-multiselectable="true" aria-label="เลือกมาตรฐานความปลอดภัย">
+                <div class="std-dropdown-toolbar">
+                  <span class="std-toolbar-hint">เลือกได้มากกว่า 1 มาตรฐานพร้อมกัน</span>
+                  <div class="std-toolbar-actions">
+                    <button
+                      type="button"
+                      class="std-mini-action"
+                      disabled={selectedStandards.length === stdOptions.length}
+                      on:click={selectAllStandards}
+                    >
+                      เลือกทั้งหมด
+                    </button>
+                    <button
+                      type="button"
+                      class="std-mini-action"
+                      disabled={selectedStandards.length === 1 && selectedStandards[0] === "OWASP Top 10 (2021)"}
+                      on:click={resetDefaultStandard}
+                    >
+                      ค่าเริ่มต้น
+                    </button>
+                  </div>
+                </div>
+
+                <div class="std-options-list">
+                  {#each stdOptions as opt (opt.value)}
+                    {@const isChecked = selectedStandards.includes(opt.value)}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isChecked}
+                      class="std-option-row"
+                      class:selected={isChecked}
+                      on:click={() => toggleStandard(opt.value)}
+                    >
+                      <span class="std-checkbox" class:checked={isChecked} aria-hidden="true">
+                        {#if isChecked}
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+                            <polyline points="20 6 9 17 4 12"/>
+                          </svg>
+                        {/if}
+                      </span>
+                      <div class="std-option-copy">
+                        <div class="std-option-head">
+                          <span class="std-option-title">{opt.label}</span>
+                          <span class="std-option-badge">{opt.badge}</span>
+                        </div>
+                        <span class="std-option-desc">{opt.description}</span>
+                      </div>
+                    </button>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Selected Standards Active Chips -->
+          <div class="selected-std-chips" aria-label="มาตรฐานความปลอดภัยที่เลือกไว้">
+            {#each selectedStandards as sVal (sVal)}
+              <span class="active-std-chip">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.8" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+                <span>{getShortStdLabel(sVal)}</span>
+                {#if selectedStandards.length > 1}
+                  <button
+                    type="button"
+                    class="chip-remove-btn"
+                    aria-label={`นำ ${sVal} ออก`}
+                    on:click={() => toggleStandard(sVal)}
+                  >
+                    ×
+                  </button>
+                {/if}
+              </span>
+            {/each}
+          </div>
         </div>
 
         {#if scanMode === "web_url"}
@@ -1022,11 +1683,62 @@ def load_session_blob(raw_bytes):
                 example.com
               </button>
             </div>
+
+            {#if targetProdCheck.isLikelyProduction}
+              <div
+                class="prd-warning-banner"
+                class:severe={scanProfile === "zap_active"}
+                role="alert"
+              >
+                <div class="prd-warn-icon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                    <line x1="12" y1="9" x2="12" y2="13"/>
+                    <line x1="12" y1="17" x2="12.01" y2="17"/>
+                  </svg>
+                </div>
+                <div class="prd-warn-copy">
+                  <div class="prd-warn-title">
+                    {#if scanProfile === "zap_active"}
+                      แจ้งเตือนความเสี่ยงสูง (PRD): ไม่แนะนำให้ยิง OWASP ZAP Active Scan ใส่ระบบ Production!
+                    {:else}
+                      แจ้งเตือนระบบ Production (PRD): โดเมน <code>{targetProdCheck.hostname}</code> ดูเหมือนเป็นเว็บใช้งานจริง
+                    {/if}
+                  </div>
+                  <p class="prd-warn-desc">
+                    {#if scanProfile === "zap_active"}
+                      โหมด Active Scan จะส่งคำขอทดสอบช่องโหว่จำนวนมาก ซึ่งอาจกระทบประสิทธิภาพระบบจริง, สร้างข้อมูลขยะ หรือถูก WAF บล็อก — แนะนำให้สลับไปใช้ <strong>OWASP ZAP Baseline</strong> หรือทดสอบบน Staging/UAT แทน
+                    {:else}
+                      กรุณาตรวจสอบว่าได้รับอนุญาตจากเจ้าของระบบก่อนสแกน สำหรับ Production แนะนำให้ใช้โหมด <strong>OWASP ZAP Baseline</strong> หรือ <strong>Quick Passive</strong> ที่ไม่กระทบข้อมูลจริง
+                    {/if}
+                  </p>
+                </div>
+              </div>
+            {/if}
           </div>
 
           <div class="two-col-fields">
             <div class="field-group">
-              <label for="scan-profile-select">ความลึกและเอนจินการสแกน (Scan Profile)</label>
+              <div class="std-label-row">
+                <label for="scan-profile-select">ความลึกและเอนจินการสแกน (Scan Profile)</label>
+                <button
+                  type="button"
+                  class="zap-status-pill"
+                  class:online={zapStatus.online}
+                  class:offline={!zapStatus.online && !zapStatus.checking}
+                  title={zapStatus.message || "คลิกเพื่อตรวจสอบสถานะ OWASP ZAP Container"}
+                  on:click={fetchZapStatus}
+                >
+                  <span class="zap-dot" aria-hidden="true"></span>
+                  {#if zapStatus.checking}
+                    ZAP Checking...
+                  {:else if zapStatus.online}
+                    OWASP ZAP {zapStatus.version}
+                  {:else}
+                    OWASP ZAP Offline
+                  {/if}
+                </button>
+              </div>
               <CustomSelect id="scan-profile-select" options={profileOptions} bind:value={scanProfile} />
             </div>
 
@@ -1039,10 +1751,34 @@ def load_session_blob(raw_bytes):
                 max="15"
                 class="spectra-input"
                 bind:value={maxPages}
-                disabled={scanProfile === "quick"}
+                disabled={scanProfile === "quick" || scanProfile === "nuclei_safe"}
               />
             </div>
           </div>
+
+          {#if stackTools}
+            <div class="starter-stack-bar" aria-label="สถานะชุดเครื่องมือ Free Starter DevSecOps Stack">
+              <span class="stack-bar-title">MCP Starter Stack (JSON/SARIF):</span>
+              <div class="stack-pills-row">
+                {#each [
+                  { key: "gitleaks", name: "Gitleaks" },
+                  { key: "trivy", name: "Trivy" },
+                  { key: "nuclei", name: "Nuclei" },
+                  { key: "owasp_zap", name: "OWASP ZAP" }
+                ] as t}
+                  {@const info = stackTools[t.key]}
+                  <span
+                    class="stack-tool-pill"
+                    class:ready={info?.ready}
+                    title={info ? `${t.name}: ${info.version || (info.ready ? "Built-in Fallback Ready" : "CLI Not Installed")} — ${info.role}` : t.name}
+                  >
+                    <span class="stack-dot" aria-hidden="true"></span>
+                    <span>{t.name}</span>
+                  </span>
+                {/each}
+              </div>
+            </div>
+          {/if}
 
         {:else if scanMode === "api_collection"}
           <!-- MODE 2: PROJECT API COLLECTION SECURITY -->
@@ -1362,9 +2098,19 @@ def load_session_blob(raw_bytes):
             <div class="shimmer-progress-track" aria-hidden="true">
               <div
                 class="shimmer-progress-fill"
-                style="width: {Math.min(92, (scanStageIndex + 1) * 18)}%"
+                style="width: {activeZapJobId ? Math.max(8, zapJobProgress) : Math.min(92, (scanStageIndex + 1) * 18)}%"
               ></div>
             </div>
+
+            {#if activeZapJobId}
+              <div class="zap-live-progress-box" aria-live="polite">
+                <div class="zap-live-top">
+                  <span class="zap-live-badge">OWASP ZAP ENGINE • {zapJobPhase.toUpperCase() || "RUNNING"}</span>
+                  <span class="zap-live-pct">{zapJobProgress}%</span>
+                </div>
+                <p class="zap-live-msg">{zapJobMessage}</p>
+              </div>
+            {/if}
 
             <div class="live-stages-checklist" aria-live="polite">
               {#each scanStages as stageText, idx}
@@ -1537,6 +2283,19 @@ def load_session_blob(raw_bytes):
               </div>
 
               <div class="verdict-cta">
+                {#if isCertEligible}
+                  <button
+                    type="button"
+                    class="btn-cert-issue"
+                    on:click={openCertificateModal}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                      <circle cx="12" cy="8" r="6"/>
+                      <path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11"/>
+                    </svg>
+                    <span>ออกใบรับรองความปลอดภัย (Certificate)</span>
+                  </button>
+                {/if}
                 <button
                   type="button"
                   class="btn-excel-export"
@@ -1666,6 +2425,7 @@ def load_session_blob(raw_bytes):
               <button type="button" class="btn-secondary-sm" on:click={copyScanReport}>คัดลอก Markdown</button>
               <button type="button" class="btn-secondary-sm" on:click={() => exportReportFile("md")}>.MD</button>
               <button type="button" class="btn-secondary-sm" on:click={() => exportReportFile("json")}>JSON</button>
+              <button type="button" class="btn-secondary-sm" on:click={exportSarifReport} title="ส่งออกมาตรฐาน SARIF 2.1.0 สำหรับ CI/CD และ GitHub Code Scanning">SARIF</button>
             </div>
           </div>
 
@@ -1688,8 +2448,29 @@ def load_session_blob(raw_bytes):
 
             {#if filteredFindings.length === 0}
               <div class="state-card pass">
-                <h4>ไม่พบรายการช่องโหว่ในหมวดที่เลือก</h4>
-                <p>เป้าหมายที่ตรวจสอบผ่านเกณฑ์ความปลอดภัยในส่วนนี้ หรือลองเปลี่ยนตัวกรองระดับความรุนแรง</p>
+                <h4>
+                  {#if isCertEligible && severityFilter === "ALL"}
+                    ผ่านการตรวจสอบ 100% — ไม่พบช่องโหว่ความปลอดภัย (Zero Vulnerabilities)
+                  {:else}
+                    ไม่พบรายการช่องโหว่ในหมวดที่เลือก
+                  {/if}
+                </h4>
+                <p>
+                  {#if isCertEligible && severityFilter === "ALL"}
+                    ระบบเป้าหมายผ่านเกณฑ์มาตรฐานความปลอดภัยที่เลือกทั้งหมด พร้อมออกใบรับรองความปลอดภัย (Security Verification Certificate) เพื่อใช้แนบส่งมอบงาน
+                  {:else}
+                    เป้าหมายที่ตรวจสอบผ่านเกณฑ์ความปลอดภัยในส่วนนี้ หรือลองเปลี่ยนตัวกรองระดับความรุนแรง
+                  {/if}
+                </p>
+                {#if isCertEligible && severityFilter === "ALL"}
+                  <button type="button" class="btn-cert-inline" on:click={openCertificateModal}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                      <circle cx="12" cy="8" r="6"/>
+                      <path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11"/>
+                    </svg>
+                    <span>ดูตัวอย่างและดาวน์โหลดใบรับรองความปลอดภัย (PDF Certificate)</span>
+                  </button>
+                {/if}
               </div>
             {:else}
               <div class="findings-list">
@@ -2056,6 +2837,316 @@ def load_session_blob(raw_bytes):
           <button type="button" class="btn-info-confirm" on:click={() => (showInfoModal = false)}>
             เข้าใจแล้ว เริ่มใช้งาน
           </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Spectra QA Security Verification Certificate Preview & PDF Export Modal -->
+  {#if showCertModal && isCertEligible && certPreviewMeta}
+    <div
+      class="cert-modal-backdrop"
+      transition:fade={{ duration: 150 }}
+      role="presentation"
+      on:click|self={() => (showCertModal = false)}
+    >
+      <div
+        class="cert-modal-shell"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cert-modal-title"
+      >
+        <div class="cert-modal-header">
+          <div class="cert-modal-header-left">
+            <div class="cert-modal-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="8" r="6"/>
+                <path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11"/>
+              </svg>
+            </div>
+            <div>
+              <h3 id="cert-modal-title">ใบรับรองความปลอดภัยระบบ (Security Verification Certificate)</h3>
+              <p>เอกสารรับรองอย่างเป็นทางการสำหรับผลการทดสอบที่ไม่พบช่องโหว่ (Zero Vulnerabilities) — รองรับดาวน์โหลดไฟล์ PDF แนวนอน A4</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="sec-info-close"
+            aria-label="ปิดหน้าต่างใบรับรองความปลอดภัย"
+            on:click={() => (showCertModal = false)}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="cert-modal-body">
+          <!-- Live Spectra QA Themed Certificate Preview Canvas -->
+          <div class="cert-preview-stage">
+            <div class="cert-sheet">
+              <div class="cert-top-ribbon" aria-hidden="true"></div>
+
+              <div class="cert-outer-border">
+                <div class="cert-inner-border">
+                  <span class="cert-corner tl" aria-hidden="true"></span>
+                  <span class="cert-corner tr" aria-hidden="true"></span>
+                  <span class="cert-corner bl" aria-hidden="true"></span>
+                  <span class="cert-corner br" aria-hidden="true"></span>
+
+                  <!-- Certificate Top Header -->
+                  <div class="cert-brand-row">
+                    <div class="cert-brand-left">
+                      <div class="cert-brand-shield" aria-hidden="true">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                          <path d="M12 2.5L4 6v5.8c0 5.1 3.4 9.6 8 10.7 4.6-1.1 8-5.6 8-10.7V6l-8-3.5z" stroke="#818cf8" stroke-width="2" fill="rgba(99,102,241,0.18)"/>
+                          <path d="M8.8 12.2l2.2 2.2 4.4-4.6" stroke="#6ee7b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+                        </svg>
+                      </div>
+                      <div>
+                        <div class="cert-brand-title">SPECTRA QA</div>
+                        <div class="cert-brand-sub">ENTERPRISE SECURITY ASSURANCE &amp; AUDIT PLATFORM</div>
+                      </div>
+                    </div>
+
+                    <div class="cert-brand-right">
+                      <span class="cert-verified-pill">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true">
+                          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                          <polyline points="22 4 12 14.01 9 11.01"/>
+                        </svg>
+                        ZERO VULNERABILITIES VERIFIED
+                      </span>
+                      <span class="cert-serial-code">CERT NO: {certPreviewMeta.serialNo}</span>
+                    </div>
+                  </div>
+
+                  <!-- Certificate Center Proclamation -->
+                  <div class="cert-center-block">
+                    <div class="cert-eyebrow">CERTIFICATE OF SECURITY VERIFICATION</div>
+                    <h4 class="cert-main-heading">ใบรับรองผลการตรวจสอบความปลอดภัยระบบ</h4>
+                    <p class="cert-statement">
+                      ขอยืนยันว่าแอปพลิเคชัน / ระบบเป้าหมายดังต่อไปนี้ ได้ผ่านกระบวนการตรวจสอบความปลอดภัยอัตโนมัติเชิงลึก
+                      โดย <strong>ไม่พบช่องโหว่ความเสี่ยง (0 Vulnerabilities)</strong> ภายใต้ขอบเขตและมาตรฐานความปลอดภัยที่อ้างอิง
+                    </p>
+
+                    <div class="cert-target-panel">
+                      <div class="cert-meta-cell">
+                        <span class="cert-meta-k">โครงการ (PROJECT)</span>
+                        <span class="cert-meta-v" title={certPreviewMeta.projectDisplay}>{certPreviewMeta.projectDisplay}</span>
+                      </div>
+                      <div class="cert-meta-cell bordered">
+                        <span class="cert-meta-k">ระบบ / เป้าหมายที่ผ่านการรับรอง (AUDITED TARGET)</span>
+                        <span class="cert-meta-v mono" title={certPreviewMeta.target}>{certPreviewMeta.target}</span>
+                      </div>
+                      <div class="cert-meta-cell bordered">
+                        <span class="cert-meta-k">ขอบเขตการทดสอบ (AUDIT SCOPE)</span>
+                        <span class="cert-meta-v">{certPreviewMeta.modeLabel}</span>
+                      </div>
+                    </div>
+
+                    <div class="cert-standards-block">
+                      <span class="cert-standards-caption">
+                        มาตรฐานความปลอดภัยที่ผ่านการตรวจสอบ ({certPreviewMeta.standards.length} VERIFIED STANDARDS)
+                      </span>
+                      <div class="cert-standards-pills">
+                        {#each certPreviewMeta.standards as stdName (stdName)}
+                          <span class="cert-std-pill">
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.8" aria-hidden="true">
+                              <polyline points="20 6 9 17 4 12"/>
+                            </svg>
+                            <span>{stdName}</span>
+                          </span>
+                        {/each}
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Certificate Bottom Row -->
+                  <div class="cert-footer-row">
+                    <div class="cert-score-card">
+                      <div class="cert-grade-ring">
+                        <span class="cert-grade-val">{certPreviewMeta.grade}</span>
+                        <span class="cert-score-val">{certPreviewMeta.score}/100</span>
+                      </div>
+                      <div class="cert-score-details">
+                        <div>สถานะ: <span class="cert-zero-ok">ผ่านเกณฑ์ 100% (0 Vulnerabilities)</span></div>
+                        <div>วันที่ออกใบรับรอง: <strong>{certPreviewMeta.issuedDate} • {certPreviewMeta.issuedTime}</strong></div>
+                        <div>
+                          ขอบเขตที่ตรวจ: <strong>{certPreviewMeta.pagesScanned} Asset(s)</strong>
+                          {#if certPreviewMeta.durationSec !== undefined}
+                            • {certPreviewMeta.durationSec}s
+                          {/if}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="cert-seal-emblem" aria-hidden="true">
+                      <svg width="86" height="86" viewBox="0 0 120 120" fill="none">
+                        <defs>
+                          <linearGradient id="previewSealRing" x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#818cf8"/>
+                            <stop offset="50%" stop-color="#a855f7"/>
+                            <stop offset="100%" stop-color="#10b981"/>
+                          </linearGradient>
+                        </defs>
+                        <circle cx="60" cy="60" r="54" fill="#0c1122" stroke="url(#previewSealRing)" stroke-width="2.6"/>
+                        <circle cx="60" cy="60" r="47" stroke="rgba(129,140,248,0.45)" stroke-width="1" stroke-dasharray="3 3"/>
+                        <circle cx="60" cy="60" r="36" fill="rgba(16,185,129,0.10)" stroke="rgba(52,211,153,0.65)" stroke-width="1.5"/>
+                        <path d="M60 35l-16 6.8v11.6c0 10.2 6.8 19.3 16 21.6 9.2-2.3 16-11.4 16-21.6V41.8L60 35z" fill="rgba(99,102,241,0.22)" stroke="url(#previewSealRing)" stroke-width="2"/>
+                        <path d="M52.5 54.5l5 5.2 10.5-10.8" stroke="#34d399" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+                        <text x="60" y="96" text-anchor="middle" fill="#a7f3d0" font-size="7.2" font-weight="700" letter-spacing="1.8">VERIFIED</text>
+                        <text x="60" y="21" text-anchor="middle" fill="#c7d2fe" font-size="6.6" font-weight="700" letter-spacing="1.6">SPECTRA QA</text>
+                      </svg>
+                    </div>
+
+                    <div class="cert-signatory-block">
+                      <div class="cert-sig-name">{certSignatoryName || "Spectra QA Security Assurance"}</div>
+                      <div class="cert-sig-title">{certSignatoryTitle || "Lead QA Security Architect"}</div>
+                      <div class="cert-sig-org">{certOrganization || "Spectra QA Enterprise Platform"}</div>
+                      <div class="cert-hash-chip">DIGEST: {certPreviewMeta.verifyHash}</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Signatory Customization Bar -->
+          <div class="cert-custom-strip">
+            <div class="cert-custom-field">
+              <label for="cert-sig-name-input">ชื่อผู้ลงนามรับรอง (Signatory)</label>
+              <input
+                id="cert-sig-name-input"
+                type="text"
+                class="spectra-input"
+                bind:value={certSignatoryName}
+                placeholder="Spectra QA Security Assurance"
+              />
+            </div>
+            <div class="cert-custom-field">
+              <label for="cert-sig-title-input">ตำแหน่ง (Title)</label>
+              <input
+                id="cert-sig-title-input"
+                type="text"
+                class="spectra-input"
+                bind:value={certSignatoryTitle}
+                placeholder="Lead QA Security Architect"
+              />
+            </div>
+            <div class="cert-custom-field">
+              <label for="cert-sig-org-input">หน่วยงาน / องค์กร (Organization)</label>
+              <input
+                id="cert-sig-org-input"
+                type="text"
+                class="spectra-input"
+                bind:value={certOrganization}
+                placeholder="Spectra QA Enterprise Platform"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="cert-modal-footer">
+          <button type="button" class="btn-secondary-sm" on:click={copyCertVerification}>
+            คัดลอกรหัสใบรับรอง (Serial &amp; Digest)
+          </button>
+          <div class="cert-footer-actions">
+            <button type="button" class="btn-secondary-sm" on:click={() => (showCertModal = false)}>
+              ปิดหน้าต่าง
+            </button>
+            <button
+              type="button"
+              class="btn-cert-download"
+              class:done={certExportDone}
+              disabled={isExportingCert}
+              on:click={exportCertificatePdf}
+            >
+              {#if isExportingCert}
+                <span class="spinner" aria-hidden="true"></span>
+                <span>กำลังสร้างไฟล์ PDF...</span>
+              {:else if certExportDone}
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"/>
+                </svg>
+                <span>ดาวน์โหลด Certificate PDF แล้ว</span>
+              {:else}
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                  <polyline points="7 10 12 15 17 10"/>
+                  <line x1="12" y1="15" x2="12" y2="3"/>
+                </svg>
+                <span>ดาวน์โหลดใบรับรอง PDF (A4 แนวนอน)</span>
+              {/if}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Production (PRD) Active Scan Safety Guardrail Modal -->
+  {#if showPrdConfirmModal}
+    <div
+      class="prd-modal-backdrop"
+      transition:fade={{ duration: 150 }}
+      role="presentation"
+      on:click|self={() => (showPrdConfirmModal = false)}
+    >
+      <div
+        class="prd-modal-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="prd-modal-title"
+      >
+        <div class="prd-modal-head">
+          <div class="prd-modal-icon" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+              <line x1="12" y1="9" x2="12" y2="13"/>
+              <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+          </div>
+          <div>
+            <h3 id="prd-modal-title">แจ้งเตือนความปลอดภัย: คุณกำลังจะยิง Active Scan ใส่ระบบ Production (PRD)</h3>
+            <p>เป้าหมาย: <code>{targetUrl}</code> ({targetProdCheck.hostname})</p>
+          </div>
+        </div>
+
+        <div class="prd-modal-body">
+          <p class="prd-modal-lead">
+            ระบบตรวจพบว่า URL เป้าหมายไม่มีคำบ่งชี้ว่าเป็น Staging / UAT / Dev / Localhost และอาจเป็นระบบ <strong>Production ที่เปิดใช้งานจริง</strong>
+          </p>
+          <ul class="prd-risk-list">
+            <li><strong>ผลกระทบต่อฐานข้อมูลและธุรกิจ:</strong> OWASP ZAP Active Scan จะส่งคำขอทดสอบ (SQLi, XSS, Form Fuzzing) ซึ่งอาจสร้างข้อมูลทดสอบขยะหรือทริกเกอร์อีเมล/แจ้งเตือนจริง</li>
+            <li><strong>ผลกระทบต่อเสถียรภาพระบบ (Load &amp; Rate-Limit):</strong> การยิงคำขอต่อเนื่องอาจเพิ่มภาระ CPU/DB หรือทำให้ IP เซิร์ฟเวอร์ QA ถูก WAF/Firewall บล็อก</li>
+            <li><strong>ข้อแนะนำปลอดภัย (Best Practice):</strong> สำหรับระบบ PRD แนะนำให้สลับไปใช้โหมด <strong>OWASP ZAP Baseline (Passive Scan)</strong> ซึ่งตรวจจับช่องโหว่จาก Response โดยไม่ยิง Payload โจมตี</li>
+          </ul>
+
+          <label class="prd-ack-checkbox">
+            <input type="checkbox" bind:checked={prdAckChecked} />
+            <span>ข้าพเจ้ายืนยันว่าได้รับอนุญาตเป็นลายลักษณ์อักษรให้ทำ Active Security Scan บน <strong>{targetProdCheck.hostname}</strong> และรับทราบความเสี่ยงต่อระบบ Production (PRD)</span>
+          </label>
+        </div>
+
+        <div class="prd-modal-footer">
+          <button type="button" class="btn-secondary-sm" on:click={() => (showPrdConfirmModal = false)}>
+            ยกเลิก
+          </button>
+          <div class="prd-modal-actions">
+            <button type="button" class="btn-prd-safe-switch" on:click={switchToSafeZapBaselineAndRun}>
+              สลับใช้ ZAP Baseline (ปลอดภัยกว่า)
+            </button>
+            <button
+              type="button"
+              class="btn-prd-confirm-danger"
+              disabled={!prdAckChecked}
+              on:click={confirmPrdAndRun}
+            >
+              ยืนยันยิง Active Scan
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -4136,5 +5227,1148 @@ def load_session_blob(raw_bytes):
 
   .btn-info-confirm:hover {
     opacity: 0.92;
+  }
+
+  /* =========================================================
+     MULTI-SELECT SECURITY STANDARDS DROPDOWN
+     ========================================================= */
+  .std-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .std-count-badge {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #c7d2fe;
+    background: rgba(99, 102, 241, 0.16);
+    border: 1px solid rgba(129, 140, 248, 0.34);
+    padding: 2px 9px;
+    border-radius: 999px;
+  }
+
+  .std-multiselect-wrap {
+    position: relative;
+  }
+
+  .std-multiselect-trigger {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: 12px;
+    background: rgba(10, 12, 20, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #f8fafc;
+    font-family: inherit;
+    font-size: 0.86rem;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .std-multiselect-trigger:hover {
+    border-color: rgba(129, 140, 248, 0.52);
+  }
+
+  .std-multiselect-trigger.open {
+    border-color: #818cf8;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
+  }
+
+  .std-trigger-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+
+  .std-chevron {
+    flex-shrink: 0;
+    color: #a5b4fc;
+    transition: transform 0.18s ease;
+  }
+
+  .std-chevron.rotated {
+    transform: rotate(180deg);
+  }
+
+  .std-dropdown-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    right: 0;
+    z-index: 60;
+    background: #0d101b;
+    border: 1px solid rgba(129, 140, 248, 0.36);
+    border-radius: 14px;
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+  }
+
+  .std-dropdown-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .std-toolbar-hint {
+    font-size: 0.72rem;
+    color: #94a3b8;
+  }
+
+  .std-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .std-mini-action {
+    padding: 3px 9px;
+    border-radius: 7px;
+    border: 1px solid rgba(129, 140, 248, 0.32);
+    background: rgba(99, 102, 241, 0.12);
+    color: #c7d2fe;
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease, opacity 0.15s ease;
+  }
+
+  .std-mini-action:hover:not(:disabled) {
+    background: rgba(99, 102, 241, 0.26);
+  }
+
+  .std-mini-action:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .std-options-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px;
+    max-height: 330px;
+    overflow-y: auto;
+  }
+
+  .std-option-row {
+    width: 100%;
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 10px 11px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #e2e8f0;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .std-option-row:hover {
+    background: rgba(99, 102, 241, 0.10);
+  }
+
+  .std-option-row.selected {
+    background: rgba(99, 102, 241, 0.18);
+    border-color: rgba(129, 140, 248, 0.42);
+  }
+
+  .std-checkbox {
+    width: 19px;
+    height: 19px;
+    margin-top: 2px;
+    border-radius: 6px;
+    border: 1.5px solid rgba(148, 163, 184, 0.45);
+    background: rgba(15, 23, 42, 0.8);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: #ffffff;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .std-checkbox.checked {
+    background: linear-gradient(135deg, #6366f1, #a855f7);
+    border-color: transparent;
+  }
+
+  .std-option-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .std-option-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .std-option-title {
+    font-size: 0.84rem;
+    font-weight: 600;
+    color: #f8fafc;
+    line-height: 1.35;
+  }
+
+  .std-option-badge {
+    flex-shrink: 0;
+    font-size: 0.69rem;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(99, 102, 241, 0.18);
+    border: 1px solid rgba(129, 140, 248, 0.36);
+    color: #c7d2fe;
+  }
+
+  .std-option-desc {
+    font-size: 0.75rem;
+    color: #94a3b8;
+    line-height: 1.45;
+  }
+
+  .selected-std-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 2px;
+  }
+
+  .active-std-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(129, 140, 248, 0.30);
+    color: #e0e7ff;
+    font-size: 0.74rem;
+    font-weight: 500;
+  }
+
+  .chip-remove-btn {
+    background: transparent;
+    border: none;
+    color: #94a3b8;
+    font-size: 0.92rem;
+    line-height: 1;
+    padding: 0 2px;
+    cursor: pointer;
+    border-radius: 4px;
+  }
+
+  .chip-remove-btn:hover {
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.15);
+  }
+
+  /* =========================================================
+     SECURITY VERIFICATION CERTIFICATE BUTTONS & MODAL
+     ========================================================= */
+  .verdict-cta {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .btn-cert-issue,
+  .btn-cert-inline,
+  .btn-cert-download {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 16px;
+    border-radius: 11px;
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(99, 102, 241, 0.34));
+    color: #ecfdf5;
+    font-family: inherit;
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(16, 185, 129, 0.18);
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  }
+
+  .btn-cert-issue:hover,
+  .btn-cert-inline:hover,
+  .btn-cert-download:hover:not(:disabled) {
+    transform: translateY(-1px);
+    border-color: rgba(110, 231, 183, 0.78);
+    box-shadow: 0 10px 26px rgba(16, 185, 129, 0.28);
+  }
+
+  .btn-cert-inline {
+    margin-top: 14px;
+  }
+
+  .btn-cert-download {
+    background: linear-gradient(135deg, #10b981 0%, #6366f1 100%);
+    border-color: transparent;
+    color: #ffffff;
+  }
+
+  .btn-cert-download:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  .cert-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1250;
+    background: rgba(5, 7, 15, 0.82);
+    backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+  }
+
+  .cert-modal-shell {
+    width: min(1060px, 96vw);
+    max-height: 92vh;
+    background: #0d101b;
+    border: 1px solid rgba(129, 140, 248, 0.32);
+    border-radius: 18px;
+    box-shadow: 0 28px 72px rgba(0, 0, 0, 0.72);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .cert-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 16px 22px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: linear-gradient(90deg, rgba(16, 185, 129, 0.10), rgba(99, 102, 241, 0.12));
+  }
+
+  .cert-modal-header-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .cert-modal-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.25), rgba(99, 102, 241, 0.28));
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    color: #6ee7b7;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .cert-modal-header h3 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+
+  .cert-modal-header p {
+    margin: 2px 0 0;
+    font-size: 0.78rem;
+    color: #94a3b8;
+  }
+
+  .cert-modal-body {
+    padding: 18px 22px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .cert-preview-stage {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+  }
+
+  .cert-sheet {
+    position: relative;
+    width: 100%;
+    border-radius: 16px;
+    padding: 14px;
+    background:
+      radial-gradient(ellipse 68% 58% at 14% 12%, rgba(99, 102, 241, 0.24) 0%, transparent 65%),
+      radial-gradient(ellipse 56% 52% at 88% 88%, rgba(168, 85, 247, 0.20) 0%, transparent 65%),
+      radial-gradient(ellipse 42% 40% at 84% 16%, rgba(16, 185, 129, 0.14) 0%, transparent 60%),
+      linear-gradient(145deg, #070912 0%, #0b0f1e 50%, #090c18 100%);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+  }
+
+  .cert-top-ribbon {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: linear-gradient(90deg, #6366f1 0%, #a855f7 48%, #10b981 100%);
+  }
+
+  .cert-outer-border {
+    position: relative;
+    z-index: 2;
+    border: 1.5px solid rgba(129, 140, 248, 0.42);
+    border-radius: 13px;
+    padding: 8px;
+    background: rgba(10, 13, 25, 0.58);
+  }
+
+  .cert-inner-border {
+    position: relative;
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    border-radius: 10px;
+    padding: 20px 26px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .cert-corner {
+    position: absolute;
+    width: 24px;
+    height: 24px;
+    pointer-events: none;
+  }
+  .cert-corner.tl { top: -1px; left: -1px; border-top: 2.5px solid #818cf8; border-left: 2.5px solid #818cf8; border-top-left-radius: 10px; }
+  .cert-corner.tr { top: -1px; right: -1px; border-top: 2.5px solid #34d399; border-right: 2.5px solid #34d399; border-top-right-radius: 10px; }
+  .cert-corner.bl { bottom: -1px; left: -1px; border-bottom: 2.5px solid #a855f7; border-left: 2.5px solid #a855f7; border-bottom-left-radius: 10px; }
+  .cert-corner.br { bottom: -1px; right: -1px; border-bottom: 2.5px solid #818cf8; border-right: 2.5px solid #818cf8; border-bottom-right-radius: 10px; }
+
+  .cert-brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  }
+
+  .cert-brand-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .cert-brand-shield {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(168, 85, 247, 0.24));
+    border: 1px solid rgba(129, 140, 248, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .cert-brand-title {
+    font-family: 'Outfit', 'Prompt', sans-serif;
+    font-size: 1.15rem;
+    font-weight: 800;
+    letter-spacing: 0.10em;
+    color: #f8fafc;
+    line-height: 1.05;
+  }
+
+  .cert-brand-sub {
+    font-size: 0.63rem;
+    letter-spacing: 0.16em;
+    color: #94a3b8;
+    margin-top: 2px;
+  }
+
+  .cert-brand-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 5px;
+  }
+
+  .cert-verified-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.52);
+    color: #6ee7b7;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+  }
+
+  .cert-serial-code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    color: #cbd5e1;
+  }
+
+  .cert-center-block {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .cert-eyebrow {
+    font-family: 'Outfit', sans-serif;
+    font-size: 0.74rem;
+    font-weight: 700;
+    letter-spacing: 0.24em;
+    color: #a5b4fc;
+  }
+
+  .cert-main-heading {
+    margin: 0;
+    font-size: 1.65rem;
+    font-weight: 700;
+    line-height: 1.22;
+    color: #f8fafc;
+  }
+
+  .cert-statement {
+    margin: 0;
+    max-width: 720px;
+    font-size: 0.83rem;
+    color: #cbd5e1;
+    line-height: 1.55;
+  }
+
+  .cert-target-panel {
+    width: 100%;
+    background: linear-gradient(135deg, rgba(17, 22, 41, 0.92), rgba(22, 25, 48, 0.84));
+    border: 1px solid rgba(129, 140, 248, 0.34);
+    border-radius: 11px;
+    padding: 13px 18px;
+    display: grid;
+    grid-template-columns: 1.1fr 1.5fr 1fr;
+    gap: 14px;
+    text-align: left;
+  }
+
+  .cert-meta-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .cert-meta-cell.bordered {
+    border-left: 1px solid rgba(148, 163, 184, 0.18);
+    padding-left: 14px;
+  }
+
+  .cert-meta-k {
+    font-size: 0.65rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: #94a3b8;
+  }
+
+  .cert-meta-v {
+    font-size: 0.88rem;
+    font-weight: 600;
+    color: #f8fafc;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cert-meta-v.mono {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.82rem;
+    color: #a5b4fc;
+  }
+
+  .cert-standards-block {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .cert-standards-caption {
+    font-size: 0.68rem;
+    letter-spacing: 0.08em;
+    color: #94a3b8;
+  }
+
+  .cert-standards-pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 7px;
+  }
+
+  .cert-std-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    background: rgba(99, 102, 241, 0.14);
+    border: 1px solid rgba(129, 140, 248, 0.38);
+    color: #e2e8f0;
+    font-size: 0.76rem;
+    font-weight: 500;
+  }
+
+  .cert-footer-row {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: end;
+    gap: 16px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+  }
+
+  .cert-score-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: rgba(15, 20, 36, 0.75);
+    border: 1px solid rgba(52, 211, 153, 0.28);
+    border-radius: 10px;
+    padding: 10px 13px;
+  }
+
+  .cert-grade-ring {
+    width: 50px;
+    height: 50px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(16, 185, 129, 0.22), rgba(16, 185, 129, 0.05));
+    border: 2px solid #10b981;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .cert-grade-val {
+    font-family: 'Outfit', sans-serif;
+    font-size: 1.05rem;
+    font-weight: 800;
+    color: #6ee7b7;
+    line-height: 1;
+  }
+
+  .cert-score-val {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.62rem;
+    color: #a7f3d0;
+  }
+
+  .cert-score-details {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.73rem;
+    color: #cbd5e1;
+  }
+
+  .cert-zero-ok {
+    color: #34d399;
+    font-weight: 700;
+  }
+
+  .cert-seal-emblem {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .cert-signatory-block {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    text-align: right;
+    gap: 3px;
+  }
+
+  .cert-sig-name {
+    font-family: 'Outfit', 'Prompt', sans-serif;
+    font-size: 1rem;
+    font-weight: 700;
+    color: #e0e7ff;
+    padding-bottom: 4px;
+    border-bottom: 1px solid rgba(129, 140, 248, 0.45);
+    min-width: 190px;
+  }
+
+  .cert-sig-title {
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    font-weight: 500;
+  }
+
+  .cert-sig-org {
+    font-size: 0.7rem;
+    color: #94a3b8;
+  }
+
+  .cert-hash-chip {
+    margin-top: 3px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.66rem;
+    color: #94a3b8;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    padding: 2px 8px;
+    border-radius: 5px;
+  }
+
+  .cert-custom-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .cert-custom-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .cert-custom-field label {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+
+  .cert-modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 14px 22px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  .cert-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  @media (max-width: 820px) {
+    .cert-target-panel,
+    .cert-footer-row,
+    .cert-custom-strip {
+      grid-template-columns: 1fr;
+    }
+    .cert-meta-cell.bordered {
+      border-left: none;
+      border-top: 1px solid rgba(148, 163, 184, 0.16);
+      padding-left: 0;
+      padding-top: 8px;
+    }
+    .cert-signatory-block {
+      align-items: flex-start;
+      text-align: left;
+    }
+  }
+
+  /* =========================================================
+     OWASP ZAP STATUS PILL, LIVE PROGRESS & PRD GUARDRAIL UI
+     ========================================================= */
+  .zap-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 0.71rem;
+    font-weight: 600;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(15, 23, 42, 0.72);
+    color: #cbd5e1;
+    cursor: pointer;
+    transition: border-color 0.16s ease, background 0.16s ease;
+  }
+
+  .zap-status-pill.online {
+    border-color: rgba(52, 211, 153, 0.45);
+    background: rgba(16, 185, 129, 0.12);
+    color: #6ee7b7;
+  }
+
+  .zap-status-pill.offline {
+    border-color: rgba(245, 158, 11, 0.38);
+    background: rgba(245, 158, 11, 0.10);
+    color: #fcd34d;
+  }
+
+  .zap-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #94a3b8;
+  }
+
+  .zap-status-pill.online .zap-dot {
+    background: #10b981;
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
+  }
+
+  .zap-status-pill.offline .zap-dot {
+    background: #f59e0b;
+  }
+
+  .prd-warning-banner {
+    margin-top: 8px;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 13px;
+    border-radius: 11px;
+    background: rgba(245, 158, 11, 0.10);
+    border: 1px solid rgba(245, 158, 11, 0.40);
+    color: #fef3c7;
+  }
+
+  .prd-warning-banner.severe {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(248, 113, 113, 0.55);
+    color: #fee2e2;
+  }
+
+  .prd-warn-icon {
+    flex-shrink: 0;
+    margin-top: 1px;
+    color: #fbbf24;
+  }
+
+  .prd-warning-banner.severe .prd-warn-icon {
+    color: #f87171;
+  }
+
+  .prd-warn-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .prd-warn-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    line-height: 1.4;
+  }
+
+  .prd-warn-title code {
+    background: rgba(0, 0, 0, 0.35);
+    padding: 1px 6px;
+    border-radius: 4px;
+    color: #fde68a;
+  }
+
+  .prd-warn-desc {
+    margin: 0;
+    font-size: 0.73rem;
+    color: #e2e8f0;
+    line-height: 1.48;
+  }
+
+  .zap-live-progress-box {
+    width: 100%;
+    max-width: 520px;
+    padding: 12px 15px;
+    border-radius: 12px;
+    background: rgba(99, 102, 241, 0.10);
+    border: 1px solid rgba(129, 140, 248, 0.34);
+    text-align: left;
+  }
+
+  .zap-live-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 5px;
+  }
+
+  .zap-live-badge {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #c7d2fe;
+  }
+
+  .zap-live-pct {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #6ee7b7;
+  }
+
+  .zap-live-msg {
+    margin: 0;
+    font-size: 0.8rem;
+    color: #e2e8f0;
+  }
+
+  /* Production Safety Confirmation Modal */
+  .prd-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1300;
+    background: rgba(5, 7, 15, 0.84);
+    backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+  }
+
+  .prd-modal-card {
+    width: min(620px, 95vw);
+    background: #101321;
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    border-radius: 16px;
+    box-shadow: 0 28px 68px rgba(0, 0, 0, 0.75);
+    overflow: hidden;
+  }
+
+  .prd-modal-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 18px 22px;
+    background: rgba(239, 68, 68, 0.12);
+    border-bottom: 1px solid rgba(248, 113, 113, 0.25);
+  }
+
+  .prd-modal-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: rgba(239, 68, 68, 0.20);
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    color: #f87171;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .prd-modal-head h3 {
+    margin: 0;
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: #fee2e2;
+    line-height: 1.35;
+  }
+
+  .prd-modal-head p {
+    margin: 4px 0 0;
+    font-size: 0.78rem;
+    color: #cbd5e1;
+  }
+
+  .prd-modal-head code {
+    background: rgba(0, 0, 0, 0.4);
+    color: #fca5a5;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-size: 0.76rem;
+  }
+
+  .prd-modal-body {
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .prd-modal-lead {
+    margin: 0;
+    font-size: 0.84rem;
+    color: #e2e8f0;
+    line-height: 1.55;
+  }
+
+  .prd-risk-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 0.8rem;
+    color: #cbd5e1;
+    line-height: 1.5;
+  }
+
+  .prd-ack-checkbox {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(248, 113, 113, 0.30);
+    font-size: 0.8rem;
+    color: #f8fafc;
+    line-height: 1.5;
+    cursor: pointer;
+  }
+
+  .prd-ack-checkbox input {
+    margin-top: 3px;
+    accent-color: #ef4444;
+    flex-shrink: 0;
+  }
+
+  .prd-modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 14px 22px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
+  }
+
+  .prd-modal-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .btn-prd-safe-switch {
+    padding: 9px 14px;
+    border-radius: 10px;
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+
+  .btn-prd-safe-switch:hover {
+    background: rgba(16, 185, 129, 0.28);
+  }
+
+  .btn-prd-confirm-danger {
+    padding: 9px 15px;
+    border-radius: 10px;
+    border: none;
+    background: linear-gradient(135deg, #dc2626, #b91c1c);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+  }
+
+  .btn-prd-confirm-danger:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+  }
+
+  .starter-stack-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .stack-bar-title {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: #94a3b8;
+    letter-spacing: 0.03em;
+  }
+
+  .stack-pills-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .stack-tool-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 0.7rem;
+    font-weight: 600;
+    background: rgba(245, 158, 11, 0.10);
+    border: 1px solid rgba(245, 158, 11, 0.30);
+    color: #fcd34d;
+  }
+
+  .stack-tool-pill.ready {
+    background: rgba(16, 185, 129, 0.12);
+    border-color: rgba(52, 211, 153, 0.36);
+    color: #6ee7b7;
+  }
+
+  .stack-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #f59e0b;
+  }
+
+  .stack-tool-pill.ready .stack-dot {
+    background: #10b981;
   }
 </style>

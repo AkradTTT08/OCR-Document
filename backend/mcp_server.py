@@ -1201,6 +1201,465 @@ def run_and_evaluate_playwright_script(project_id: str, file_name: str) -> str:
 
 
 # ==========================================
+# OWASP ZAP Headless DAST Security MCP Tools
+# Guardrails Enforced at MCP Server Layer:
+#   1. Strict Target Allowlist (ZAP_ALLOWED_DOMAINS / ALLOWED_DOMAINS)
+#   2. Passive-First & Read-Only Default + Human-in-the-Loop (HITL) Approval for Active Scan
+#   3. Output Summarization & Token Control (Grouped Compact Alerts)
+#   4. Polling Timeout, Concurrency Limit & Circuit Breaker
+# ==========================================
+
+def _parse_mcp_custom_headers(custom_headers_json: str):
+    if not custom_headers_json or not custom_headers_json.strip():
+        return None
+    hdrs = json.loads(custom_headers_json)
+    if isinstance(hdrs, dict) and hdrs:
+        return {
+            "type": "none",
+            "custom_headers": [{"key": str(k), "value": str(v)} for k, v in hdrs.items()],
+        }
+    return None
+
+
+def _format_zap_guardrail_exception(err: Exception) -> str:
+    from zap_scanner_engine import (
+        AllowlistViolationError,
+        CircuitBreakerOpenError,
+        ConcurrencyLimitError,
+        HITLApprovalRequiredError,
+        ProductionGuardrailError,
+    )
+    if isinstance(err, AllowlistViolationError):
+        return json.dumps({
+            "status": "BLOCKED_ALLOWLIST_VIOLATION",
+            "message": str(err),
+            "details": err.details,
+        }, indent=2, ensure_ascii=False)
+    if isinstance(err, HITLApprovalRequiredError):
+        return json.dumps({
+            "status": "HITL_APPROVAL_REQUIRED",
+            "message": str(err),
+            "details": err.details,
+            "next_step": "Call zap_request_active_scan_approval(target_url, reason) and ask a human operator to approve it before calling zap_start_active_scan with the issued approval_token.",
+        }, indent=2, ensure_ascii=False)
+    if isinstance(err, ProductionGuardrailError):
+        return json.dumps({
+            "status": "BLOCKED_PRODUCTION_GUARDRAIL",
+            "message": str(err),
+            "production_assessment": err.assessment,
+            "hint": "Use zap_passive_baseline_scan for Production, or obtain explicit authorization + confirm_production=True.",
+        }, indent=2, ensure_ascii=False)
+    if isinstance(err, ConcurrencyLimitError):
+        return json.dumps({
+            "status": "CONCURRENCY_LIMIT_REACHED",
+            "message": str(err),
+            "active_jobs": err.active_jobs,
+            "max_concurrent_jobs": err.max_jobs,
+        }, indent=2, ensure_ascii=False)
+    if isinstance(err, CircuitBreakerOpenError):
+        return json.dumps({
+            "status": "CIRCUIT_BREAKER_OPEN",
+            "message": str(err),
+            "retry_after_sec": err.retry_after_sec,
+        }, indent=2, ensure_ascii=False)
+    return json.dumps({"status": "ERROR", "message": str(err)}, ensure_ascii=False)
+
+
+# --- TIER 1: READ-ONLY INSPECTION TOOLS (ZERO LOAD / SAFE DEFAULT) ---
+
+@mcp.tool()
+def zap_check_status() -> str:
+    """
+    [Read-Only] Checks OWASP ZAP daemon health, version, active Target Allowlist policy,
+    Concurrency Quota, and Circuit Breaker status.
+    """
+    try:
+        from zap_scanner_engine import get_zap_status
+        return json.dumps(get_zap_status(), indent=2, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"online": False, "error": str(e)}, ensure_ascii=False)
+
+
+@mcp.tool()
+def zap_check_security_headers(target_url: str) -> str:
+    """
+    [Read-Only / Passive] Performs a lightweight single-request HTTP Security Headers check
+    (HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, CORS) without spidering
+    or sending active payloads. Enforces Strict Target Allowlist.
+    """
+    try:
+        from zap_scanner_engine import check_target_security_headers_passive
+        return json.dumps(check_target_security_headers_passive(target_url), indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def zap_get_sitemap(base_url: str = "", max_urls: int = 60) -> str:
+    """
+    [Read-Only] Returns a compact, capped summary of the Sites Tree and discovered URLs
+    already present in OWASP ZAP (token-controlled). Enforces Strict Target Allowlist if base_url is provided.
+    """
+    try:
+        from zap_scanner_engine import get_zap_sitemap_summary
+        return json.dumps(get_zap_sitemap_summary(base_url=base_url, max_urls=max_urls), indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def zap_get_scan_status(job_id: str) -> str:
+    """
+    [Read-Only] Checks live progress (queued / running / completed / failed / cancelled,
+    spider %, active scan %, timeout flags) of a ZAP scan job.
+    """
+    try:
+        from zap_scanner_engine import get_zap_job_status
+        job = get_zap_job_status(job_id)
+        if not job:
+            return json.dumps({"status": "NOT_FOUND", "job_id": job_id}, ensure_ascii=False)
+        compact = {k: v for k, v in job.items() if k != "result"}
+        if isinstance(job.get("result"), dict):
+            res = job["result"]
+            compact["summary"] = {
+                "security_score": res.get("security_score"),
+                "grade": res.get("grade"),
+                "vulnerabilities_found": res.get("vulnerabilities_found"),
+                "severity_counts": res.get("severity_counts"),
+                "timed_out": bool((res.get("scan_meta") or {}).get("timed_out")),
+                "certificate_eligible": int(res.get("vulnerabilities_found") or 0) == 0,
+                "scan_id": res.get("scan_id"),
+            }
+        return json.dumps(compact, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+
+
+@mcp.tool()
+def zap_get_scan_alerts(job_id: str, min_severity: str = "Info", max_groups: int = 20) -> str:
+    """
+    [Read-Only • Token-Controlled] Retrieves deduplicated, grouped vulnerability alerts from a
+    completed OWASP ZAP scan job, returning ONLY essential fields (alert, risk, confidence, cweid,
+    owasp, occurrences, sample_urls, evidence_sample, solution) to prevent LLM token overflow.
+    """
+    try:
+        from zap_scanner_engine import get_zap_job_status, summarize_zap_alerts_for_llm
+
+        job = get_zap_job_status(job_id)
+        if not job:
+            return json.dumps({"status": "NOT_FOUND", "job_id": job_id}, ensure_ascii=False)
+        if job.get("status") != "completed" or not isinstance(job.get("result"), dict):
+            return json.dumps(
+                {
+                    "status": job.get("status", "unknown"),
+                    "phase": job.get("phase"),
+                    "progress": job.get("progress"),
+                    "message": job.get("message") or "Scan is not yet completed.",
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+
+        res = job["result"]
+        summary_block = summarize_zap_alerts_for_llm(
+            res.get("findings") or [],
+            min_severity=min_severity,
+            max_groups=max_groups,
+        )
+        return json.dumps(
+            {
+                "job_id": job_id,
+                "target": res.get("target"),
+                "standards": res.get("standards") or [res.get("standard")],
+                "security_score": res.get("security_score"),
+                "grade": res.get("grade"),
+                "vulnerabilities_found": res.get("vulnerabilities_found"),
+                "severity_counts": res.get("severity_counts"),
+                "certificate_eligible": int(res.get("vulnerabilities_found") or 0) == 0,
+                **summary_block,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    except Exception as e:
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+
+
+# --- TIER 2: PASSIVE-FIRST SAFE SCAN TOOL (DEFAULT SCANNING ENTRYPOINT) ---
+
+@mcp.tool()
+def zap_passive_baseline_scan(
+    target_url: str,
+    standards: str = "OWASP Top 10 (2021)",
+    custom_headers_json: str = "",
+    project_id: str = "",
+    max_pages: int = 5,
+) -> str:
+    """
+    [Passive-First Safe Scan] Starts a non-intrusive OWASP ZAP Baseline Scan (Spider + Passive Rules ONLY,
+    no attack payloads). Enforces Strict Target Allowlist, Concurrency Limit, and Circuit Breaker.
+    """
+    try:
+        from zap_scanner_engine import start_zap_scan_job
+        res = start_zap_scan_job(
+            target_url=target_url,
+            zap_mode="zap_baseline",
+            standards=standards,
+            project_id=project_id,
+            max_pages=max_pages,
+            auth_config=_parse_mcp_custom_headers(custom_headers_json),
+            confirm_production=False,
+            source="mcp",
+        )
+        return json.dumps(res, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+# --- TIER 3: HEAVY ACTIVE SCAN (HUMAN-IN-THE-LOOP GATED) ---
+
+@mcp.tool()
+def zap_request_active_scan_approval(target_url: str, reason: str = "") -> str:
+    """
+    [Human-in-the-Loop Step 1] Requests human operator approval before running a heavy/intrusive
+    OWASP ZAP Active Scan. Enforces Strict Target Allowlist first and returns an approval_id
+    for the human operator to approve via POST /api/qa/security/zap/approvals/<approval_id>/approve.
+    """
+    try:
+        from zap_scanner_engine import request_hitl_active_scan_approval
+        return json.dumps(
+            request_hitl_active_scan_approval(target_url=target_url, reason=reason, requested_by="mcp_agent"),
+            indent=2,
+            ensure_ascii=False,
+        )
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def zap_start_active_scan(
+    target_url: str,
+    approval_token: str,
+    standards: str = "OWASP Top 10 (2021)",
+    custom_headers_json: str = "",
+    confirm_production: bool = False,
+    project_id: str = "",
+    max_pages: int = 5,
+) -> str:
+    """
+    [Human-in-the-Loop Step 2 • Heavy Active Scan] Runs a full OWASP ZAP Active Scan ONLY when
+    supplied with a valid, single-use human-approved `approval_token` bound to target_url's domain.
+    Enforces Strict Allowlist + HITL Gate + Production Guardrail + Concurrency Limit + Circuit Breaker.
+    """
+    try:
+        from zap_scanner_engine import start_zap_scan_job
+        res = start_zap_scan_job(
+            target_url=target_url,
+            zap_mode="zap_active",
+            standards=standards,
+            project_id=project_id,
+            max_pages=max_pages,
+            auth_config=_parse_mcp_custom_headers(custom_headers_json),
+            confirm_production=bool(confirm_production),
+            source="mcp",
+            approval_token=str(approval_token or "").strip(),
+        )
+        return json.dumps(res, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def zap_start_scan(
+    target_url: str,
+    mode: str = "baseline",
+    standards: str = "OWASP Top 10 (2021)",
+    custom_headers_json: str = "",
+    confirm_production: bool = False,
+    approval_token: str = "",
+    project_id: str = "",
+    max_pages: int = 5,
+) -> str:
+    """
+    Unified OWASP ZAP scan wrapper (Passive-First default: mode='baseline').
+    For mode='active', requires a human-approved single-use `approval_token` from zap_request_active_scan_approval.
+    All 4 MCP Guardrails (Strict Allowlist, HITL Gate, Concurrency Limit, Circuit Breaker) are enforced.
+    """
+    is_active = str(mode or "baseline").strip().lower() in ("active", "full", "zap_active")
+    if is_active:
+        return zap_start_active_scan(
+            target_url=target_url,
+            approval_token=approval_token,
+            standards=standards,
+            custom_headers_json=custom_headers_json,
+            confirm_production=confirm_production,
+            project_id=project_id,
+            max_pages=max_pages,
+        )
+    return zap_passive_baseline_scan(
+        target_url=target_url,
+        standards=standards,
+        custom_headers_json=custom_headers_json,
+        project_id=project_id,
+        max_pages=max_pages,
+    )
+
+
+# ==========================================
+# Free Starter DevSecOps Stack MCP Tools
+# (Gitleaks + Trivy + Nuclei + OWASP ZAP Unified Reporting & SARIF)
+# ==========================================
+
+@mcp.tool()
+def security_stack_status() -> str:
+    """
+    [Read-Only] Checks live readiness & versions of all 4 Free Starter Stack security tools
+    (Gitleaks, Trivy, Nuclei, OWASP ZAP) and active MCP Guardrail policies.
+    """
+    try:
+        from devsecops_starter_stack import get_starter_stack_status
+        return json.dumps(get_starter_stack_status(), indent=2, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+
+
+@mcp.tool()
+def gitleaks_scan_secrets(
+    target: str,
+    is_path: bool = False,
+    project_id: str = "",
+    max_groups: int = 20,
+) -> str:
+    """
+    [Gitleaks • Auto-Redacted] Scans source code text or a workspace folder/file path for leaked
+    secrets, API keys, and credentials. Secrets are always masked/redacted before returning to AI.
+    """
+    try:
+        from devsecops_starter_stack import run_gitleaks_scan
+        from zap_scanner_engine import summarize_zap_alerts_for_llm
+
+        res = run_gitleaks_scan(target=target, is_path=bool(is_path), project_id=project_id)
+        summary = summarize_zap_alerts_for_llm(res.get("findings") or [], min_severity="Info", max_groups=max_groups)
+        return json.dumps({
+            "tool": "gitleaks",
+            "engine": res.get("engine"),
+            "target": res.get("target"),
+            "security_score": res.get("security_score"),
+            "grade": res.get("grade"),
+            "vulnerabilities_found": res.get("vulnerabilities_found"),
+            "severity_counts": res.get("severity_counts"),
+            **summary,
+        }, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def trivy_scan_dependencies_or_image(
+    target: str,
+    scan_type: str = "fs",
+    min_severity: str = "MEDIUM",
+    project_id: str = "",
+    max_groups: int = 20,
+) -> str:
+    """
+    [Trivy SCA & Container] Scans project dependencies/Dockerfiles (scan_type='fs') or a Docker
+    image reference (scan_type='image') for CVEs and misconfigurations. Returns a compact,
+    token-controlled grouped summary.
+    """
+    try:
+        from devsecops_starter_stack import run_trivy_scan
+        from zap_scanner_engine import summarize_zap_alerts_for_llm
+
+        res = run_trivy_scan(target=target, scan_type=scan_type, min_severity=min_severity, project_id=project_id)
+        summary = summarize_zap_alerts_for_llm(res.get("findings") or [], min_severity=min_severity, max_groups=max_groups)
+        return json.dumps({
+            "tool": "trivy",
+            "engine": res.get("engine"),
+            "scan_type": scan_type,
+            "target": res.get("target"),
+            "security_score": res.get("security_score"),
+            "grade": res.get("grade"),
+            "vulnerabilities_found": res.get("vulnerabilities_found"),
+            "severity_counts": res.get("severity_counts"),
+            **summary,
+        }, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def nuclei_scan_target(
+    target_url: str,
+    profile: str = "safe_misconfig",
+    min_severity: str = "medium",
+    approval_token: str = "",
+    confirm_production: bool = False,
+    project_id: str = "",
+    max_groups: int = 20,
+) -> str:
+    """
+    [Nuclei • Rate-Limited & Allowlist-Guarded] Fast CVE and misconfiguration scan for Web/API.
+    Defaults to non-intrusive profile='safe_misconfig'. Profile='cve_full' requires HITL approval_token
+    and obeys Strict Target Allowlist (ALLOWED_DOMAINS).
+    """
+    try:
+        from devsecops_starter_stack import run_nuclei_scan
+        from zap_scanner_engine import summarize_zap_alerts_for_llm
+
+        res = run_nuclei_scan(
+            target_url=target_url,
+            profile=profile,
+            min_severity=min_severity,
+            project_id=project_id,
+            source="mcp",
+            approval_token=approval_token,
+            confirm_production=bool(confirm_production),
+        )
+        summary = summarize_zap_alerts_for_llm(res.get("findings") or [], min_severity=min_severity, max_groups=max_groups)
+        return json.dumps({
+            "tool": "nuclei",
+            "profile": profile,
+            "target": res.get("target"),
+            "security_score": res.get("security_score"),
+            "grade": res.get("grade"),
+            "vulnerabilities_found": res.get("vulnerabilities_found"),
+            "severity_counts": res.get("severity_counts"),
+            "timed_out": bool((res.get("scan_meta") or {}).get("timed_out")),
+            **summary,
+        }, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def security_stack_unified_report(
+    project_id: str = "",
+    limit_recent: int = 8,
+    min_severity: str = "Info",
+    max_groups: int = 25,
+    export_sarif: bool = False,
+) -> str:
+    """
+    [Unified 4-Tool Report & SARIF 2.1.0] Aggregates recent security scan findings across
+    Gitleaks, Trivy, Nuclei, and OWASP ZAP into a single deduplicated, token-controlled executive
+    summary (and optional SARIF 2.1.0 payload) for AI triage and remediation planning.
+    """
+    try:
+        from devsecops_starter_stack import build_unified_starter_stack_report
+        report = build_unified_starter_stack_report(
+            project_id=project_id,
+            limit_recent=limit_recent,
+            min_severity=min_severity,
+            max_groups=max_groups,
+            export_sarif=bool(export_sarif),
+        )
+        return json.dumps(report, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+
+
+# ==========================================
 # Server Entrypoint
 # ==========================================
 

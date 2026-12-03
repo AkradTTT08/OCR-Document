@@ -289,6 +289,7 @@ def _fetch_github_code(repo_url: str) -> str:
 def api_qa_security_scan():
     try:
         from security_scanner_engine import (
+            normalize_security_standards,
             save_security_scan_record,
             scan_project_api_collection,
             scan_source_code_sast,
@@ -301,7 +302,10 @@ def api_qa_security_scan():
 
         scan_mode = (data.get('scan_mode') or '').strip().lower()
         project_id = (data.get('project_id') or '').strip()
-        standard = data.get('standard', 'OWASP Top 10 (2021)')
+        standards_list, standard = normalize_security_standards(
+            data.get('standards'),
+            fallback_standard=data.get('standard', 'OWASP Top 10 (2021)'),
+        )
         language = data.get('language', 'auto')
         use_ai = bool(data.get('use_ai', False))
 
@@ -448,6 +452,258 @@ def api_qa_security_export_excel():
         )
     except Exception as e:
         logger.error(f"Error exporting security Excel report: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/export-certificate', methods=['POST'])
+def api_qa_security_export_certificate():
+    try:
+        import io
+        import re
+        from flask import send_file
+        from security_scanner_engine import generate_security_certificate_pdf_bytes
+
+        data = request.get_json(silent=True) or {}
+        if not data:
+            return jsonify({'error': 'ไม่พบข้อมูลผลการสแกนสำหรับออกใบรับรอง'}), 400
+
+        vuln_count = int(data.get('vulnerabilities_found') or 0)
+        findings = data.get('findings') if isinstance(data.get('findings'), list) else []
+        non_info_findings = [
+            f for f in findings
+            if str((f or {}).get('severity') or 'Info').strip().lower() != 'info'
+        ]
+        if vuln_count > 0 or len(non_info_findings) > 0:
+            return jsonify({
+                'error': 'สามารถออกใบรับรองความปลอดภัย (Certificate) ได้เฉพาะผลการทดสอบที่ไม่พบช่องโหว่ (0 Vulnerabilities) เท่านั้น'
+            }), 400
+
+        pdf_bytes = generate_security_certificate_pdf_bytes(data)
+        raw_target = str(data.get('target') or data.get('target_label') or 'verified').strip()
+        safe_target = re.sub(r'[^a-zA-Z0-9_-]+', '_', re.sub(r'^https?://', '', raw_target, flags=re.I)).strip('_')[:32] or 'verified'
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        filename = f"Spectra_QA_Security_Certificate_{safe_target}_{stamp}.pdf"
+        return send_file(
+            io.BytesIO(pdf_bytes),
+            mimetype='application/pdf',
+            as_attachment=True,
+            download_name=filename,
+        )
+    except Exception as e:
+        logger.error(f"Error exporting security certificate PDF: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/zap/status', methods=['GET'])
+def api_qa_security_zap_status():
+    try:
+        from zap_scanner_engine import get_zap_status
+        return jsonify(get_zap_status())
+    except Exception as e:
+        return jsonify({'online': False, 'version': '', 'message': str(e)}), 200
+
+
+@bp.route('/api/qa/security/zap/start', methods=['POST'])
+def api_qa_security_zap_start():
+    try:
+        from zap_scanner_engine import (
+            AllowlistViolationError,
+            CircuitBreakerOpenError,
+            ConcurrencyLimitError,
+            ProductionGuardrailError,
+            start_zap_scan_job,
+        )
+
+        data = request.get_json(silent=True) or {}
+        target_url = (data.get('target_url') or '').strip()
+        if not target_url:
+            return jsonify({'error': 'กรุณาระบุ URL ของเว็บไซต์ที่ต้องการสแกนด้วย OWASP ZAP'}), 400
+
+        zap_mode = (data.get('scan_profile') or data.get('zap_mode') or 'zap_baseline').strip().lower()
+        project_id = (data.get('project_id') or '').strip()
+        max_pages = max(1, min(15, int(data.get('max_pages') or 5)))
+        auth_config = data.get('auth_config') if isinstance(data.get('auth_config'), dict) else None
+        confirm_production = bool(data.get('confirm_production', False))
+
+        res = start_zap_scan_job(
+            target_url=target_url,
+            zap_mode=zap_mode,
+            standards=data.get('standards'),
+            fallback_standard=data.get('standard', 'OWASP Top 10 (2021)'),
+            project_id=project_id,
+            max_pages=max_pages,
+            auth_config=auth_config,
+            confirm_production=confirm_production,
+            source='ui',
+        )
+        return jsonify(res)
+    except AllowlistViolationError as ave:
+        return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'details': ave.details}), 403
+    except ProductionGuardrailError as pge:
+        return jsonify({
+            'error': str(pge),
+            'code': 'PRODUCTION_CONFIRMATION_REQUIRED',
+            'production_assessment': pge.assessment,
+        }), 409
+    except ConcurrencyLimitError as cle:
+        return jsonify({
+            'error': str(cle),
+            'code': 'CONCURRENCY_LIMIT_REACHED',
+            'active_jobs': cle.active_jobs,
+            'max_concurrent_jobs': cle.max_jobs,
+        }), 429
+    except CircuitBreakerOpenError as cbe:
+        return jsonify({
+            'error': str(cbe),
+            'code': 'CIRCUIT_BREAKER_OPEN',
+            'retry_after_sec': cbe.retry_after_sec,
+        }), 503
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Error starting OWASP ZAP scan: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 503
+
+
+@bp.route('/api/qa/security/zap/approvals', methods=['GET'])
+def api_qa_security_zap_approvals_list():
+    try:
+        from zap_scanner_engine import list_hitl_approvals
+        return jsonify({'success': True, 'approvals': list_hitl_approvals(limit=25)})
+    except Exception as e:
+        return jsonify({'error': str(e), 'approvals': []}), 500
+
+
+@bp.route('/api/qa/security/zap/approvals/<approval_id>/approve', methods=['POST'])
+def api_qa_security_zap_approval_approve(approval_id):
+    """Human-in-the-Loop (HITL) operator endpoint to approve a pending MCP Active Scan request."""
+    try:
+        from zap_scanner_engine import approve_hitl_request
+        data = request.get_json(silent=True) or {}
+        approved_by = (data.get('approved_by') or 'human_operator').strip()
+        res = approve_hitl_request(approval_id, approved_by=approved_by)
+        return jsonify(res)
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Error approving ZAP HITL request {approval_id}: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/stack/status', methods=['GET'])
+def api_qa_security_stack_status():
+    """Returns availability & guardrail posture for the 4-tool Free Starter Stack (Gitleaks, Trivy, Nuclei, OWASP ZAP)."""
+    try:
+        from devsecops_starter_stack import get_starter_stack_status
+        return jsonify(get_starter_stack_status())
+    except Exception as e:
+        logger.error(f"Error checking starter security stack status: {e}")
+        return jsonify({'error': str(e), 'tools': {}}), 500
+
+
+@bp.route('/api/qa/security/stack/scan', methods=['POST'])
+def api_qa_security_stack_scan():
+    """Executes Gitleaks, Trivy, or Nuclei scan through unified guardrails and returns canonical Spectra QA report."""
+    try:
+        from devsecops_starter_stack import run_gitleaks_scan, run_nuclei_scan, run_trivy_scan
+        from zap_scanner_engine import AllowlistViolationError, ProductionGuardrailError
+
+        data = request.get_json(silent=True) or {}
+        tool = (data.get('tool') or '').strip().lower()
+        project_id = (data.get('project_id') or '').strip()
+        standards = data.get('standards') or data.get('standard')
+
+        if tool == 'gitleaks':
+            res = run_gitleaks_scan(
+                target=data.get('target') or data.get('source_code') or '',
+                is_path=bool(data.get('is_path', False)),
+                standards=standards,
+                project_id=project_id,
+                target_label=(data.get('target_label') or '').strip(),
+            )
+            return jsonify(res)
+
+        if tool == 'trivy':
+            res = run_trivy_scan(
+                target=data.get('target') or '',
+                scan_type=(data.get('scan_type') or 'fs').strip().lower(),
+                min_severity=(data.get('min_severity') or 'MEDIUM').strip().upper(),
+                standards=standards,
+                project_id=project_id,
+            )
+            return jsonify(res)
+
+        if tool == 'nuclei':
+            res = run_nuclei_scan(
+                target_url=(data.get('target_url') or data.get('target') or '').strip(),
+                profile=(data.get('profile') or 'safe_misconfig').strip().lower(),
+                min_severity=(data.get('min_severity') or 'low').strip().lower(),
+                standards=standards,
+                project_id=project_id,
+                source='ui',
+                confirm_production=bool(data.get('confirm_production', False)),
+            )
+            return jsonify(res)
+
+        return jsonify({'error': "กรุณาระบุ tool เป็น 'gitleaks', 'trivy', หรือ 'nuclei'"}), 400
+    except AllowlistViolationError as ave:
+        return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'details': ave.details}), 403
+    except ProductionGuardrailError as pge:
+        return jsonify({'error': str(pge), 'code': 'PRODUCTION_CONFIRMATION_REQUIRED', 'production_assessment': pge.assessment}), 409
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Starter stack scan error: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/export-sarif', methods=['POST'])
+def api_qa_security_export_sarif():
+    """Exports any Spectra QA security scan result as standard SARIF 2.1.0 (.sarif.json)."""
+    try:
+        import io
+        from flask import send_file
+        from devsecops_starter_stack import convert_findings_to_sarif
+
+        data = request.get_json(silent=True) or {}
+        if not data:
+            return jsonify({'error': 'ไม่พบข้อมูลผลการสแกนสำหรับส่งออก SARIF'}), 400
+
+        sarif_doc = convert_findings_to_sarif(data)
+        sarif_bytes = json.dumps(sarif_doc, indent=2, ensure_ascii=False).encode('utf-8')
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        return send_file(
+            io.BytesIO(sarif_bytes),
+            mimetype='application/sarif+json',
+            as_attachment=True,
+            download_name=f"Spectra_QA_Security_{stamp}.sarif.json",
+        )
+    except Exception as e:
+        logger.error(f"Error exporting SARIF report: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/zap/jobs/<job_id>', methods=['GET'])
+def api_qa_security_zap_job_status(job_id):
+    try:
+        from zap_scanner_engine import get_zap_job_status
+        job = get_zap_job_status(job_id)
+        if not job:
+            return jsonify({'error': 'ไม่พบงานสแกน OWASP ZAP ที่ระบุ'}), 404
+        return jsonify(job)
+    except Exception as e:
+        logger.error(f"Error fetching ZAP job status {job_id}: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/zap/jobs/<job_id>/cancel', methods=['POST'])
+def api_qa_security_zap_job_cancel(job_id):
+    try:
+        from zap_scanner_engine import cancel_zap_job
+        res = cancel_zap_job(job_id)
+        return jsonify(res), (200 if res.get('success') else 404)
+    except Exception as e:
+        logger.error(f"Error cancelling ZAP job {job_id}: {e}")
         return jsonify({'error': str(e)}), 500
 
 
