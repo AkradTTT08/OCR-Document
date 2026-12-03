@@ -18,15 +18,66 @@ from flask import jsonify, request
 
 logger = logging.getLogger(__name__)
 
-_env_jwt_secret = os.environ.get('JWT_SECRET', '').strip()
-if not _env_jwt_secret or len(_env_jwt_secret) < 24:
-    JWT_SECRET = secrets.token_urlsafe(48)
-    logger.warning(
-        "JWT_SECRET is missing or too short in .env; generated ephemeral per-process secret. "
-        "Set a 32+ char JWT_SECRET in .env for persistent sessions."
-    )
-else:
-    JWT_SECRET = _env_jwt_secret
+def _resolve_persistent_jwt_secret() -> str:
+    """
+    Resolve a strong JWT_SECRET shared across ALL Gunicorn workers and restarts.
+    Priority:
+      1. JWT_SECRET env var (>= 24 chars)
+      2. SECRET_KEY env var (>= 24 chars, e.g. from docker-compose.yml)
+      3. Deterministic SHA-256 key derived from configured server secrets (DB/Auth DB credentials)
+         so multi-worker Gunicorn processes ALWAYS agree on the exact same signing key.
+    """
+    env_jwt = os.environ.get('JWT_SECRET', '').strip()
+    if len(env_jwt) >= 24:
+        return env_jwt
+
+    env_secret = os.environ.get('SECRET_KEY', '').strip()
+    if len(env_secret) >= 24:
+        logger.info("JWT_SECRET not set in .env; deriving shared JWT signing key from SECRET_KEY.")
+        return hashlib.sha256(f"spectra-qa-jwt-v1:{env_secret}".encode('utf-8')).hexdigest()
+
+    # Deterministic cross-worker fallback derived from deployment credentials (never random per worker!)
+    seed_parts = [
+        env_jwt,
+        env_secret,
+        os.environ.get('AUTH_DB_PASS', ''),
+        os.environ.get('DB_PASS', ''),
+        os.environ.get('DB_HOST', 'localhost'),
+        os.environ.get('DB_NAME', 'qa_agent_db'),
+    ]
+    seed_material = "|".join(seed_parts)
+    if any(p.strip() for p in seed_parts[:4]):
+        logger.warning(
+            "JWT_SECRET is missing in .env; derived deterministic shared key across workers. "
+            "Set a 32+ char JWT_SECRET in .env for dedicated signing key rotation."
+        )
+        return hashlib.sha256(f"spectra-qa-jwt-shared-v1:{seed_material}".encode('utf-8')).hexdigest()
+
+    # Last-resort shared key file on disk so even zero-env multi-worker runs share one secret
+    try:
+        from pathlib import Path
+        secret_file = Path(__file__).resolve().parent.parent / 'uploads' / '.jwt_secret'
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        if secret_file.exists():
+            stored = secret_file.read_text(encoding='utf-8').strip()
+            if len(stored) >= 32:
+                return stored
+        generated = secrets.token_urlsafe(48)
+        try:
+            fd = os.open(str(secret_file), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(generated)
+            return generated
+        except FileExistsError:
+            stored = secret_file.read_text(encoding='utf-8').strip()
+            if len(stored) >= 32:
+                return stored
+    except Exception:
+        pass
+    return secrets.token_urlsafe(48)
+
+
+JWT_SECRET = _resolve_persistent_jwt_secret()
 
 _AUTH_LOCK = threading.Lock()
 _REVOKED_JTIS: Dict[str, float] = {}

@@ -123,16 +123,8 @@ export function login(token, user, role, displayName, avatarPath, allowedMenus, 
   const finalEmail = (email || (user && user.includes('@') ? user : '') || localStorage.getItem('auth_email') || '').trim();
   const mustChange = Boolean(mustChangePassword);
 
-  _token.set(token);
-  _user.set(user);
-  _email.set(finalEmail);
-  _role.set(role);
-  _displayName.set(displayName || user);
-  _avatarPath.set(avatarPath || '');
-  _allowedMenus.set(finalMenus);
-  _allowedProjects.set(finalProjects);
-  _mustChangePassword.set(mustChange);
-
+  // Persist token & profile to localStorage BEFORE updating reactive stores
+  // so components mounted synchronously on login immediately attach the fresh Bearer token.
   localStorage.setItem('jwt_token', token);
   localStorage.setItem('auth_user', user);
   if (finalEmail) {
@@ -153,8 +145,18 @@ export function login(token, user, role, displayName, avatarPath, allowedMenus, 
     localStorage.removeItem('auth_avatar_path');
   }
 
-  scheduleExpiryTimer(token);
   installFetchInterceptor();
+  scheduleExpiryTimer(token);
+
+  _user.set(user);
+  _email.set(finalEmail);
+  _role.set(role);
+  _displayName.set(displayName || user);
+  _avatarPath.set(avatarPath || '');
+  _allowedMenus.set(finalMenus);
+  _allowedProjects.set(finalProjects);
+  _mustChangePassword.set(mustChange);
+  _token.set(token);
 }
 
 export function completeForcePasswordChange(newToken) {
@@ -291,10 +293,11 @@ function installFetchInterceptor() {
     try {
       const response = await window.originalFetch(input, { ...init, headers });
 
-      // If server returns 401 Unauthorized on protected routes, auto logout
+      // If server returns 401 Unauthorized on protected routes, only auto-logout if
+      // this request actually used the currently active token (never let a stale pre-login 401 kick out a fresh session).
       if (response.status === 401 && !isAuthEndpoint) {
         const activeToken = localStorage.getItem('jwt_token');
-        if (activeToken) {
+        if (token && activeToken && token === activeToken) {
           logout('เซสชันหมดอายุหรือสิทธิ์ไม่ถูกต้อง กรุณาเข้าสู่ระบบใหม่');
         }
       }
