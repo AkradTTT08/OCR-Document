@@ -1663,6 +1663,124 @@ def security_stack_unified_report(
 # Server Entrypoint
 # ==========================================
 
+# ==========================================
+# Spectra QA — 3-Layer QA Security AI Agent MCP Tools
+# (6-Category QA Model: Rules & Checklist, Spec Audit, Auth Matrix, ZAP Traffic, Quality Gate)
+# ==========================================
+
+@mcp.tool()
+def get_qa_security_rules() -> str:
+    """
+    [Layer 1 • Rules & Checklist] Returns the 6 QA Security categories, deterministic audit rules
+    (Data Exposure, Access Control 403, Verbose Error, Cookie Flags), Layer 3 Guardrails,
+    and Exit Criteria Quality Gate definitions.
+    """
+    try:
+        from qa_security_agent import load_qa_security_rules
+        return json.dumps(load_qa_security_rules(), indent=2, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+
+
+@mcp.tool()
+def audit_spec_for_security(
+    spec_text: str,
+    project_id: str = "",
+    use_ai: bool = True,
+) -> str:
+    """
+    [Layer 2 • Shift-Left Co-pilot] Analyzes SRS or Swagger/OpenAPI spec text to identify
+    security hotspots (IDOR, Parameter Tampering, Role Bypass, File Upload, Sensitive Data)
+    and generates Security Test Cases + Manual HITL Business Logic Checklist.
+    """
+    try:
+        from qa_security_agent import audit_spec_for_security as _audit_spec
+        res = _audit_spec(spec_text=spec_text, project_id=project_id, use_ai=bool(use_ai))
+        return json.dumps(res, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+
+
+@mcp.tool()
+def run_auth_matrix_test(
+    endpoints_json: str,
+    tokens_json: str,
+    base_url: str = "",
+    logout_check_token: str = "",
+    project_id: str = "",
+) -> str:
+    """
+    [Layer 2 • Semi-Auto Access Control Matrix] Tests Staging/UAT endpoints across multiple test
+    account roles (e.g., admin, user_a, user_b, guest) to verify HTTP 401/403 enforcement,
+    detect IDOR/Role Bypass, check JSON sensitive data exposure, and optionally verify revoked
+    post-logout tokens. Enforces Layer 3 Staging Allowlist, Rate Limit, and Circuit Breaker.
+
+    Args:
+        endpoints_json: JSON array of objects, e.g. '[{"method":"GET","path":"/api/admin/users","allowed_roles":["admin"]}]'
+        tokens_json: JSON object of role->token, e.g. '{"admin":"Bearer ...","user_a":"Bearer ...","guest":""}'
+        base_url: Staging/UAT base URL (Production domains are strictly blocked).
+        logout_check_token: Optional revoked token to verify post-logout invalidation.
+    """
+    try:
+        from qa_security_agent import run_auth_matrix_test as _run_matrix
+        endpoints = json.loads(endpoints_json) if isinstance(endpoints_json, str) else endpoints_json
+        tokens = json.loads(tokens_json) if isinstance(tokens_json, str) else tokens_json
+        res = _run_matrix(
+            endpoints=endpoints,
+            tokens=tokens,
+            base_url=base_url,
+            logout_check_token=logout_check_token,
+            project_id=project_id,
+            source="mcp",
+        )
+        return json.dumps(res, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def inspect_zap_traffic(
+    target_url: str,
+    project_id: str = "",
+) -> str:
+    """
+    [Layer 2 • Auto-Audit ZAP Traffic] Pulls passive alerts and captured HTTP traffic from
+    OWASP ZAP (collected during Playwright/Cypress E2E runs) and inspects for Excessive Data
+    Exposure (Rule 1), Cookie Flags (Rule 4), and Verbose Errors (Rule 3). Falls back to
+    passive HTTP header audit if ZAP is offline. Enforces Strict Target Allowlist.
+    """
+    try:
+        from qa_security_agent import inspect_zap_traffic as _inspect_zap
+        res = _inspect_zap(target_url=target_url, project_id=project_id, source="mcp")
+        return json.dumps(res, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _format_zap_guardrail_exception(e)
+
+
+@mcp.tool()
+def generate_security_report(
+    findings_json: str,
+    target_label: str = "Spectra QA Unified Security Audit",
+    include_manual_checklist: bool = True,
+) -> str:
+    """
+    [Layer 2 & 3 • Quality Gate Report] Deduplicates findings from ZAP, Auth Matrix, and Spec Audit,
+    maps them to OWASP Top 10, evaluates Exit Criteria (FAIL_BLOCKER / WARNING / PASS), and returns
+    Markdown + JSON + SARIF 2.1.0 + Manual HITL Business Logic Checklist.
+    """
+    try:
+        from qa_security_agent import generate_security_report as _gen_report
+        findings = json.loads(findings_json) if isinstance(findings_json, str) else findings_json
+        res = _gen_report(
+            findings=findings,
+            target_label=target_label,
+            include_manual_checklist=bool(include_manual_checklist),
+        )
+        return json.dumps(res, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+
+
 if __name__ == "__main__":
     # Check if SSE mode is explicitly requested
     is_sse = "--sse" in sys.argv or os.environ.get("MCP_TRANSPORT", "").lower() == "sse"

@@ -1,0 +1,178 @@
+{
+  "version": "1.0.0",
+  "framework": "Spectra QA — 6-Category / 3-Layer QA Security Agent",
+  "categories": [
+    {
+      "id": "authorization",
+      "order": 1,
+      "name": "Authorization (IDOR / Role Bypass)",
+      "role": "Semi-Auto",
+      "description": "สลับ Token ระหว่าง User A / User B / Admin / Guest แล้วยิงเช็ก Endpoint เดิมว่าได้ HTTP 403/401 หรือไม่",
+      "mcp_tool": "run_auth_matrix_test",
+      "owasp": "A01:2021 Broken Access Control",
+      "cwe": "CWE-639"
+    },
+    {
+      "id": "auth_session",
+      "order": 2,
+      "name": "Auth & Session",
+      "role": "Auto-Audit",
+      "description": "ตรวจ Cookie Flags (HttpOnly, Secure, SameSite) และตรวจว่า Token เก่าหลัง Logout ถูกปฏิเสธหรือไม่",
+      "mcp_tool": "inspect_zap_traffic",
+      "owasp": "A07:2021 Identification and Authentication Failures",
+      "cwe": "CWE-613"
+    },
+    {
+      "id": "input_upload",
+      "order": 3,
+      "name": "Input & File Upload",
+      "role": "Auto-Audit",
+      "description": "ตรวจสอบการรับ Input ที่ผิดรูปแบบ, ขนาด/ชนิดไฟล์อัปโหลด และการ validate ฝั่ง Backend (จำกัดเฉพาะ Staging)",
+      "mcp_tool": "audit_spec_for_security",
+      "owasp": "A03:2021 Injection",
+      "cwe": "CWE-20"
+    },
+    {
+      "id": "business_logic",
+      "order": 4,
+      "name": "Business Logic Flaws",
+      "role": "Co-pilot (Shift-Left)",
+      "description": "อ่านเอกสาร SRS / OpenAPI Spec แล้วสร้าง Checklist และ Security Test Cases ให้ QA ทดสอบจริง (Race Condition, Price Tampering, Workflow Bypass)",
+      "mcp_tool": "audit_spec_for_security",
+      "owasp": "A04:2021 Insecure Design",
+      "cwe": "CWE-840"
+    },
+    {
+      "id": "api_data_exposure",
+      "order": 5,
+      "name": "API & Data Exposure",
+      "role": "Auto-Audit",
+      "description": "ตรวจ JSON Response จาก Traffic จริงว่ามีฟิลด์อ่อนไหวหลุดมาหรือไม่ (password, citizen_id, secret, token)",
+      "mcp_tool": "inspect_zap_traffic",
+      "owasp": "A02:2021 Cryptographic Failures",
+      "cwe": "CWE-200"
+    },
+    {
+      "id": "error_handling_config",
+      "order": 6,
+      "name": "Error Handling & Config",
+      "role": "Auto-Audit",
+      "description": "ตรวจหน้า Error (400/500) ว่ามี Stack Trace / SQL หลุดหรือไม่ รวมถึง Security Headers และข้อมูลลับใน URL",
+      "mcp_tool": "inspect_zap_traffic",
+      "owasp": "A05:2021 Security Misconfiguration",
+      "cwe": "CWE-209"
+    }
+  ],
+  "rules": {
+    "data_exposure": {
+      "id": "RULE-01",
+      "title": "No Sensitive Fields in API JSON Responses",
+      "forbidden_keys": [
+        "password",
+        "password_hash",
+        "passwd",
+        "secret",
+        "client_secret",
+        "private_key",
+        "api_key",
+        "apikey",
+        "access_token",
+        "refresh_token",
+        "citizen_id",
+        "id_card",
+        "national_id",
+        "ssn",
+        "credit_card",
+        "cvv"
+      ],
+      "severity": "High",
+      "gate_impact": "FAIL_BLOCKER"
+    },
+    "access_control": {
+      "id": "RULE-02",
+      "title": "Unauthorized Role Must Receive HTTP 401/403",
+      "admin_path_patterns": [
+        "/api/admin",
+        "/admin",
+        "/api/internal",
+        "/api/system",
+        "/api/users/all",
+        "/api/billing/recalculate"
+      ],
+      "expected_denied_statuses": [401, 403],
+      "severity": "Critical",
+      "gate_impact": "FAIL_BLOCKER"
+    },
+    "verbose_error": {
+      "id": "RULE-03",
+      "title": "No Stack Trace, SQL Error, or Server Paths in HTTP 4xx/5xx",
+      "error_signatures": [
+        "Traceback (most recent call last)",
+        "SQLSyntaxError",
+        "psycopg2.errors",
+        "SQLSTATE[",
+        "MySQLSyntaxErrorException",
+        "NullPointerException",
+        "UnhandledPromiseRejection",
+        "at Object.<anonymous>",
+        "File \"/",
+        "File \"C:\\",
+        "File \"D:\\"
+      ],
+      "severity": "Medium",
+      "gate_impact": "WARNING"
+    },
+    "cookie_flags": {
+      "id": "RULE-04",
+      "title": "Session Cookies Must Enforce HttpOnly, Secure, and SameSite",
+      "required_flags": ["httponly", "secure", "samesite"],
+      "severity": "Medium",
+      "gate_impact": "WARNING"
+    }
+  },
+  "guardrails": {
+    "staging_only_for_active_matrix": true,
+    "max_endpoints_per_run": 15,
+    "max_requests_per_run": 45,
+    "min_request_interval_sec": 0.15,
+    "circuit_breaker_consecutive_errors": 5,
+    "request_timeout_sec": 7
+  },
+  "exit_criteria": {
+    "blocker_keywords": [
+      "idor",
+      "privilege escalation",
+      "role bypass",
+      "broken access control",
+      "exposed secret",
+      "api key",
+      "credential",
+      "revoked token",
+      "session still valid"
+    ],
+    "blocker_severities": ["Critical"],
+    "warning_severities": ["High", "Medium"],
+    "manual_hitl_checklist": [
+      {
+        "id": "HITL-BL-01",
+        "category": "Business Logic",
+        "title": "ตรวจสอบ Race Condition ในการทำรายการซ้ำพร้อมกัน (เช่น กดตัดเงิน / ใช้คูปองซ้ำพร้อมกันหลาย Request)"
+      },
+      {
+        "id": "HITL-BL-02",
+        "category": "Business Logic",
+        "title": "ตรวจสอบ Workflow Bypass (ข้ามขั้นตอน OTP / Payment Confirmation ไปยัง Step สุดท้ายโดยตรง)"
+      },
+      {
+        "id": "HITL-BL-03",
+        "category": "Authorization",
+        "title": "ตรวจสอบ Multi-Tenant / Cross-Project IDOR ด้วยข้อมูลจริงของ 2 บัญชีทดสอบบน Staging"
+      },
+      {
+        "id": "HITL-BL-04",
+        "category": "Auth & Session",
+        "title": "ยืนยันว่า Refresh Token / Session Cookie ถูกเพิกถอนจริงเมื่อกด Logout หรือเปลี่ยนรหัสผ่าน"
+      }
+    ]
+  }
+}

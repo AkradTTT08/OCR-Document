@@ -2216,6 +2216,140 @@ def _run_optional_ai_code_review(
         return None
 
 
+def _is_predominantly_thai(text: str) -> bool:
+    """Returns True when text already contains substantial Thai characters."""
+    if not text or not text.strip():
+        return True
+    thai_chars = sum(1 for ch in text if "\u0e00" <= ch <= "\u0e7f")
+    alpha_chars = sum(1 for ch in text if ch.isalpha())
+    if alpha_chars == 0:
+        return True
+    return (thai_chars / alpha_chars) >= 0.35
+
+
+def translate_security_findings_to_thai(findings: List[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    """
+    Translates finding `description` and `remediation` fields into clear, accurate Thai
+    while preserving security technical terms (e.g., CSP, CORS, HTTP Headers, XSS, SQLi).
+    Deduplicates identical (description, remediation) pairs before calling Gemini.
+    """
+    if not isinstance(findings, list) or not findings:
+        return {}
+
+    from ocr_engine import get_all_api_keys, _get_gemini_client
+    from google.genai import types
+
+    keys = get_all_api_keys()
+    if not keys:
+        raise RuntimeError("ไม่พบ GOOGLE_API_KEY สำหรับการแปลภาษาไทย กรุณาตั้งค่าในไฟล์ .env")
+
+    result_map: Dict[str, Dict[str, str]] = {}
+    unique_pairs: Dict[tuple, Dict[str, Any]] = {}
+    id_to_pair_key: Dict[str, tuple] = {}
+
+    for idx, item in enumerate(findings[:60]):
+        if not isinstance(item, dict):
+            continue
+        fid = str(item.get("id") or f"item_{idx}")
+        desc = str(item.get("description") or "").strip()
+        rem = str(item.get("remediation") or "").strip()
+
+        need_desc = bool(desc) and not _is_predominantly_thai(desc)
+        need_rem = bool(rem) and not _is_predominantly_thai(rem)
+
+        if not need_desc and not need_rem:
+            result_map[fid] = {"description": desc, "remediation": rem}
+            continue
+
+        pair_key = (desc if need_desc else "", rem if need_rem else "")
+        id_to_pair_key[fid] = pair_key
+        if pair_key not in unique_pairs:
+            unique_pairs[pair_key] = {
+                "k": f"p{len(unique_pairs)}",
+                "description": pair_key[0],
+                "remediation": pair_key[1],
+            }
+
+    if not unique_pairs:
+        return result_map
+
+    batch_items = list(unique_pairs.values())
+    key_to_pair = {v["k"]: pk for pk, v in unique_pairs.items()}
+    model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+
+    prompt = (
+        "คุณคือผู้เชี่ยวชาญด้าน Application Security (AppSec) แปลข้อความต่อไปนี้เป็นภาษาไทยที่กระชับ ชัดเจน "
+        "และเป็นมืออาชีพสำหรับทีม QA และ Developer\n"
+        "กฎสำคัญ:\n"
+        "1. คงศัพท์เทคนิคเฉพาะทางด้านความปลอดภัยไว้เป็นภาษาอังกฤษ (เช่น HTTP Header, Content-Security-Policy, CSP, "
+        "CORS, Access-Control-Allow-Origin, XSS, SQL Injection, Cookie, HttpOnly, Secure, SameSite, Server, TLS, OWASP, CWE)\n"
+        "2. แปลเฉพาะฟิลด์ที่มีข้อความ (ถ้าเป็นสตริงว่างให้คืนสตริงว่าง)\n"
+        "3. ตอบกลับเป็น JSON Object เดียวเท่านั้น รูปแบบ:\n"
+        '{"translations": {"p0": {"description": "...", "remediation": "..."}, ...}}\n\n'
+        f"ข้อมูลที่ต้องแปล:\n{json.dumps(batch_items, ensure_ascii=False)}"
+    )
+
+    last_err: Optional[Exception] = None
+    translated_by_k: Dict[str, Dict[str, str]] = {}
+
+    for key_idx in range(len(keys)):
+        try:
+            client = _get_gemini_client(key_idx)
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.1,
+                    response_mime_type="application/json",
+                ),
+            )
+            raw_text = (resp.text or "").strip() if resp else ""
+            if raw_text.startswith("```"):
+                raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
+                raw_text = re.sub(r"\s*```$", "", raw_text)
+            parsed = json.loads(raw_text)
+            if isinstance(parsed, dict) and isinstance(parsed.get("translations"), dict):
+                translated_by_k = parsed["translations"]
+            elif isinstance(parsed, dict):
+                translated_by_k = parsed
+            if translated_by_k:
+                break
+        except Exception as e:
+            last_err = e
+            logger.warning(f"Thai finding translation attempt (key {key_idx}) failed: {e}")
+
+    if not translated_by_k:
+        raise RuntimeError(f"ไม่สามารถแปลเป็นภาษาไทยได้ในขณะนี้: {last_err or 'Empty response'}")
+
+    pair_translated: Dict[tuple, Dict[str, str]] = {}
+    for k_id, pair_key in key_to_pair.items():
+        t_obj = translated_by_k.get(k_id) if isinstance(translated_by_k.get(k_id), dict) else {}
+        pair_translated[pair_key] = {
+            "description": str(t_obj.get("description") or pair_key[0]).strip(),
+            "remediation": str(t_obj.get("remediation") or pair_key[1]).strip(),
+        }
+
+    for idx, item in enumerate(findings[:60]):
+        if not isinstance(item, dict):
+            continue
+        fid = str(item.get("id") or f"item_{idx}")
+        if fid in result_map:
+            continue
+        pair_key = id_to_pair_key.get(fid)
+        orig_desc = str(item.get("description") or "").strip()
+        orig_rem = str(item.get("remediation") or "").strip()
+        if pair_key and pair_key in pair_translated:
+            tr = pair_translated[pair_key]
+            result_map[fid] = {
+                "description": tr["description"] if pair_key[0] else orig_desc,
+                "remediation": tr["remediation"] if pair_key[1] else orig_rem,
+            }
+        else:
+            result_map[fid] = {"description": orig_desc, "remediation": orig_rem}
+
+    return result_map
+
+
 # =========================================================================
 # 4. MULTI-SHEET EXECUTIVE EXCEL (.XLSX) REPORT GENERATOR
 # =========================================================================
@@ -2701,6 +2835,38 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
         else ""
     )
 
+    logo_data_uri = ""
+    try:
+        import base64
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel_logo in (
+            os.path.join("svelte-app", "public", "spectra-logo.png"),
+            os.path.join("svelte-app", "dist", "spectra-logo.png"),
+        ):
+            candidate = os.path.join(repo_root, rel_logo)
+            if os.path.isfile(candidate):
+                with open(candidate, "rb") as lf:
+                    logo_data_uri = "data:image/png;base64," + base64.b64encode(lf.read()).decode("ascii")
+                break
+    except Exception:
+        logo_data_uri = ""
+
+    brand_emblem_html = (
+        f'<img src="{logo_data_uri}" alt="Spectra QA Logo" />'
+        if logo_data_uri
+        else """<svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                <defs>
+                  <linearGradient id="shieldGrad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#818cf8"/>
+                    <stop offset="55%" stop-color="#c084fc"/>
+                    <stop offset="100%" stop-color="#34d399"/>
+                  </linearGradient>
+                </defs>
+                <path d="M12 2.5L4 6v5.8c0 5.1 3.4 9.6 8 10.7 4.6-1.1 8-5.6 8-10.7V6l-8-3.5z" stroke="url(#shieldGrad)" stroke-width="2" fill="rgba(99,102,241,0.16)"/>
+                <path d="M8.8 12.2l2.2 2.2 4.4-4.6" stroke="#6ee7b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>"""
+    )
+
     return f"""<!DOCTYPE html>
 <html lang="th">
 <head>
@@ -2820,13 +2986,22 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
   .brand-shield {{
     width: 12mm;
     height: 12mm;
+    padding: 0;
     border-radius: 3mm;
-    background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(168, 85, 247, 0.24));
-    border: 1px solid rgba(129, 140, 248, 0.55);
+    background: #080912;
+    border: 1px solid rgba(168, 85, 247, 0.45);
     display: flex;
     align-items: center;
     justify-content: center;
+    overflow: hidden;
     box-shadow: 0 0 18px rgba(99, 102, 241, 0.28);
+  }}
+
+  .brand-shield img {{
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
   }}
 
   .brand-name {{
@@ -3133,17 +3308,7 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
         <header class="cert-header">
           <div class="brand-lockup">
             <div class="brand-shield">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                <defs>
-                  <linearGradient id="shieldGrad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stop-color="#818cf8"/>
-                    <stop offset="55%" stop-color="#c084fc"/>
-                    <stop offset="100%" stop-color="#34d399"/>
-                  </linearGradient>
-                </defs>
-                <path d="M12 2.5L4 6v5.8c0 5.1 3.4 9.6 8 10.7 4.6-1.1 8-5.6 8-10.7V6l-8-3.5z" stroke="url(#shieldGrad)" stroke-width="2" fill="rgba(99,102,241,0.16)"/>
-                <path d="M8.8 12.2l2.2 2.2 4.4-4.6" stroke="#6ee7b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-              </svg>
+              {brand_emblem_html}
             </div>
             <div>
               <div class="brand-name">SPECTRA QA</div>

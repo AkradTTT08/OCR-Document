@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -680,6 +681,122 @@ def api_qa_security_export_sarif():
         )
     except Exception as e:
         logger.error(f"Error exporting SARIF report: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/translate-findings', methods=['POST'])
+def api_qa_security_translate_findings():
+    """Translates security finding descriptions & remediations into Thai using Gemini."""
+    try:
+        from security_scanner_engine import translate_security_findings_to_thai
+
+        data = request.get_json(silent=True) or {}
+        findings = data.get('findings')
+        if not isinstance(findings, list) or len(findings) == 0:
+            return jsonify({'error': 'ไม่พบรายการช่องโหว่สำหรับแปลเป็นภาษาไทย'}), 400
+
+        translations = translate_security_findings_to_thai(findings)
+        return jsonify({'success': True, 'translations': translations})
+    except Exception as e:
+        logger.error(f"Error translating security findings to Thai: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/agent/rules', methods=['GET'])
+def api_qa_security_agent_rules():
+    """Returns Layer 1 QA Security 6-Category Rules, Guardrails & Exit Criteria."""
+    try:
+        from qa_security_agent import load_qa_security_rules
+        return jsonify({'success': True, 'rules': load_qa_security_rules()})
+    except Exception as e:
+        logger.error(f"Error loading QA security agent rules: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/agent/audit-spec', methods=['POST'])
+def api_qa_security_agent_audit_spec():
+    """Layer 2 Tool 1: Shift-Left SRS/OpenAPI Security Spec Audit."""
+    try:
+        from qa_security_agent import audit_spec_for_security
+        data = request.get_json(silent=True) or {}
+        res = audit_spec_for_security(
+            spec_text=data.get('spec_text') or '',
+            project_id=str(data.get('project_id') or ''),
+            use_ai=bool(data.get('use_ai', True)),
+        )
+        return jsonify(res)
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Error in audit-spec: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/agent/auth-matrix', methods=['POST'])
+def api_qa_security_agent_auth_matrix():
+    """Layer 2 Tool 2: Semi-Auto Access Control Matrix Test (Staging/UAT Only)."""
+    try:
+        from qa_security_agent import run_auth_matrix_test
+        from zap_scanner_engine import AllowlistViolationError, ProductionGuardrailError
+
+        data = request.get_json(silent=True) or {}
+        res = run_auth_matrix_test(
+            endpoints=data.get('endpoints') or [],
+            tokens=data.get('tokens') or {},
+            base_url=str(data.get('base_url') or ''),
+            logout_check_token=str(data.get('logout_check_token') or ''),
+            project_id=str(data.get('project_id') or ''),
+            source='ui',
+        )
+        return jsonify(res)
+    except AllowlistViolationError as ave:
+        return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'details': ave.details}), 403
+    except ProductionGuardrailError as pge:
+        return jsonify({'error': str(pge), 'code': 'PRODUCTION_BLOCKED', 'production_assessment': pge.assessment}), 409
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Error in auth-matrix: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/agent/inspect-zap-traffic', methods=['POST'])
+def api_qa_security_agent_inspect_zap():
+    """Layer 2 Tool 3: Auto-Audit OWASP ZAP Passive Traffic & Cookie/JSON Exposure Inspector."""
+    try:
+        from qa_security_agent import inspect_zap_traffic
+        from zap_scanner_engine import AllowlistViolationError
+
+        data = request.get_json(silent=True) or {}
+        res = inspect_zap_traffic(
+            target_url=str(data.get('target_url') or ''),
+            project_id=str(data.get('project_id') or ''),
+            source='ui',
+        )
+        return jsonify(res)
+    except AllowlistViolationError as ave:
+        return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'details': ave.details}), 403
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Error in inspect-zap-traffic: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/agent/report', methods=['POST'])
+def api_qa_security_agent_report():
+    """Layer 2 & 3 Tool 4: Deduplicated Quality Gate Report + Manual HITL Checklist."""
+    try:
+        from qa_security_agent import generate_security_report
+        data = request.get_json(silent=True) or {}
+        res = generate_security_report(
+            findings=data.get('findings') or [],
+            target_label=str(data.get('target_label') or 'Spectra QA Unified Security Audit'),
+            include_manual_checklist=bool(data.get('include_manual_checklist', True)),
+        )
+        return jsonify(res)
+    except Exception as e:
+        logger.error(f"Error generating security agent report: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 

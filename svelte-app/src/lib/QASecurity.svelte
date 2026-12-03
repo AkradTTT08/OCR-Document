@@ -199,6 +199,165 @@
   // Collapsible Findings State
   let collapsedFindingIds = new Set();
   let copiedFindingId = "";
+  let activeStackTooltip = "";
+
+  // 3-Layer QA Security AI Agent State
+  let agentSubMode = "spec_audit"; // "spec_audit" | "auth_matrix" | "zap_traffic"
+  let agentSpecText = "";
+  let agentBaseUrl = "http://localhost:5000";
+  let agentRoleAdminToken = "";
+  let agentRoleUserAToken = "";
+  let agentRoleUserBToken = "";
+  let agentLogoutToken = "";
+  let agentEndpointsText = "GET /api/admin/usage | admin\nGET /api/projects | admin,user_a";
+  let agentZapUrl = "http://localhost:5000";
+  let agentRulesData = null;
+
+  async function ensureAgentRulesLoaded() {
+    if (agentRulesData) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/qa/security/agent/rules`);
+      const data = await res.json();
+      if (res.ok && data.rules) agentRulesData = data.rules;
+    } catch (_) {}
+  }
+
+  function loadSampleSecuritySpec() {
+    agentSpecText = `OpenAPI / SRS Sample — E-Commerce & Admin Module
+- GET /api/orders/{order_id} : ดูรายละเอียดคำสั่งซื้อของลูกค้า (returns order, price, discount, citizen_id)
+- POST /api/orders/checkout : ส่ง price, qty, coupon เพื่อคำนวณยอดชำระและตัดเครดิต
+- GET /api/admin/users : ดูรายชื่อผู้ใช้ทั้งหมดในระบบ (เฉพาะ Admin)
+- POST /api/files/upload : อัปโหลดเอกสารแนบ/สลิปโอนเงิน
+- POST /api/auth/logout : ยกเลิก Session / JWT Token ปัจจุบัน`;
+  }
+
+  function parseAgentEndpoints(rawText) {
+    return String(rawText || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith("#"))
+      .map((line) => {
+        const [left, right] = line.split("|").map((s) => (s || "").trim());
+        const parts = (left || "").split(/\s+/);
+        const method = parts.length > 1 ? parts[0].toUpperCase() : "GET";
+        const path = parts.length > 1 ? parts.slice(1).join(" ") : parts[0];
+        const allowed_roles = right
+          ? right.split(",").map((r) => r.trim().toLowerCase()).filter(Boolean)
+          : [];
+        return { method, path, allowed_roles };
+      })
+      .filter((ep) => ep.path);
+  }
+
+  // Reusable Svelte Focus Trap Action for WCAG 2.1 AA Modals
+  function focusTrap(node) {
+    const previouslyFocused = document.activeElement;
+    const FOCUSABLE =
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+    const getFocusable = () =>
+      Array.from(node.querySelectorAll(FOCUSABLE)).filter(
+        (el) => el.offsetParent !== null || el === document.activeElement
+      );
+
+    requestAnimationFrame(() => {
+      const items = getFocusable();
+      if (items.length > 0) items[0].focus();
+    });
+
+    function onKeydown(e) {
+      if (e.key !== "Tab") return;
+      const items = getFocusable();
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !node.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !node.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+
+    node.addEventListener("keydown", onKeydown);
+    return {
+      destroy() {
+        node.removeEventListener("keydown", onKeydown);
+        if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+          previouslyFocused.focus();
+        }
+      }
+    };
+  }
+
+  function handleStdListboxKeydown(e) {
+    const menu = e.currentTarget;
+    if (!menu) return;
+    const options = Array.from(menu.querySelectorAll('[role="option"]:not([disabled])'));
+    if (options.length === 0) return;
+    const idx = options.indexOf(document.activeElement);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      options[(idx + 1 + options.length) % options.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      options[(idx - 1 + options.length) % options.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      options[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      options[options.length - 1]?.focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      isStdDropdownOpen = false;
+      stdDropdownEl?.querySelector(".std-dropdown-trigger")?.focus();
+    }
+  }
+
+  function toggleStackTooltip(key) {
+    activeStackTooltip = activeStackTooltip === key ? "" : key;
+  }
+
+  function handleStackPillKeydown(e, key) {
+    if (e.key === "Escape" && activeStackTooltip) {
+      e.preventDefault();
+      activeStackTooltip = "";
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggleStackTooltip(key);
+    }
+  }
+
+  // Thai Translation State for Findings (Description & Remediation)
+  let translatedFindingsMap = {};
+  let showThaiFindingIds = new Set();
+  let translatingFindingIds = new Set();
+  let isTranslatingAll = false;
+
+  function resetFindingTranslations() {
+    translatedFindingsMap = {};
+    showThaiFindingIds = new Set();
+    translatingFindingIds = new Set();
+    isTranslatingAll = false;
+  }
+
+  function needsThaiTranslation(text) {
+    if (!text || !String(text).trim()) return false;
+    const str = String(text);
+    const thaiCount = (str.match(/[\u0E00-\u0E7F]/g) || []).length;
+    const latinCount = (str.match(/[A-Za-z]/g) || []).length;
+    if (latinCount < 10) return false;
+    return thaiCount / Math.max(1, thaiCount + latinCount) < 0.35;
+  }
+
+  function findingNeedsThai(f) {
+    return needsThaiTranslation(f?.description) || needsThaiTranslation(f?.remediation);
+  }
 
   // Live Scan Stage & Timer Telemetry
   let scanStageIndex = 0;
@@ -552,6 +711,7 @@
     isViewingHistorySnapshot = false;
     activeHistoryTimestamp = "";
     collapsedFindingIds = new Set();
+    resetFindingTranslations();
   }
 
   function buildAuthConfigPayload() {
@@ -772,6 +932,20 @@ def load_session_blob(raw_bytes):
       toast("กรุณาระบุลิงก์ GitHub Repository", "warning");
       return;
     }
+    if (scanMode === "ai_agent") {
+      if (agentSubMode === "spec_audit" && agentSpecText.trim().length < 15) {
+        toast("กรุณาวาง SRS หรือ OpenAPI/Swagger Spec อย่างน้อย 15 ตัวอักษร", "warning");
+        return;
+      }
+      if (agentSubMode === "auth_matrix" && !agentBaseUrl.trim()) {
+        toast("กรุณาระบุ Staging Base URL สำหรับทดสอบ Auth Matrix", "warning");
+        return;
+      }
+      if (agentSubMode === "zap_traffic" && !agentZapUrl.trim()) {
+        toast("กรุณาระบุ Staging URL สำหรับตรวจ ZAP Traffic", "warning");
+        return;
+      }
+    }
 
     // Production (PRD) Safety Guardrail before Active Scan or Production Web Scan
     if (scanMode === "web_url" && targetProdCheck.isLikelyProduction && !confirmProduction) {
@@ -798,9 +972,72 @@ def load_session_blob(raw_bytes):
     isViewingHistorySnapshot = false;
     activeHistoryTimestamp = "";
     collapsedFindingIds = new Set();
+    resetFindingTranslations();
     severityFilter = "ALL";
     findingSearch = "";
     startScanTelemetry();
+
+    // Branch 0: 3-Layer QA Security AI Agent (Spec Audit / Auth Matrix / ZAP Traffic)
+    if (scanMode === "ai_agent") {
+      try {
+        let apiUrl = `${API_BASE}/api/qa/security/agent/audit-spec`;
+        let payload = {};
+        if (agentSubMode === "spec_audit") {
+          apiUrl = `${API_BASE}/api/qa/security/agent/audit-spec`;
+          payload = {
+            spec_text: agentSpecText,
+            project_id: currentProjectId,
+            use_ai: useAiSummary
+          };
+        } else if (agentSubMode === "auth_matrix") {
+          apiUrl = `${API_BASE}/api/qa/security/agent/auth-matrix`;
+          const tokensObj = { guest: "" };
+          if (agentRoleAdminToken.trim()) tokensObj.admin = agentRoleAdminToken.trim();
+          if (agentRoleUserAToken.trim()) tokensObj.user_a = agentRoleUserAToken.trim();
+          if (agentRoleUserBToken.trim()) tokensObj.user_b = agentRoleUserBToken.trim();
+          payload = {
+            base_url: agentBaseUrl.trim(),
+            endpoints: parseAgentEndpoints(agentEndpointsText),
+            tokens: tokensObj,
+            logout_check_token: agentLogoutToken.trim(),
+            project_id: currentProjectId
+          };
+        } else {
+          apiUrl = `${API_BASE}/api/qa/security/agent/inspect-zap-traffic`;
+          payload = {
+            target_url: agentZapUrl.trim(),
+            project_id: currentProjectId
+          };
+        }
+
+        const res = await fetch(apiUrl, {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify(payload),
+          signal: scanAbortController.signal
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) {
+          throw new Error(data.error || "ไม่สามารถรัน QA Security AI Agent ได้");
+        }
+        scanResult = data;
+        activeOutputTab = "findings";
+        toast(
+          `QA Security Agent เสร็จสิ้น — Quality Gate: ${data.exit_criteria?.gate_status || "DONE"}`,
+          data.exit_criteria?.gate_status === "FAIL_BLOCKER" ? "error" : "success"
+        );
+        return;
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        scanError = err.message || "เกิดข้อผิดพลาดระหว่างรัน QA Security AI Agent";
+        toast(`Security Agent: ${scanError}`, "error");
+        return;
+      } finally {
+        stopScanTelemetry();
+        isLoading = false;
+        scanAbortController = null;
+      }
+    }
 
     // Branch 1: OWASP ZAP Headless Async Scan (Baseline or Full Active)
     if (scanMode === "web_url" && (scanProfile === "zap_baseline" || scanProfile === "zap_active")) {
@@ -991,6 +1228,7 @@ def load_session_blob(raw_bytes):
       ? new Date(item.created_at).toLocaleString("th-TH")
       : "รายงานย้อนหลัง";
     collapsedFindingIds = new Set();
+    resetFindingTranslations();
     hydrateFormFromHistory(item);
     activeOutputTab = "findings";
     toast(`เปิดดูรายงานย้อนหลังของ "${item.target_label}" แล้ว`, "info");
@@ -1040,15 +1278,146 @@ def load_session_blob(raw_bytes):
     }
   }
 
+  async function toggleTranslateFinding(f) {
+    if (!f || !f.id) return;
+    const fid = f.id;
+
+    // Already cached -> toggle between Thai & original English immediately
+    if (translatedFindingsMap[fid]) {
+      const next = new Set(showThaiFindingIds);
+      if (next.has(fid)) next.delete(fid);
+      else next.add(fid);
+      showThaiFindingIds = next;
+      return;
+    }
+
+    if (translatingFindingIds.has(fid)) return;
+
+    const nextLoading = new Set(translatingFindingIds);
+    nextLoading.add(fid);
+    translatingFindingIds = nextLoading;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/qa/security/translate-findings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          findings: [
+            {
+              id: fid,
+              title: f.title || "",
+              description: f.description || "",
+              remediation: f.remediation || ""
+            }
+          ]
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "ไม่สามารถแปลเป็นภาษาไทยได้");
+      }
+      const tr = data.translations?.[fid];
+      if (tr) {
+        translatedFindingsMap = { ...translatedFindingsMap, [fid]: tr };
+        const nextShow = new Set(showThaiFindingIds);
+        nextShow.add(fid);
+        showThaiFindingIds = nextShow;
+        // Auto-expand card if it was collapsed so the user immediately sees the translation
+        if (collapsedFindingIds.has(fid)) {
+          const nextCol = new Set(collapsedFindingIds);
+          nextCol.delete(fid);
+          collapsedFindingIds = nextCol;
+        }
+      }
+    } catch (err) {
+      toast(`แปลภาษาไทยไม่สำเร็จ: ${err.message}`, "error");
+    } finally {
+      const doneLoading = new Set(translatingFindingIds);
+      doneLoading.delete(fid);
+      translatingFindingIds = doneLoading;
+    }
+  }
+
+  $: translatableFilteredFindings = filteredFindings.filter((f) => findingNeedsThai(f));
+  $: allVisibleShowingThai =
+    translatableFilteredFindings.length > 0 &&
+    translatableFilteredFindings.every((f) => translatedFindingsMap[f.id] && showThaiFindingIds.has(f.id));
+
+  async function toggleTranslateAllFindings() {
+    const targets = translatableFilteredFindings;
+    if (targets.length === 0) {
+      toast("รายการทั้งหมดแสดงเป็นภาษาไทยอยู่แล้ว", "info");
+      return;
+    }
+
+    // If all visible translatable findings are already showing Thai -> toggle back to EN
+    if (allVisibleShowingThai) {
+      const next = new Set(showThaiFindingIds);
+      for (const f of targets) next.delete(f.id);
+      showThaiFindingIds = next;
+      return;
+    }
+
+    const uncached = targets.filter((f) => !translatedFindingsMap[f.id]);
+    if (uncached.length === 0) {
+      const next = new Set(showThaiFindingIds);
+      for (const f of targets) next.add(f.id);
+      showThaiFindingIds = next;
+      return;
+    }
+
+    isTranslatingAll = true;
+    const nextLoading = new Set(translatingFindingIds);
+    for (const f of uncached) nextLoading.add(f.id);
+    translatingFindingIds = nextLoading;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/qa/security/translate-findings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          findings: uncached.map((f) => ({
+            id: f.id,
+            title: f.title || "",
+            description: f.description || "",
+            remediation: f.remediation || ""
+          }))
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "ไม่สามารถแปลทั้งหมดเป็นภาษาไทยได้");
+      }
+      const trMap = data.translations || {};
+      translatedFindingsMap = { ...translatedFindingsMap, ...trMap };
+      const nextShow = new Set(showThaiFindingIds);
+      for (const f of targets) {
+        if (translatedFindingsMap[f.id]) nextShow.add(f.id);
+      }
+      showThaiFindingIds = nextShow;
+      toast(`แปลรายละเอียดและแนวทางแก้ไขเป็นภาษาไทยครบ ${targets.length} รายการแล้ว`, "success");
+    } catch (err) {
+      toast(`แปลภาษาไทยไม่สำเร็จ: ${err.message}`, "error");
+    } finally {
+      const doneLoading = new Set(translatingFindingIds);
+      for (const f of uncached) doneLoading.delete(f.id);
+      translatingFindingIds = doneLoading;
+      isTranslatingAll = false;
+    }
+  }
+
   async function copyFindingRemediation(f) {
+    const useThai = showThaiFindingIds.has(f.id) && translatedFindingsMap[f.id];
+    const descText = useThai ? translatedFindingsMap[f.id].description || f.description : f.description;
+    const remText = useThai ? translatedFindingsMap[f.id].remediation || f.remediation : f.remediation;
     const text = [
       `[${f.severity}] ${f.title} (${f.id})`,
       `มาตรฐาน: ${f.owasp} | ${f.cwe} (${f.category})`,
       `ตำแหน่งที่พบ: ${f.target}`,
-      `รายละเอียด: ${f.description}`,
+      `รายละเอียด: ${descText}`,
       f.evidence ? `หลักฐาน: ${f.evidence}` : "",
       f.code_snippet ? `โค้ดที่พบ:\n${f.code_snippet}` : "",
-      f.remediation ? `แนวทางแก้ไข (Remediation): ${f.remediation}` : ""
+      remText ? `แนวทางแก้ไข (Remediation): ${remText}` : ""
     ]
       .filter(Boolean)
       .join("\n");
@@ -1532,6 +1901,32 @@ def load_session_blob(raw_bytes):
           <span class="mode-desc">โคลนและสแกนไฟล์ทั้งหมดใน Repository อัตโนมัติ</span>
         </div>
       </button>
+
+      <button
+        type="button"
+        role="tab"
+        id="tab-mode-ai-agent"
+        aria-controls="security-config-panel"
+        aria-selected={scanMode === "ai_agent"}
+        class="mode-card"
+        class:active={scanMode === "ai_agent"}
+        on:click={() => {
+          scanMode = "ai_agent";
+          ensureAgentRulesLoaded();
+        }}
+      >
+        <div class="mode-icon violet" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L4 5v6c0 5.5 3.8 10.7 8 12 4.2-1.3 8-6.5 8-12V5l-8-3z"/>
+            <circle cx="12" cy="11" r="2.5"/>
+            <path d="M12 13.5V17"/>
+          </svg>
+        </div>
+        <div class="mode-copy">
+          <span class="mode-name">QA Security AI Agent (3-Layer)</span>
+          <span class="mode-desc">Shift-Left Spec, Auth Matrix สลับสิทธิ์, ZAP Traffic & Quality Gate</span>
+        </div>
+      </button>
     </div>
 
     <!-- Main Two-Column Workspace -->
@@ -1579,7 +1974,13 @@ def load_session_blob(raw_bytes):
             </button>
 
             {#if isStdDropdownOpen}
-              <div class="std-dropdown-menu" role="listbox" aria-multiselectable="true" aria-label="เลือกมาตรฐานความปลอดภัย">
+              <div
+                class="std-dropdown-menu"
+                role="listbox"
+                aria-multiselectable="true"
+                aria-label="เลือกมาตรฐานความปลอดภัย"
+                on:keydown={handleStdListboxKeydown}
+              >
                 <div class="std-dropdown-toolbar">
                   <span class="std-toolbar-hint">เลือกได้มากกว่า 1 มาตรฐานพร้อมกัน</span>
                   <div class="std-toolbar-actions">
@@ -1761,20 +2162,51 @@ def load_session_blob(raw_bytes):
               <span class="stack-bar-title">MCP Starter Stack (JSON/SARIF):</span>
               <div class="stack-pills-row">
                 {#each [
-                  { key: "gitleaks", name: "Gitleaks" },
-                  { key: "trivy", name: "Trivy" },
-                  { key: "nuclei", name: "Nuclei" },
-                  { key: "owasp_zap", name: "OWASP ZAP" }
+                  { key: "gitleaks", name: "Gitleaks", align: "left" },
+                  { key: "trivy", name: "Trivy", align: "center" },
+                  { key: "nuclei", name: "Nuclei", align: "center" },
+                  { key: "owasp_zap", name: "OWASP ZAP", align: "right" }
                 ] as t}
                   {@const info = stackTools[t.key]}
-                  <span
+                  {@const statusLabel = info?.version
+                    ? info.version
+                    : info?.ready
+                      ? "Built-in Fallback Ready"
+                      : "CLI Not Installed"}
+                  <button
+                    type="button"
                     class="stack-tool-pill"
                     class:ready={info?.ready}
-                    title={info ? `${t.name}: ${info.version || (info.ready ? "Built-in Fallback Ready" : "CLI Not Installed")} — ${info.role}` : t.name}
+                    class:open={activeStackTooltip === t.key}
+                    aria-expanded={activeStackTooltip === t.key}
+                    aria-describedby={`stack-tip-${t.key}`}
+                    on:click={() => toggleStackTooltip(t.key)}
+                    on:keydown={(e) => handleStackPillKeydown(e, t.key)}
+                    on:blur={() => { if (activeStackTooltip === t.key) activeStackTooltip = ""; }}
                   >
                     <span class="stack-dot" aria-hidden="true"></span>
                     <span>{t.name}</span>
-                  </span>
+
+                    {#if info}
+                      <span
+                        id={`stack-tip-${t.key}`}
+                        class="stack-tooltip align-{t.align}"
+                        role="tooltip"
+                      >
+                        <span class="stack-tooltip-head">
+                          <span class="stack-tooltip-name">{t.name}</span>
+                          <span class="stack-tooltip-status" class:ready={info.ready}>
+                            <span class="stack-tooltip-dot" aria-hidden="true"></span>
+                            {info.ready ? "Ready" : "Unavailable"}
+                          </span>
+                        </span>
+                        <span class="stack-tooltip-mode">{statusLabel}</span>
+                        {#if info.role}
+                          <span class="stack-tooltip-role">{info.role}</span>
+                        {/if}
+                      </span>
+                    {/if}
+                  </button>
                 {/each}
               </div>
             </div>
@@ -1899,6 +2331,136 @@ def load_session_blob(raw_bytes):
           <div class="info-banner">
             ระบบจะโคลน Repository แบบชั่วคราว (`--depth 1`) และสแกนไฟล์ Source Code ทั้งหมดด้วยเอนจิน Deterministic SAST เพื่อระบุชื่อไฟล์และเลขบรรทัดที่พบช่องโหว่
           </div>
+
+        {:else if scanMode === "ai_agent"}
+          <!-- MODE 5: 3-LAYER QA SECURITY AI AGENT (6 CATEGORIES) -->
+          <div class="agent-submode-tabs" role="tablist" aria-label="เลือกบทบาทของ Security AI Agent">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentSubMode === "spec_audit"}
+              class="agent-subtab"
+              class:active={agentSubMode === "spec_audit"}
+              on:click={() => (agentSubMode = "spec_audit")}
+            >
+              1. Shift-Left Spec
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentSubMode === "auth_matrix"}
+              class="agent-subtab"
+              class:active={agentSubMode === "auth_matrix"}
+              on:click={() => (agentSubMode = "auth_matrix")}
+            >
+              2. Auth Matrix
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentSubMode === "zap_traffic"}
+              class="agent-subtab"
+              class:active={agentSubMode === "zap_traffic"}
+              on:click={() => (agentSubMode = "zap_traffic")}
+            >
+              3. ZAP Traffic
+            </button>
+          </div>
+
+          {#if agentSubMode === "spec_audit"}
+            <div class="field-group">
+              <div class="std-label-row">
+                <label for="agent-spec-textarea">SRS / Swagger / OpenAPI Spec (Shift-Left Co-pilot)</label>
+                <button type="button" class="btn-mini-action" on:click={loadSampleSecuritySpec}>
+                  โหลดตัวอย่าง Spec
+                </button>
+              </div>
+              <textarea
+                id="agent-spec-textarea"
+                class="spectra-textarea mono"
+                rows="8"
+                bind:value={agentSpecText}
+                placeholder="วางเอกสาร SRS, User Story หรือ Swagger/OpenAPI เพื่อวิเคราะห์จุดเสี่ยง IDOR, Parameter Tampering, Role Bypass และสร้าง Security Test Cases..."
+              ></textarea>
+            </div>
+            <div class="info-banner">
+              <strong>Co-pilot (Shift-Left):</strong> วิเคราะห์จุดเสี่ยงด้าน Business Logic, Authorization, File Upload และ Sensitive Data พร้อมสร้าง Security Test Cases + Manual HITL Checklist
+            </div>
+
+          {:else if agentSubMode === "auth_matrix"}
+            <div class="field-group">
+              <label for="agent-base-url">Staging / UAT Base URL (Guardrail: บล็อก Production อัตโนมัติ)</label>
+              <input
+                id="agent-base-url"
+                type="url"
+                class="spectra-input mono"
+                placeholder="http://localhost:5000 หรือ https://staging.example.com"
+                bind:value={agentBaseUrl}
+              />
+            </div>
+
+            <div class="field-group">
+              <label for="agent-endpoints-ta">รายการ Endpoints &amp; สิทธิ์ที่อนุญาต (`METHOD /path | allowed_roles`)</label>
+              <textarea
+                id="agent-endpoints-ta"
+                class="spectra-textarea mono"
+                rows="4"
+                bind:value={agentEndpointsText}
+                placeholder="GET /api/admin/usage | admin"
+              ></textarea>
+            </div>
+
+            <div class="agent-tokens-grid">
+              <div class="field-group">
+                <label for="tok-admin">Admin Token</label>
+                <input id="tok-admin" type="password" class="spectra-input mono" placeholder="Bearer ... (optional)" bind:value={agentRoleAdminToken} />
+              </div>
+              <div class="field-group">
+                <label for="tok-user-a">User A Token</label>
+                <input id="tok-user-a" type="password" class="spectra-input mono" placeholder="Bearer ... (optional)" bind:value={agentRoleUserAToken} />
+              </div>
+              <div class="field-group">
+                <label for="tok-user-b">User B Token (IDOR Check)</label>
+                <input id="tok-user-b" type="password" class="spectra-input mono" placeholder="Bearer ... (optional)" bind:value={agentRoleUserBToken} />
+              </div>
+              <div class="field-group">
+                <label for="tok-logout">Revoked / Post-Logout Token</label>
+                <input id="tok-logout" type="password" class="spectra-input mono" placeholder="Token เก่าหลัง Logout" bind:value={agentLogoutToken} />
+              </div>
+            </div>
+
+            <div class="info-banner">
+              <strong>Layer 3 Guardrails Active:</strong> จำกัดเฉพาะ Staging/UAT Allowlist, Rate-Limited + Circuit Breaker (หยุดทันทีเมื่อ Error ติดต่อกัน 5 ครั้ง) และตรวจ Rule 1–3 อัตโนมัติ
+            </div>
+
+          {:else}
+            <div class="field-group">
+              <label for="agent-zap-url">Target URL ใน OWASP ZAP Proxy (Staging / Localhost)</label>
+              <input
+                id="agent-zap-url"
+                type="url"
+                class="spectra-input mono"
+                placeholder="http://localhost:5000"
+                bind:value={agentZapUrl}
+              />
+            </div>
+            <div class="info-banner">
+              <strong>Auto-Audit Traffic:</strong> ดึง Passive Alerts และ HTTP Traffic จาก OWASP ZAP (ที่ได้จาก Playwright/Cypress) มาตรวจ Cookie Flags, Excessive JSON Data Exposure และ Verbose Errors (มี Passive Fallback เมื่อ ZAP Offline)
+            </div>
+          {/if}
+
+          {#if agentRulesData?.categories?.length}
+            <div class="agent-rules-strip">
+              <span class="agent-rules-heading">Layer 1: 6 หมวดมาตรฐาน QA Security ({agentRulesData.categories.length} Categories)</span>
+              <div class="agent-cat-pills">
+                {#each agentRulesData.categories as cat}
+                  <span class="agent-cat-pill" title={`${cat.role}: ${cat.description}`}>
+                    {cat.order}. {cat.name.split(" (")[0]}
+                  </span>
+                {/each}
+              </div>
+            </div>
+          {/if}
         {/if}
 
         <!-- Shared Authenticated Scan Accordion for BOTH web_url AND api_collection (P1 Fix) -->
@@ -2375,6 +2937,84 @@ def load_session_blob(raw_bytes):
           </div>
 
           <!-- Output View Switcher Tabs + Secondary Export Actions -->
+          {#if scanResult.exit_criteria}
+            <div class="quality-gate-card tone-{scanResult.exit_criteria.tone || 'warning'}">
+              <div class="qg-header">
+                <div class="qg-left">
+                  <span class="qg-badge">{scanResult.exit_criteria.gate_status}</span>
+                  <strong class="qg-label">{scanResult.exit_criteria.gate_label}</strong>
+                </div>
+                <div class="qg-counts">
+                  <span>Blockers: <strong>{scanResult.exit_criteria.blocker_count}</strong></span>
+                  <span>Warnings: <strong>{scanResult.exit_criteria.warning_count}</strong></span>
+                </div>
+              </div>
+
+              {#if scanResult.auth_matrix?.rows?.length}
+                <div class="auth-matrix-wrap">
+                  <div class="am-title">
+                    Access Control Matrix ({scanResult.auth_matrix.requests_executed}/{scanResult.auth_matrix.max_requests} reqs{scanResult.auth_matrix.circuit_breaker_tripped ? " • Circuit Breaker Tripped" : ""})
+                  </div>
+                  <div class="am-table-scroll">
+                    <table class="am-table">
+                      <thead>
+                        <tr>
+                          <th>Endpoint</th>
+                          <th>Allowed</th>
+                          {#each scanResult.auth_matrix.roles as r}
+                            <th>{r}</th>
+                          {/each}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {#each scanResult.auth_matrix.rows as row}
+                          <tr>
+                            <td class="am-ep"><code>{row.method} {row.path}</code></td>
+                            <td class="am-allowed">{(row.allowed_roles || []).join(", ")}</td>
+                            {#each scanResult.auth_matrix.roles as r}
+                              {@const cell = row.results?.[r]}
+                              <td>
+                                {#if cell}
+                                  <span class="am-cell-pill {(cell.verdict || '').toLowerCase()}">
+                                    {cell.verdict} ({cell.status_code || "ERR"})
+                                  </span>
+                                {:else}
+                                  —
+                                {/if}
+                              </td>
+                            {/each}
+                          </tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              {/if}
+
+              {#if scanResult.spec_audit?.security_test_cases?.length}
+                <div class="hitl-checklist-box">
+                  <div class="hitl-title">Shift-Left Security Test Cases ที่สร้างให้ทีม QA ({scanResult.spec_audit.security_test_cases.length} เคส)</div>
+                  <ul class="hitl-list">
+                    {#each scanResult.spec_audit.security_test_cases as tc}
+                      <li><strong>[{tc.id}]</strong> <code>{tc.target}</code> — {tc.test_case}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+
+              {#if scanResult.exit_criteria.manual_hitl_checklist?.length}
+                <div class="hitl-checklist-box">
+                  <div class="hitl-title">Manual HITL Checklist (QA ตรวจสอบปิดท้ายก่อนขึ้น Production)</div>
+                  <ul class="hitl-list">
+                    {#each scanResult.exit_criteria.manual_hitl_checklist as item}
+                      <li><strong>[{item.category}]</strong> {item.title}</li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+            </div>
+          {/if}
+
           <div class="result-tabs-bar">
             <div class="result-tabs" role="tablist" aria-label="มุมมองผลลัพธ์การสแกน">
               <button
@@ -2439,6 +3079,33 @@ def load_session_blob(raw_bytes):
                 placeholder="ค้นหาช่องโหว่ตามชื่อ, หมวดหมู่, OWASP, CWE หรือ URL..."
                 bind:value={findingSearch}
               />
+              {#if translatableFilteredFindings.length > 0}
+                <button
+                  type="button"
+                  class="btn-translate-all"
+                  class:active={allVisibleShowingThai}
+                  disabled={isTranslatingAll}
+                  on:click={toggleTranslateAllFindings}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m5 8 6 6"/>
+                    <path d="m4 14 6-6 2-3"/>
+                    <path d="M2 5h12"/>
+                    <path d="M7 2h1"/>
+                    <path d="m22 22-5-10-5 10"/>
+                    <path d="M14 18h6"/>
+                  </svg>
+                  <span>
+                    {#if isTranslatingAll}
+                      กำลังแปลภาษาไทย...
+                    {:else if allVisibleShowingThai}
+                      แสดงต้นฉบับ (EN)
+                    {:else}
+                      แปลไทยทั้งหมด ({translatableFilteredFindings.length})
+                    {/if}
+                  </span>
+                </button>
+              {/if}
               {#if filteredFindings.length > 1}
                 <button type="button" class="btn-collapse-all" on:click={toggleCollapseAllFindings}>
                   {collapsedFindingIds.size >= filteredFindings.length ? "ขยายทั้งหมด" : "ย่อทั้งหมด"}
@@ -2476,6 +3143,10 @@ def load_session_blob(raw_bytes):
               <div class="findings-list">
                 {#each filteredFindings as f, fIdx (f.id)}
                   {@const isCollapsed = collapsedFindingIds.has(f.id)}
+                  {@const isTranslating = translatingFindingIds.has(f.id)}
+                  {@const translatedObj = translatedFindingsMap[f.id]}
+                  {@const isShowingThai = showThaiFindingIds.has(f.id) && !!translatedObj}
+                  {@const canTranslate = findingNeedsThai(f)}
                   <article
                     class="finding-card sev-{(f.severity || 'Info').toLowerCase()}"
                     style="--stagger-idx: {Math.min(fIdx, 8)};"
@@ -2489,6 +3160,33 @@ def load_session_blob(raw_bytes):
                       </div>
                       <div class="finding-card-tools">
                         <span class="finding-id">{f.id}</span>
+                        {#if canTranslate}
+                          <button
+                            type="button"
+                            class="btn-card-tool btn-card-translate"
+                            class:active={isShowingThai}
+                            disabled={isTranslating}
+                            on:click={() => toggleTranslateFinding(f)}
+                          >
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                              <path d="m5 8 6 6"/>
+                              <path d="m4 14 6-6 2-3"/>
+                              <path d="M2 5h12"/>
+                              <path d="M7 2h1"/>
+                              <path d="m22 22-5-10-5 10"/>
+                              <path d="M14 18h6"/>
+                            </svg>
+                            <span>
+                              {#if isTranslating}
+                                กำลังแปล...
+                              {:else if isShowingThai}
+                                ต้นฉบับ EN
+                              {:else}
+                                แปลไทย
+                              {/if}
+                            </span>
+                          </button>
+                        {/if}
                         <button
                           type="button"
                           class="btn-card-tool"
@@ -2513,7 +3211,12 @@ def load_session_blob(raw_bytes):
                     </div>
 
                     {#if !isCollapsed}
-                      <p class="finding-desc">{f.description}</p>
+                      <p class="finding-desc">
+                        {#if isShowingThai}
+                          <span class="th-translated-badge">TH</span>
+                        {/if}
+                        {isShowingThai ? (translatedObj.description || f.description) : f.description}
+                      </p>
 
                       {#if f.evidence}
                         <div class="evidence-box">
@@ -2529,7 +3232,10 @@ def load_session_blob(raw_bytes):
                       {#if f.remediation}
                         <div class="remediation-box">
                           <strong>แนวทางแก้ไข (Remediation):</strong>
-                          <span>{f.remediation}</span>
+                          {#if isShowingThai}
+                            <span class="th-translated-badge emerald">TH</span>
+                          {/if}
+                          <span>{isShowingThai ? (translatedObj.remediation || f.remediation) : f.remediation}</span>
                         </div>
                       {/if}
                     {/if}
@@ -2654,6 +3360,7 @@ def load_session_blob(raw_bytes):
         role="dialog"
         aria-modal="true"
         aria-labelledby="sec-info-modal-title"
+        use:focusTrap
       >
         <div class="sec-info-header">
           <div class="sec-info-header-left">
@@ -2855,6 +3562,7 @@ def load_session_blob(raw_bytes):
         role="dialog"
         aria-modal="true"
         aria-labelledby="cert-modal-title"
+        use:focusTrap
       >
         <div class="cert-modal-header">
           <div class="cert-modal-header-left">
@@ -2898,11 +3606,8 @@ def load_session_blob(raw_bytes):
                   <!-- Certificate Top Header -->
                   <div class="cert-brand-row">
                     <div class="cert-brand-left">
-                      <div class="cert-brand-shield" aria-hidden="true">
-                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-                          <path d="M12 2.5L4 6v5.8c0 5.1 3.4 9.6 8 10.7 4.6-1.1 8-5.6 8-10.7V6l-8-3.5z" stroke="#818cf8" stroke-width="2" fill="rgba(99,102,241,0.18)"/>
-                          <path d="M8.8 12.2l2.2 2.2 4.4-4.6" stroke="#6ee7b7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-                        </svg>
+                      <div class="cert-brand-shield">
+                        <img src="/spectra-logo.png" alt="Spectra QA Logo" class="cert-brand-logo-img" />
                       </div>
                       <div>
                         <div class="cert-brand-title">SPECTRA QA</div>
@@ -3099,6 +3804,7 @@ def load_session_blob(raw_bytes):
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="prd-modal-title"
+        use:focusTrap
       >
         <div class="prd-modal-head">
           <div class="prd-modal-icon" aria-hidden="true">
@@ -3155,6 +3861,32 @@ def load_session_blob(raw_bytes):
 
 <style>
   .qa-security-container {
+    --sec-bg-deep: #0a0b12;
+    --sec-bg-surface: #0f111a;
+    --sec-bg-elevated: #12141c;
+    --sec-text: var(--text, #f8fafc);
+    --sec-text-bright: #ffffff;
+    --sec-text-secondary: var(--text-secondary, #cbd5e1);
+    --sec-text-muted: var(--text-muted, #94a3b8);
+    --sec-text-dim: #64748b;
+    --sec-accent: var(--primary, #6366f1);
+    --sec-accent-light: #818cf8;
+    --sec-accent-pale: #a5b4fc;
+    --sec-accent-tint: #c7d2fe;
+    --sec-violet: #a855f7;
+    --sec-violet-light: #c084fc;
+    --sec-emerald: #10b981;
+    --sec-emerald-light: #34d399;
+    --sec-emerald-tint: #6ee7b7;
+    --sec-amber: #f59e0b;
+    --sec-amber-light: #fbbf24;
+    --sec-amber-tint: #fcd34d;
+    --sec-rose: #f43f5e;
+    --sec-rose-light: #fb7185;
+    --sec-rose-tint: #fda4af;
+    --sec-cyan: #06b6d4;
+    --sec-cyan-tint: #67e8f9;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -3206,7 +3938,7 @@ def load_session_blob(raw_bytes):
     cursor: pointer;
     font-size: 0.82rem;
     font-weight: 600;
-    transition: all 0.18s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
   }
 
   .btn-back:hover,
@@ -3215,7 +3947,7 @@ def load_session_blob(raw_bytes):
   .btn-reset-result:hover {
     border-color: var(--primary, #6366f1);
     background: rgba(99, 102, 241, 0.14);
-    color: #ffffff;
+    color: var(--sec-text-bright);
   }
 
   .active-project-badge {
@@ -3234,7 +3966,7 @@ def load_session_blob(raw_bytes):
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: #10b981;
+    background: var(--sec-emerald);
   }
 
   /* Neutral Slate Panel Surfaces (DESIGN.md Flat-By-Default) */
@@ -3272,7 +4004,7 @@ def load_session_blob(raw_bytes):
   .btn-info-guide:hover {
     background: rgba(99, 102, 241, 0.28);
     border-color: rgba(129, 140, 248, 0.7);
-    color: #ffffff;
+    color: var(--sec-text-bright);
   }
 
   .header-title-wrap {
@@ -3287,7 +4019,7 @@ def load_session_blob(raw_bytes):
     border-radius: 12px;
     background: rgba(99, 102, 241, 0.14);
     border: 1px solid rgba(99, 102, 241, 0.32);
-    color: #a855f7;
+    color: var(--sec-violet);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3311,7 +4043,7 @@ def load_session_blob(raw_bytes):
   /* 4-Mode Selector Grid */
   .mode-selector-grid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 12px;
   }
 
@@ -3328,7 +4060,7 @@ def load_session_blob(raw_bytes):
     border: 1px solid rgba(255, 255, 255, 0.08);
     color: var(--text, #f8fafc);
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
   }
 
   .mode-card:hover {
@@ -3337,7 +4069,7 @@ def load_session_blob(raw_bytes):
   }
 
   .mode-card.active {
-    border-color: #6366f1;
+    border-color: var(--sec-accent);
     background: rgba(99, 102, 241, 0.14);
     box-shadow: 0 8px 24px rgba(99, 102, 241, 0.2);
   }
@@ -3353,9 +4085,9 @@ def load_session_blob(raw_bytes):
   }
 
   .mode-icon.cyan { background: rgba(6, 182, 212, 0.16); color: #22d3ee; }
-  .mode-icon.violet { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
-  .mode-icon.emerald { background: rgba(16, 185, 129, 0.16); color: #34d399; }
-  .mode-icon.amber { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+  .mode-icon.violet { background: rgba(168, 85, 247, 0.16); color: var(--sec-violet-light); }
+  .mode-icon.emerald { background: rgba(16, 185, 129, 0.16); color: var(--sec-emerald-light); }
+  .mode-icon.amber { background: rgba(245, 158, 11, 0.16); color: var(--sec-amber-light); }
 
   .mode-copy {
     display: flex;
@@ -3440,14 +4172,14 @@ def load_session_blob(raw_bytes):
     gap: 12px;
   }
 
-  /* DESIGN.md input-default: #0a0b12 obsidian-surface, 12px radius, 12px 15px padding */
+  /* DESIGN.md input-default: var(--sec-bg-deep) obsidian-surface, 12px radius, 12px 15px padding */
   .spectra-input,
   .spectra-textarea {
     width: 100%;
     padding: 12px 15px;
     border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.1);
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     color: var(--text, #f8fafc);
     font-family: 'Prompt', sans-serif;
     font-size: 0.85rem;
@@ -3458,13 +4190,13 @@ def load_session_blob(raw_bytes):
 
   .spectra-input.mono,
   .spectra-textarea.mono {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-family: var(--font-mono);
     font-size: 0.81rem;
   }
 
   .spectra-input:focus,
   .spectra-textarea:focus {
-    border-color: #6366f1;
+    border-color: var(--sec-accent);
     box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.25);
   }
 
@@ -3484,24 +4216,24 @@ def load_session_blob(raw_bytes):
   .preset-chip {
     background: rgba(99, 102, 241, 0.12);
     border: 1px solid rgba(99, 102, 241, 0.28);
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
     padding: 3px 10px;
     border-radius: 20px;
     font-size: 0.72rem;
     cursor: pointer;
-    transition: all 0.16s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
   }
 
   .preset-chip:hover {
     background: rgba(99, 102, 241, 0.24);
-    color: #ffffff;
+    color: var(--sec-text-bright);
   }
 
   /* Auth Accordion */
   .auth-accordion {
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 12px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     overflow: hidden;
   }
 
@@ -3538,7 +4270,7 @@ def load_session_blob(raw_bytes):
   }
 
   .auth-status-pill {
-    font-family: 'Outfit', monospace;
+    font-family: var(--font-mono);
     font-size: 0.7rem;
     padding: 3px 9px;
     border-radius: 8px;
@@ -3570,7 +4302,7 @@ def load_session_blob(raw_bytes):
   .btn-mini-action {
     background: rgba(99, 102, 241, 0.14);
     border: 1px solid rgba(99, 102, 241, 0.3);
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
     padding: 4px 10px;
     border-radius: 8px;
     font-size: 0.73rem;
@@ -3582,7 +4314,7 @@ def load_session_blob(raw_bytes):
   .btn-del-row {
     background: rgba(244, 63, 94, 0.14);
     border: 1px solid rgba(244, 63, 94, 0.3);
-    color: #fda4af;
+    color: var(--sec-rose-tint);
     padding: 5px 10px;
     border-radius: 8px;
     font-size: 0.73rem;
@@ -3593,7 +4325,7 @@ def load_session_blob(raw_bytes):
     border: 1.5px dashed rgba(99, 102, 241, 0.35);
     border-radius: 12px;
     padding: 12px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     color: var(--text-secondary, #cbd5e1);
     font-size: 0.78rem;
     display: flex;
@@ -3602,12 +4334,12 @@ def load_session_blob(raw_bytes):
     gap: 8px;
     cursor: pointer;
     text-align: center;
-    transition: all 0.18s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
   }
 
   .code-dropzone:hover,
   .code-dropzone.drag-over {
-    border-color: #6366f1;
+    border-color: var(--sec-accent);
     background: rgba(99, 102, 241, 0.1);
   }
 
@@ -3618,13 +4350,13 @@ def load_session_blob(raw_bytes):
   }
 
   .file-chip {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
     font-size: 0.72rem;
     padding: 3px 10px;
     border-radius: 8px;
     background: rgba(16, 185, 129, 0.14);
     border: 1px solid rgba(16, 185, 129, 0.32);
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
   }
 
   .info-banner {
@@ -3643,7 +4375,7 @@ def load_session_blob(raw_bytes):
     gap: 10px;
     padding: 12px;
     border-radius: 12px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
     cursor: pointer;
   }
@@ -3661,14 +4393,14 @@ def load_session_blob(raw_bytes):
     font-size: 0.8rem;
   }
 
-  /* DESIGN.md Primary CTA: 2-stop Indigo (#6366f1) to Plasma Violet (#a855f7) */
+  /* DESIGN.md Primary CTA: 2-stop Indigo (var(--sec-accent)) to Plasma Violet (var(--sec-violet)) */
   .btn-scan-primary {
     width: 100%;
     padding: 12px 24px;
     border: none;
     border-radius: 12px;
     background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
-    color: #ffffff;
+    color: var(--sec-text-bright);
     font-weight: 700;
     font-size: 0.9rem;
     cursor: pointer;
@@ -3677,7 +4409,7 @@ def load_session_blob(raw_bytes):
     justify-content: center;
     gap: 8px;
     box-shadow: 0 4px 15px rgba(99, 102, 241, 0.3);
-    transition: all 0.2s ease;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
   }
 
   .btn-scan-primary:hover:not(:disabled) {
@@ -3734,9 +4466,9 @@ def load_session_blob(raw_bytes):
     width: 56px;
     height: 56px;
     border-radius: 12px;
-    background: #12141c;
+    background: var(--sec-bg-elevated);
     border: 1px solid rgba(168, 85, 247, 0.45);
-    color: #c084fc;
+    color: var(--sec-violet-light);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3754,7 +4486,7 @@ def load_session_blob(raw_bytes):
   }
 
   .scan-elapsed-pill {
-    font-family: 'Outfit', monospace;
+    font-family: var(--font-mono);
     font-size: 0.75rem;
     font-weight: 700;
     padding: 4px 12px;
@@ -3769,7 +4501,7 @@ def load_session_blob(raw_bytes):
     max-width: 440px;
     height: 8px;
     border-radius: 20px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.1);
     overflow: hidden;
   }
@@ -3797,17 +4529,17 @@ def load_session_blob(raw_bytes):
     gap: 10px;
     padding: 9px 12px;
     border-radius: 12px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.07);
     color: var(--text-muted, #94a3b8);
     font-size: 0.8rem;
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s cubic-bezier(0.16, 1, 0.3, 1), color 0.25s cubic-bezier(0.16, 1, 0.3, 1), transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .stage-step-row.active {
     background: rgba(99, 102, 241, 0.14);
     border-color: rgba(99, 102, 241, 0.45);
-    color: #ffffff;
+    color: var(--sec-text-bright);
     transform: translateX(4px);
   }
 
@@ -3824,7 +4556,7 @@ def load_session_blob(raw_bytes):
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-family: 'Outfit', monospace;
+    font-family: var(--font-mono);
     font-size: 0.72rem;
     font-weight: 700;
     background: rgba(255, 255, 255, 0.06);
@@ -3833,7 +4565,7 @@ def load_session_blob(raw_bytes):
 
   .stage-step-row.done .stage-indicator {
     background: rgba(16, 185, 129, 0.22);
-    color: #34d399;
+    color: var(--sec-emerald-light);
   }
 
   .stage-step-row.active .stage-indicator {
@@ -3858,16 +4590,16 @@ def load_session_blob(raw_bytes):
     border-radius: 12px;
     background: rgba(244, 63, 94, 0.14);
     border: 1px solid rgba(244, 63, 94, 0.4);
-    color: #fda4af;
+    color: var(--sec-rose-tint);
     font-size: 0.82rem;
     font-weight: 700;
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
   }
 
   .btn-cancel-scan:hover {
     background: rgba(244, 63, 94, 0.26);
-    color: #ffffff;
+    color: var(--sec-text-bright);
   }
 
   /* Error Recovery Card */
@@ -3877,7 +4609,7 @@ def load_session_blob(raw_bytes):
     border-radius: 20px;
     background: rgba(244, 63, 94, 0.14);
     border: 1px solid rgba(244, 63, 94, 0.35);
-    color: #fb7185;
+    color: var(--sec-rose-light);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -3889,7 +4621,7 @@ def load_session_blob(raw_bytes):
     color: #fecdd3;
     padding: 12px 16px;
     border-radius: 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
     font-size: 0.8rem;
   }
 
@@ -3902,7 +4634,7 @@ def load_session_blob(raw_bytes):
   .btn-retry-scan {
     background: linear-gradient(135deg, #6366f1 0%, #a855f7 100%);
     border: none;
-    color: #ffffff;
+    color: var(--sec-text-bright);
     padding: 8px 16px;
     border-radius: 12px;
     font-size: 0.8rem;
@@ -3934,7 +4666,7 @@ def load_session_blob(raw_bytes):
   .btn-rescan-inline {
     background: rgba(99, 102, 241, 0.22);
     border: 1px solid rgba(99, 102, 241, 0.48);
-    color: #ffffff;
+    color: var(--sec-text-bright);
     padding: 6px 12px;
     border-radius: 8px;
     font-size: 0.76rem;
@@ -3943,7 +4675,7 @@ def load_session_blob(raw_bytes):
   }
 
   .btn-rescan-inline:hover {
-    background: #6366f1;
+    background: var(--sec-accent);
   }
 
   /* Post-Scan Report Status Verdict Banner */
@@ -3956,7 +4688,7 @@ def load_session_blob(raw_bytes):
     padding: 16px 18px;
     border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.12);
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     animation: verdictArrival 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
@@ -3997,12 +4729,12 @@ def load_session_blob(raw_bytes):
     justify-content: center;
     flex-shrink: 0;
     background: rgba(16, 185, 129, 0.18);
-    color: #34d399;
+    color: var(--sec-emerald-light);
   }
 
-  .tone-warning .verdict-icon-orb { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
+  .tone-warning .verdict-icon-orb { background: rgba(245, 158, 11, 0.2); color: var(--sec-amber-light); }
   .tone-high .verdict-icon-orb { background: rgba(249, 115, 22, 0.2); color: #fb923c; }
-  .tone-critical .verdict-icon-orb { background: rgba(244, 63, 94, 0.22); color: #fb7185; }
+  .tone-critical .verdict-icon-orb { background: rgba(244, 63, 94, 0.22); color: var(--sec-rose-light); }
 
   .verdict-copy {
     display: flex;
@@ -4026,15 +4758,15 @@ def load_session_blob(raw_bytes):
     border-radius: 8px;
     letter-spacing: 0.04em;
     background: rgba(16, 185, 129, 0.22);
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
   }
 
   .tone-warning .verdict-pill { background: rgba(245, 158, 11, 0.22); color: #fde047; }
   .tone-high .verdict-pill { background: rgba(249, 115, 22, 0.22); color: #fdba74; }
-  .tone-critical .verdict-pill { background: rgba(244, 63, 94, 0.25); color: #fda4af; }
+  .tone-critical .verdict-pill { background: rgba(244, 63, 94, 0.25); color: var(--sec-rose-tint); }
 
   .verdict-target-chip {
-    font-family: monospace;
+    font-family: var(--font-mono);
     font-size: 0.74rem;
     padding: 3px 9px;
     border-radius: 8px;
@@ -4079,19 +4811,19 @@ def load_session_blob(raw_bytes):
     cursor: pointer;
     white-space: nowrap;
     box-shadow: 0 6px 20px rgba(16, 185, 129, 0.2);
-    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .btn-excel-export:hover:not(:disabled) {
     transform: translateY(-1px);
     background: linear-gradient(135deg, rgba(16, 185, 129, 0.36) 0%, rgba(6, 182, 212, 0.32) 100%);
-    border-color: #34d399;
+    border-color: var(--sec-emerald-light);
     box-shadow: 0 10px 24px rgba(16, 185, 129, 0.3);
   }
 
   .btn-excel-export.done {
     background: rgba(16, 185, 129, 0.32);
-    border-color: #34d399;
+    border-color: var(--sec-emerald-light);
   }
 
   .btn-excel-export:disabled {
@@ -4125,16 +4857,16 @@ def load_session_blob(raw_bytes):
 
   .ring-progress {
     fill: none;
-    stroke: #34d399;
+    stroke: var(--sec-emerald-light);
     stroke-width: 4.5;
     stroke-linecap: round;
     transition: stroke-dashoffset 0.75s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .grade-b .ring-progress { stroke: #22d3ee; }
-  .grade-c .ring-progress { stroke: #fbbf24; }
+  .grade-c .ring-progress { stroke: var(--sec-amber-light); }
   .grade-d .ring-progress,
-  .grade-f .ring-progress { stroke: #fb7185; }
+  .grade-f .ring-progress { stroke: var(--sec-rose-light); }
 
   /* Results Panel Summary Bar */
   .posture-summary-bar {
@@ -4145,7 +4877,7 @@ def load_session_blob(raw_bytes):
     flex-wrap: wrap;
     padding: 14px;
     border-radius: 12px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
 
@@ -4166,13 +4898,13 @@ def load_session_blob(raw_bytes):
     align-items: center;
     justify-content: center;
     background: rgba(16, 185, 129, 0.16);
-    color: #34d399;
+    color: var(--sec-emerald-light);
   }
 
   .grade-b .grade-circle { background: rgba(6, 182, 212, 0.16); color: #22d3ee; }
-  .grade-c .grade-circle { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+  .grade-c .grade-circle { background: rgba(245, 158, 11, 0.16); color: var(--sec-amber-light); }
   .grade-d .grade-circle,
-  .grade-f .grade-circle { background: rgba(244, 63, 94, 0.16); color: #fb7185; }
+  .grade-f .grade-circle { background: rgba(244, 63, 94, 0.16); color: var(--sec-rose-light); }
 
   .score-meta {
     display: flex;
@@ -4212,18 +4944,18 @@ def load_session_blob(raw_bytes):
     color: var(--text-secondary, #cbd5e1);
     font-size: 0.76rem;
     cursor: pointer;
-    transition: all 0.16s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
   }
 
   .sev-counter-pill.active {
-    border-color: #6366f1;
+    border-color: var(--sec-accent);
     background: rgba(99, 102, 241, 0.18);
-    color: #ffffff;
+    color: var(--sec-text-bright);
   }
 
-  .sev-counter-pill.critical .s-count { color: #fb7185; font-weight: 700; }
+  .sev-counter-pill.critical .s-count { color: var(--sec-rose-light); font-weight: 700; }
   .sev-counter-pill.high .s-count { color: #f97316; font-weight: 700; }
-  .sev-counter-pill.medium .s-count { color: #fbbf24; font-weight: 700; }
+  .sev-counter-pill.medium .s-count { color: var(--sec-amber-light); font-weight: 700; }
   .sev-counter-pill.low .s-count { color: #38bdf8; font-weight: 700; }
 
   .result-tabs-bar {
@@ -4243,7 +4975,7 @@ def load_session_blob(raw_bytes):
   }
 
   .res-tab {
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
     color: var(--text-muted, #94a3b8);
     padding: 7px 14px;
@@ -4251,13 +4983,13 @@ def load_session_blob(raw_bytes):
     font-size: 0.8rem;
     font-weight: 600;
     cursor: pointer;
-    transition: all 0.16s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
   }
 
   .res-tab.active {
     background: rgba(99, 102, 241, 0.18);
-    border-color: #6366f1;
-    color: #ffffff;
+    border-color: var(--sec-accent);
+    color: var(--sec-text-bright);
   }
 
   .export-actions {
@@ -4278,8 +5010,8 @@ def load_session_blob(raw_bytes):
   }
 
   .btn-secondary-sm:hover {
-    border-color: #6366f1;
-    color: #ffffff;
+    border-color: var(--sec-accent);
+    color: var(--sec-text-bright);
   }
 
   .findings-toolbar {
@@ -4301,8 +5033,41 @@ def load_session_blob(raw_bytes):
   }
 
   .btn-collapse-all:hover {
-    border-color: #6366f1;
-    color: #ffffff;
+    border-color: var(--sec-accent);
+    color: var(--sec-text-bright);
+  }
+
+  .btn-translate-all {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(99, 102, 241, 0.14);
+    border: 1px solid rgba(129, 140, 248, 0.36);
+    color: var(--sec-accent-tint);
+    padding: 10px 14px;
+    border-radius: 12px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+  }
+
+  .btn-translate-all:hover:not(:disabled) {
+    background: rgba(99, 102, 241, 0.24);
+    border-color: rgba(165, 180, 252, 0.65);
+    color: var(--sec-text-bright);
+  }
+
+  .btn-translate-all.active {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: var(--sec-emerald-tint);
+  }
+
+  .btn-translate-all:disabled {
+    opacity: 0.6;
+    cursor: wait;
   }
 
   /* Natural Flow Findings List (No Nested Scroll Trap) */
@@ -4313,7 +5078,7 @@ def load_session_blob(raw_bytes):
   }
 
   .finding-card {
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     padding: 14px 16px;
@@ -4356,8 +5121,58 @@ def load_session_blob(raw_bytes):
   }
 
   .btn-card-tool:hover {
-    border-color: #6366f1;
-    color: #ffffff;
+    border-color: var(--sec-accent);
+    color: var(--sec-text-bright);
+  }
+
+  .btn-card-translate {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(99, 102, 241, 0.12);
+    border-color: rgba(129, 140, 248, 0.32);
+    color: var(--sec-accent-tint);
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  .btn-card-translate:hover:not(:disabled) {
+    background: rgba(99, 102, 241, 0.24);
+    border-color: rgba(165, 180, 252, 0.65);
+    color: var(--sec-text-bright);
+  }
+
+  .btn-card-translate.active {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(52, 211, 153, 0.42);
+    color: var(--sec-emerald-tint);
+  }
+
+  .btn-card-translate:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .th-translated-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px 6px;
+    margin-right: 6px;
+    border-radius: 8px;
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    background: rgba(99, 102, 241, 0.2);
+    border: 1px solid rgba(129, 140, 248, 0.38);
+    color: var(--sec-accent-tint);
+    vertical-align: 1px;
+  }
+
+  .th-translated-badge.emerald {
+    background: rgba(16, 185, 129, 0.2);
+    border-color: rgba(52, 211, 153, 0.4);
+    color: var(--sec-emerald-tint);
+    margin-left: 4px;
   }
 
   .sev-badge {
@@ -4369,24 +5184,24 @@ def load_session_blob(raw_bytes):
     text-transform: uppercase;
   }
 
-  .sev-badge.critical { background: rgba(244, 63, 94, 0.2); color: #fda4af; }
+  .sev-badge.critical { background: rgba(244, 63, 94, 0.2); color: var(--sec-rose-tint); }
   .sev-badge.high { background: rgba(249, 115, 22, 0.2); color: #fdba74; }
   .sev-badge.medium { background: rgba(245, 158, 11, 0.2); color: #fde047; }
   .sev-badge.low { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
-  .sev-badge.info { background: rgba(148, 163, 184, 0.18); color: #cbd5e1; }
+  .sev-badge.info { background: rgba(148, 163, 184, 0.18); color: var(--sec-text-secondary); }
 
   .std-chip {
-    font-family: 'Outfit', monospace;
+    font-family: var(--font-mono);
     font-size: 0.7rem;
     padding: 3px 8px;
     border-radius: 8px;
     background: rgba(99, 102, 241, 0.14);
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
   }
 
   .std-chip.cyan {
     background: rgba(6, 182, 212, 0.14);
-    color: #67e8f9;
+    color: var(--sec-cyan-tint);
   }
 
   .cat-label,
@@ -4411,7 +5226,7 @@ def load_session_blob(raw_bytes):
     background: rgba(255, 255, 255, 0.06);
     padding: 2px 7px;
     border-radius: 8px;
-    color: #67e8f9;
+    color: var(--sec-cyan-tint);
   }
 
   .finding-desc {
@@ -4473,12 +5288,12 @@ def load_session_blob(raw_bytes):
     gap: 12px;
     padding: 12px;
     border-radius: 12px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
 
   .h-status-pill {
-    font-family: 'Outfit', monospace;
+    font-family: var(--font-mono);
     font-size: 0.72rem;
     font-weight: 700;
     padding: 3px 9px;
@@ -4487,9 +5302,9 @@ def load_session_blob(raw_bytes):
     text-align: center;
   }
 
-  .h-status-pill.pass { background: rgba(16, 185, 129, 0.18); color: #34d399; }
-  .h-status-pill.warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
-  .h-status-pill.fail { background: rgba(244, 63, 94, 0.18); color: #fb7185; }
+  .h-status-pill.pass { background: rgba(16, 185, 129, 0.18); color: var(--sec-emerald-light); }
+  .h-status-pill.warn { background: rgba(245, 158, 11, 0.18); color: var(--sec-amber-light); }
+  .h-status-pill.fail { background: rgba(244, 63, 94, 0.18); color: var(--sec-rose-light); }
 
   .h-info {
     display: flex;
@@ -4505,7 +5320,7 @@ def load_session_blob(raw_bytes):
 
   .h-val code {
     font-size: 0.76rem;
-    color: #67e8f9;
+    color: var(--sec-cyan-tint);
     word-break: break-all;
   }
 
@@ -4522,7 +5337,7 @@ def load_session_blob(raw_bytes):
   }
 
   .surf-stat {
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     padding: 12px;
@@ -4535,7 +5350,7 @@ def load_session_blob(raw_bytes):
     font-family: 'Outfit', sans-serif;
     font-size: 1rem;
     font-weight: 700;
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
   }
 
   .surf-lbl {
@@ -4561,23 +5376,23 @@ def load_session_blob(raw_bytes):
     gap: 10px;
     padding: 8px 12px;
     border-radius: 8px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
     font-size: 0.78rem;
   }
 
   .http-code {
-    font-family: 'Outfit', monospace;
+    font-family: var(--font-mono);
     font-weight: 700;
     padding: 2px 8px;
     border-radius: 8px;
     background: rgba(245, 158, 11, 0.16);
-    color: #fbbf24;
+    color: var(--sec-amber-light);
   }
 
   .http-code.ok {
     background: rgba(16, 185, 129, 0.16);
-    color: #34d399;
+    color: var(--sec-emerald-light);
   }
 
   .surf-url {
@@ -4588,7 +5403,7 @@ def load_session_blob(raw_bytes):
 
   .surf-lat {
     color: var(--text-muted, #94a3b8);
-    font-family: monospace;
+    font-family: var(--font-mono);
   }
 
   /* History List (Semantic Buttons & Semantic Grade Colors) */
@@ -4617,7 +5432,7 @@ def load_session_blob(raw_bytes):
     gap: 10px;
     padding: 10px 12px;
     border-radius: 12px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
     transition: border-color 0.16s ease;
   }
@@ -4651,7 +5466,7 @@ def load_session_blob(raw_bytes):
   .btn-rescan-row {
     background: rgba(99, 102, 241, 0.14);
     border: 1px solid rgba(99, 102, 241, 0.32);
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
     padding: 5px 10px;
     border-radius: 8px;
     font-size: 0.73rem;
@@ -4660,8 +5475,8 @@ def load_session_blob(raw_bytes):
   }
 
   .btn-rescan-row:hover {
-    background: #6366f1;
-    color: #ffffff;
+    background: var(--sec-accent);
+    color: var(--sec-text-bright);
   }
 
   .hist-grade {
@@ -4673,15 +5488,15 @@ def load_session_blob(raw_bytes):
     align-items: center;
     justify-content: center;
     background: rgba(16, 185, 129, 0.16);
-    color: #34d399;
+    color: var(--sec-emerald-light);
     font-family: 'Outfit', sans-serif;
     flex-shrink: 0;
   }
 
   .hist-grade.grade-b { background: rgba(6, 182, 212, 0.16); color: #22d3ee; }
-  .hist-grade.grade-c { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+  .hist-grade.grade-c { background: rgba(245, 158, 11, 0.16); color: var(--sec-amber-light); }
   .hist-grade.grade-d,
-  .hist-grade.grade-f { background: rgba(244, 63, 94, 0.18); color: #fb7185; }
+  .hist-grade.grade-f { background: rgba(244, 63, 94, 0.18); color: var(--sec-rose-light); }
 
   .g-letter { font-weight: 800; font-size: 1rem; line-height: 1; }
   .g-score { font-size: 0.68rem; }
@@ -4709,7 +5524,7 @@ def load_session_blob(raw_bytes):
   }
 
   .mode-tag {
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
     font-weight: 600;
   }
 
@@ -4732,7 +5547,7 @@ def load_session_blob(raw_bytes):
     border-radius: 20px;
     background: rgba(99, 102, 241, 0.14);
     border: 1px solid rgba(99, 102, 241, 0.32);
-    color: #a855f7;
+    color: var(--sec-violet);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -4767,14 +5582,14 @@ def load_session_blob(raw_bytes):
     font-size: 0.75rem;
     padding: 7px 12px;
     border-radius: 8px;
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.06);
     color: var(--text-secondary, #cbd5e1);
   }
 
   /* Markdown Report Preview with Global Element Styling */
   .markdown-preview {
-    background: #0a0b12;
+    background: var(--sec-bg-deep);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
     padding: 20px;
@@ -4786,7 +5601,7 @@ def load_session_blob(raw_bytes):
   .markdown-preview :global(h1),
   .markdown-preview :global(h2),
   .markdown-preview :global(h3) {
-    color: #f8fafc;
+    color: var(--sec-text);
     font-family: 'Outfit', 'Prompt', sans-serif;
     margin: 1.1em 0 0.45em;
   }
@@ -4811,10 +5626,10 @@ def load_session_blob(raw_bytes):
 
   .markdown-preview :global(code) {
     background: rgba(99, 102, 241, 0.16);
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
     padding: 2px 6px;
     border-radius: 8px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
   }
 
   .markdown-preview :global(pre) {
@@ -4836,7 +5651,7 @@ def load_session_blob(raw_bytes):
     width: 16px;
     height: 16px;
     border: 2px solid rgba(255, 255, 255, 0.25);
-    border-top-color: #ffffff;
+    border-top-color: var(--sec-text-bright);
     border-radius: 50%;
     display: inline-block;
     animation: spin 0.8s linear infinite;
@@ -4931,12 +5746,12 @@ def load_session_blob(raw_bytes):
     max-height: 86vh;
     display: flex;
     flex-direction: column;
-    background: #12141c;
+    background: var(--sec-bg-elevated);
     border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 18px;
+    border-radius: 20px;
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
     overflow: hidden;
-    color: #f8fafc;
+    color: var(--sec-text);
   }
 
   .sec-info-header {
@@ -4960,7 +5775,7 @@ def load_session_blob(raw_bytes):
     border-radius: 12px;
     background: rgba(99, 102, 241, 0.18);
     border: 1px solid rgba(129, 140, 248, 0.35);
-    color: #a5b4fc;
+    color: var(--sec-accent-pale);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -4971,22 +5786,22 @@ def load_session_blob(raw_bytes):
     margin: 0 0 3px;
     font-size: 1.08rem;
     font-weight: 700;
-    color: #f8fafc;
+    color: var(--sec-text);
   }
 
   .sec-info-header p {
     margin: 0;
     font-size: 0.82rem;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
   }
 
   .sec-info-close {
     width: 34px;
     height: 34px;
-    border-radius: 10px;
+    border-radius: 12px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     background: rgba(255, 255, 255, 0.04);
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -5012,10 +5827,10 @@ def load_session_blob(raw_bytes):
 
   .sec-info-tab {
     padding: 7px 13px;
-    border-radius: 9px;
+    border-radius: 8px;
     border: 1px solid rgba(255, 255, 255, 0.08);
     background: transparent;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
     font-family: inherit;
     font-size: 0.8rem;
     font-weight: 600;
@@ -5024,14 +5839,14 @@ def load_session_blob(raw_bytes):
   }
 
   .sec-info-tab:hover {
-    color: #f8fafc;
+    color: var(--sec-text);
     background: rgba(255, 255, 255, 0.04);
   }
 
   .sec-info-tab.active {
     background: rgba(99, 102, 241, 0.2);
     border-color: rgba(129, 140, 248, 0.5);
-    color: #ffffff;
+    color: var(--sec-text-bright);
   }
 
   .sec-info-body {
@@ -5063,7 +5878,7 @@ def load_session_blob(raw_bytes):
     height: 28px;
     border-radius: 50%;
     background: linear-gradient(135deg, #6366f1, #a855f7);
-    color: #ffffff;
+    color: var(--sec-text-bright);
     font-size: 0.85rem;
     font-weight: 700;
     display: flex;
@@ -5076,19 +5891,19 @@ def load_session_blob(raw_bytes):
     margin: 0 0 4px;
     font-size: 0.92rem;
     font-weight: 700;
-    color: #f8fafc;
+    color: var(--sec-text);
   }
 
   .info-step-item p {
     margin: 0;
     font-size: 0.82rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
     line-height: 1.55;
   }
 
   .info-notice-box {
     padding: 12px 14px;
-    border-radius: 10px;
+    border-radius: 12px;
     background: rgba(245, 158, 11, 0.1);
     border: 1px solid rgba(245, 158, 11, 0.32);
     color: #fde68a;
@@ -5125,23 +5940,23 @@ def load_session_blob(raw_bytes):
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
-  .guide-tag.cyan { background: rgba(6, 182, 212, 0.16); color: #67e8f9; border: 1px solid rgba(6, 182, 212, 0.35); }
+  .guide-tag.cyan { background: rgba(6, 182, 212, 0.16); color: var(--sec-cyan-tint); border: 1px solid rgba(6, 182, 212, 0.35); }
   .guide-tag.violet { background: rgba(168, 85, 247, 0.16); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.35); }
-  .guide-tag.emerald { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
-  .guide-tag.amber { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.35); }
+  .guide-tag.emerald { background: rgba(16, 185, 129, 0.16); color: var(--sec-emerald-tint); border: 1px solid rgba(16, 185, 129, 0.35); }
+  .guide-tag.amber { background: rgba(245, 158, 11, 0.16); color: var(--sec-amber-tint); border: 1px solid rgba(245, 158, 11, 0.35); }
 
   .info-guide-card h4 {
     margin: 0 0 6px;
     font-size: 0.9rem;
     font-weight: 700;
-    color: #f8fafc;
+    color: var(--sec-text);
   }
 
   .info-guide-card p,
   .info-guide-card li {
     margin: 0;
     font-size: 0.81rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
     line-height: 1.55;
   }
 
@@ -5173,12 +5988,12 @@ def load_session_blob(raw_bytes):
   .std-name {
     font-size: 0.9rem;
     font-weight: 700;
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
   }
 
   .std-desc {
     font-size: 0.81rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
     line-height: 1.55;
   }
 
@@ -5186,7 +6001,7 @@ def load_session_blob(raw_bytes):
     background: rgba(255, 255, 255, 0.08);
     color: #e2e8f0;
     padding: 1px 6px;
-    border-radius: 5px;
+    border-radius: 8px;
     font-size: 0.78rem;
   }
 
@@ -5202,22 +6017,22 @@ def load_session_blob(raw_bytes):
 
   .sec-info-shortcut {
     font-size: 0.76rem;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
   }
 
   .sec-info-shortcut code {
     background: rgba(255, 255, 255, 0.08);
     color: #e2e8f0;
     padding: 1px 6px;
-    border-radius: 4px;
+    border-radius: 8px;
   }
 
   .btn-info-confirm {
     padding: 9px 18px;
-    border-radius: 10px;
+    border-radius: 12px;
     border: none;
     background: linear-gradient(135deg, #6366f1, #a855f7);
-    color: #ffffff;
+    color: var(--sec-text-bright);
     font-family: inherit;
     font-size: 0.84rem;
     font-weight: 600;
@@ -5242,7 +6057,7 @@ def load_session_blob(raw_bytes):
   .std-count-badge {
     font-size: 0.72rem;
     font-weight: 600;
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
     background: rgba(99, 102, 241, 0.16);
     border: 1px solid rgba(129, 140, 248, 0.34);
     padding: 2px 9px;
@@ -5263,7 +6078,7 @@ def load_session_blob(raw_bytes):
     border-radius: 12px;
     background: rgba(10, 12, 20, 0.85);
     border: 1px solid rgba(255, 255, 255, 0.12);
-    color: #f8fafc;
+    color: var(--sec-text);
     font-family: inherit;
     font-size: 0.86rem;
     font-weight: 500;
@@ -5277,7 +6092,7 @@ def load_session_blob(raw_bytes):
   }
 
   .std-multiselect-trigger.open {
-    border-color: #818cf8;
+    border-color: var(--sec-accent-light);
     box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
   }
 
@@ -5290,7 +6105,7 @@ def load_session_blob(raw_bytes):
 
   .std-chevron {
     flex-shrink: 0;
-    color: #a5b4fc;
+    color: var(--sec-accent-pale);
     transition: transform 0.18s ease;
   }
 
@@ -5306,7 +6121,7 @@ def load_session_blob(raw_bytes):
     z-index: 60;
     background: #0d101b;
     border: 1px solid rgba(129, 140, 248, 0.36);
-    border-radius: 14px;
+    border-radius: 12px;
     box-shadow: 0 22px 48px rgba(0, 0, 0, 0.65);
     overflow: hidden;
   }
@@ -5323,7 +6138,7 @@ def load_session_blob(raw_bytes):
 
   .std-toolbar-hint {
     font-size: 0.72rem;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
   }
 
   .std-toolbar-actions {
@@ -5334,10 +6149,10 @@ def load_session_blob(raw_bytes):
 
   .std-mini-action {
     padding: 3px 9px;
-    border-radius: 7px;
+    border-radius: 8px;
     border: 1px solid rgba(129, 140, 248, 0.32);
     background: rgba(99, 102, 241, 0.12);
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
     font-family: inherit;
     font-size: 0.72rem;
     font-weight: 600;
@@ -5369,7 +6184,7 @@ def load_session_blob(raw_bytes):
     align-items: flex-start;
     gap: 11px;
     padding: 10px 11px;
-    border-radius: 10px;
+    border-radius: 12px;
     border: 1px solid transparent;
     background: transparent;
     color: #e2e8f0;
@@ -5392,14 +6207,14 @@ def load_session_blob(raw_bytes):
     width: 19px;
     height: 19px;
     margin-top: 2px;
-    border-radius: 6px;
+    border-radius: 8px;
     border: 1.5px solid rgba(148, 163, 184, 0.45);
     background: rgba(15, 23, 42, 0.8);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    color: #ffffff;
+    color: var(--sec-text-bright);
     transition: background 0.15s ease, border-color 0.15s ease;
   }
 
@@ -5426,7 +6241,7 @@ def load_session_blob(raw_bytes):
   .std-option-title {
     font-size: 0.84rem;
     font-weight: 600;
-    color: #f8fafc;
+    color: var(--sec-text);
     line-height: 1.35;
   }
 
@@ -5438,12 +6253,12 @@ def load_session_blob(raw_bytes):
     border-radius: 999px;
     background: rgba(99, 102, 241, 0.18);
     border: 1px solid rgba(129, 140, 248, 0.36);
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
   }
 
   .std-option-desc {
     font-size: 0.75rem;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
     line-height: 1.45;
   }
 
@@ -5470,12 +6285,12 @@ def load_session_blob(raw_bytes):
   .chip-remove-btn {
     background: transparent;
     border: none;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
     font-size: 0.92rem;
     line-height: 1;
     padding: 0 2px;
     cursor: pointer;
-    border-radius: 4px;
+    border-radius: 8px;
   }
 
   .chip-remove-btn:hover {
@@ -5503,7 +6318,7 @@ def load_session_blob(raw_bytes):
     justify-content: center;
     gap: 8px;
     padding: 10px 16px;
-    border-radius: 11px;
+    border-radius: 12px;
     border: 1px solid rgba(52, 211, 153, 0.45);
     background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(99, 102, 241, 0.34));
     color: #ecfdf5;
@@ -5530,7 +6345,7 @@ def load_session_blob(raw_bytes):
   .btn-cert-download {
     background: linear-gradient(135deg, #10b981 0%, #6366f1 100%);
     border-color: transparent;
-    color: #ffffff;
+    color: var(--sec-text-bright);
   }
 
   .btn-cert-download:disabled {
@@ -5555,7 +6370,7 @@ def load_session_blob(raw_bytes):
     max-height: 92vh;
     background: #0d101b;
     border: 1px solid rgba(129, 140, 248, 0.32);
-    border-radius: 18px;
+    border-radius: 20px;
     box-shadow: 0 28px 72px rgba(0, 0, 0, 0.72);
     display: flex;
     flex-direction: column;
@@ -5584,7 +6399,7 @@ def load_session_blob(raw_bytes):
     border-radius: 12px;
     background: linear-gradient(135deg, rgba(16, 185, 129, 0.25), rgba(99, 102, 241, 0.28));
     border: 1px solid rgba(52, 211, 153, 0.45);
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -5595,13 +6410,13 @@ def load_session_blob(raw_bytes):
     margin: 0;
     font-size: 1rem;
     font-weight: 700;
-    color: #f8fafc;
+    color: var(--sec-text);
   }
 
   .cert-modal-header p {
     margin: 2px 0 0;
     font-size: 0.78rem;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
   }
 
   .cert-modal-body {
@@ -5621,7 +6436,7 @@ def load_session_blob(raw_bytes):
   .cert-sheet {
     position: relative;
     width: 100%;
-    border-radius: 16px;
+    border-radius: 20px;
     padding: 14px;
     background:
       radial-gradient(ellipse 68% 58% at 14% 12%, rgba(99, 102, 241, 0.24) 0%, transparent 65%),
@@ -5653,7 +6468,7 @@ def load_session_blob(raw_bytes):
   .cert-inner-border {
     position: relative;
     border: 1px solid rgba(52, 211, 153, 0.28);
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 20px 26px 18px;
     display: flex;
     flex-direction: column;
@@ -5666,10 +6481,10 @@ def load_session_blob(raw_bytes):
     height: 24px;
     pointer-events: none;
   }
-  .cert-corner.tl { top: -1px; left: -1px; border-top: 2.5px solid #818cf8; border-left: 2.5px solid #818cf8; border-top-left-radius: 10px; }
-  .cert-corner.tr { top: -1px; right: -1px; border-top: 2.5px solid #34d399; border-right: 2.5px solid #34d399; border-top-right-radius: 10px; }
-  .cert-corner.bl { bottom: -1px; left: -1px; border-bottom: 2.5px solid #a855f7; border-left: 2.5px solid #a855f7; border-bottom-left-radius: 10px; }
-  .cert-corner.br { bottom: -1px; right: -1px; border-bottom: 2.5px solid #818cf8; border-right: 2.5px solid #818cf8; border-bottom-right-radius: 10px; }
+  .cert-corner.tl { top: -1px; left: -1px; border-top: 2.5px solid var(--sec-accent-light); border-left: 2.5px solid var(--sec-accent-light); border-top-left-radius: 10px; }
+  .cert-corner.tr { top: -1px; right: -1px; border-top: 2.5px solid var(--sec-emerald-light); border-right: 2.5px solid var(--sec-emerald-light); border-top-right-radius: 10px; }
+  .cert-corner.bl { bottom: -1px; left: -1px; border-bottom: 2.5px solid var(--sec-violet); border-left: 2.5px solid var(--sec-violet); border-bottom-left-radius: 10px; }
+  .cert-corner.br { bottom: -1px; right: -1px; border-bottom: 2.5px solid var(--sec-accent-light); border-right: 2.5px solid var(--sec-accent-light); border-bottom-right-radius: 10px; }
 
   .cert-brand-row {
     display: flex;
@@ -5688,14 +6503,25 @@ def load_session_blob(raw_bytes):
   }
 
   .cert-brand-shield {
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
-    background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(168, 85, 247, 0.24));
-    border: 1px solid rgba(129, 140, 248, 0.55);
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border-radius: 12px;
+    background: #080912;
+    border: 1px solid rgba(168, 85, 247, 0.42);
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    box-shadow: 0 2px 12px rgba(99, 102, 241, 0.28);
+  }
+
+  .cert-brand-logo-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
   }
 
   .cert-brand-title {
@@ -5703,14 +6529,14 @@ def load_session_blob(raw_bytes):
     font-size: 1.15rem;
     font-weight: 800;
     letter-spacing: 0.10em;
-    color: #f8fafc;
+    color: var(--sec-text);
     line-height: 1.05;
   }
 
   .cert-brand-sub {
     font-size: 0.63rem;
     letter-spacing: 0.16em;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
     margin-top: 2px;
   }
 
@@ -5729,16 +6555,16 @@ def load_session_blob(raw_bytes):
     border-radius: 999px;
     background: rgba(16, 185, 129, 0.14);
     border: 1px solid rgba(52, 211, 153, 0.52);
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
     font-size: 0.68rem;
     font-weight: 700;
     letter-spacing: 0.10em;
   }
 
   .cert-serial-code {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 0.72rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
   }
 
   .cert-center-block {
@@ -5754,7 +6580,7 @@ def load_session_blob(raw_bytes):
     font-size: 0.74rem;
     font-weight: 700;
     letter-spacing: 0.24em;
-    color: #a5b4fc;
+    color: var(--sec-accent-pale);
   }
 
   .cert-main-heading {
@@ -5762,14 +6588,14 @@ def load_session_blob(raw_bytes):
     font-size: 1.65rem;
     font-weight: 700;
     line-height: 1.22;
-    color: #f8fafc;
+    color: var(--sec-text);
   }
 
   .cert-statement {
     margin: 0;
     max-width: 720px;
     font-size: 0.83rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
     line-height: 1.55;
   }
 
@@ -5777,7 +6603,7 @@ def load_session_blob(raw_bytes):
     width: 100%;
     background: linear-gradient(135deg, rgba(17, 22, 41, 0.92), rgba(22, 25, 48, 0.84));
     border: 1px solid rgba(129, 140, 248, 0.34);
-    border-radius: 11px;
+    border-radius: 12px;
     padding: 13px 18px;
     display: grid;
     grid-template-columns: 1.1fr 1.5fr 1fr;
@@ -5801,22 +6627,22 @@ def load_session_blob(raw_bytes):
     font-size: 0.65rem;
     font-weight: 600;
     letter-spacing: 0.08em;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
   }
 
   .cert-meta-v {
     font-size: 0.88rem;
     font-weight: 600;
-    color: #f8fafc;
+    color: var(--sec-text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .cert-meta-v.mono {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 0.82rem;
-    color: #a5b4fc;
+    color: var(--sec-accent-pale);
   }
 
   .cert-standards-block {
@@ -5829,7 +6655,7 @@ def load_session_blob(raw_bytes):
   .cert-standards-caption {
     font-size: 0.68rem;
     letter-spacing: 0.08em;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
   }
 
   .cert-standards-pills {
@@ -5867,7 +6693,7 @@ def load_session_blob(raw_bytes):
     gap: 12px;
     background: rgba(15, 20, 36, 0.75);
     border: 1px solid rgba(52, 211, 153, 0.28);
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 10px 13px;
   }
 
@@ -5876,7 +6702,7 @@ def load_session_blob(raw_bytes):
     height: 50px;
     border-radius: 50%;
     background: radial-gradient(circle, rgba(16, 185, 129, 0.22), rgba(16, 185, 129, 0.05));
-    border: 2px solid #10b981;
+    border: 2px solid var(--sec-emerald);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -5888,12 +6714,12 @@ def load_session_blob(raw_bytes):
     font-family: 'Outfit', sans-serif;
     font-size: 1.05rem;
     font-weight: 800;
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
     line-height: 1;
   }
 
   .cert-score-val {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 0.62rem;
     color: #a7f3d0;
   }
@@ -5903,11 +6729,11 @@ def load_session_blob(raw_bytes):
     flex-direction: column;
     gap: 2px;
     font-size: 0.73rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
   }
 
   .cert-zero-ok {
-    color: #34d399;
+    color: var(--sec-emerald-light);
     font-weight: 700;
   }
 
@@ -5937,24 +6763,24 @@ def load_session_blob(raw_bytes):
 
   .cert-sig-title {
     font-size: 0.76rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
     font-weight: 500;
   }
 
   .cert-sig-org {
     font-size: 0.7rem;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
   }
 
   .cert-hash-chip {
     margin-top: 3px;
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 0.66rem;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
     background: rgba(15, 23, 42, 0.85);
     border: 1px solid rgba(148, 163, 184, 0.22);
     padding: 2px 8px;
-    border-radius: 5px;
+    border-radius: 8px;
   }
 
   .cert-custom-strip {
@@ -5976,7 +6802,7 @@ def load_session_blob(raw_bytes):
   .cert-custom-field label {
     font-size: 0.74rem;
     font-weight: 600;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
   }
 
   .cert-modal-footer {
@@ -6029,7 +6855,7 @@ def load_session_blob(raw_bytes):
     font-weight: 600;
     border: 1px solid rgba(148, 163, 184, 0.28);
     background: rgba(15, 23, 42, 0.72);
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
     cursor: pointer;
     transition: border-color 0.16s ease, background 0.16s ease;
   }
@@ -6037,29 +6863,29 @@ def load_session_blob(raw_bytes):
   .zap-status-pill.online {
     border-color: rgba(52, 211, 153, 0.45);
     background: rgba(16, 185, 129, 0.12);
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
   }
 
   .zap-status-pill.offline {
     border-color: rgba(245, 158, 11, 0.38);
     background: rgba(245, 158, 11, 0.10);
-    color: #fcd34d;
+    color: var(--sec-amber-tint);
   }
 
   .zap-dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #94a3b8;
+    background: var(--sec-text-muted);
   }
 
   .zap-status-pill.online .zap-dot {
-    background: #10b981;
+    background: var(--sec-emerald);
     box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
   }
 
   .zap-status-pill.offline .zap-dot {
-    background: #f59e0b;
+    background: var(--sec-amber);
   }
 
   .prd-warning-banner {
@@ -6068,7 +6894,7 @@ def load_session_blob(raw_bytes):
     align-items: flex-start;
     gap: 10px;
     padding: 11px 13px;
-    border-radius: 11px;
+    border-radius: 12px;
     background: rgba(245, 158, 11, 0.10);
     border: 1px solid rgba(245, 158, 11, 0.40);
     color: #fef3c7;
@@ -6083,7 +6909,7 @@ def load_session_blob(raw_bytes):
   .prd-warn-icon {
     flex-shrink: 0;
     margin-top: 1px;
-    color: #fbbf24;
+    color: var(--sec-amber-light);
   }
 
   .prd-warning-banner.severe .prd-warn-icon {
@@ -6106,7 +6932,7 @@ def load_session_blob(raw_bytes):
   .prd-warn-title code {
     background: rgba(0, 0, 0, 0.35);
     padding: 1px 6px;
-    border-radius: 4px;
+    border-radius: 8px;
     color: #fde68a;
   }
 
@@ -6139,14 +6965,14 @@ def load_session_blob(raw_bytes):
     font-size: 0.72rem;
     font-weight: 700;
     letter-spacing: 0.06em;
-    color: #c7d2fe;
+    color: var(--sec-accent-tint);
   }
 
   .zap-live-pct {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: var(--font-mono);
     font-size: 0.85rem;
     font-weight: 700;
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
   }
 
   .zap-live-msg {
@@ -6172,7 +6998,7 @@ def load_session_blob(raw_bytes):
     width: min(620px, 95vw);
     background: #101321;
     border: 1px solid rgba(248, 113, 113, 0.45);
-    border-radius: 16px;
+    border-radius: 20px;
     box-shadow: 0 28px 68px rgba(0, 0, 0, 0.75);
     overflow: hidden;
   }
@@ -6189,7 +7015,7 @@ def load_session_blob(raw_bytes):
   .prd-modal-icon {
     width: 40px;
     height: 40px;
-    border-radius: 11px;
+    border-radius: 12px;
     background: rgba(239, 68, 68, 0.20);
     border: 1px solid rgba(248, 113, 113, 0.45);
     color: #f87171;
@@ -6210,14 +7036,14 @@ def load_session_blob(raw_bytes):
   .prd-modal-head p {
     margin: 4px 0 0;
     font-size: 0.78rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
   }
 
   .prd-modal-head code {
     background: rgba(0, 0, 0, 0.4);
     color: #fca5a5;
     padding: 2px 6px;
-    border-radius: 5px;
+    border-radius: 8px;
     font-size: 0.76rem;
   }
 
@@ -6242,7 +7068,7 @@ def load_session_blob(raw_bytes):
     flex-direction: column;
     gap: 8px;
     font-size: 0.8rem;
-    color: #cbd5e1;
+    color: var(--sec-text-secondary);
     line-height: 1.5;
   }
 
@@ -6251,11 +7077,11 @@ def load_session_blob(raw_bytes):
     align-items: flex-start;
     gap: 10px;
     padding: 12px 14px;
-    border-radius: 10px;
+    border-radius: 12px;
     background: rgba(255, 255, 255, 0.03);
     border: 1px solid rgba(248, 113, 113, 0.30);
     font-size: 0.8rem;
-    color: #f8fafc;
+    color: var(--sec-text);
     line-height: 1.5;
     cursor: pointer;
   }
@@ -6286,10 +7112,10 @@ def load_session_blob(raw_bytes):
 
   .btn-prd-safe-switch {
     padding: 9px 14px;
-    border-radius: 10px;
+    border-radius: 12px;
     border: 1px solid rgba(52, 211, 153, 0.45);
     background: rgba(16, 185, 129, 0.16);
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
     font-family: inherit;
     font-size: 0.8rem;
     font-weight: 600;
@@ -6303,10 +7129,10 @@ def load_session_blob(raw_bytes):
 
   .btn-prd-confirm-danger {
     padding: 9px 15px;
-    border-radius: 10px;
+    border-radius: 12px;
     border: none;
     background: linear-gradient(135deg, #dc2626, #b91c1c);
-    color: #ffffff;
+    color: var(--sec-text-bright);
     font-family: inherit;
     font-size: 0.8rem;
     font-weight: 600;
@@ -6324,7 +7150,7 @@ def load_session_blob(raw_bytes):
     flex-direction: column;
     gap: 6px;
     padding: 9px 11px;
-    border-radius: 10px;
+    border-radius: 12px;
     background: rgba(255, 255, 255, 0.025);
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
@@ -6332,7 +7158,7 @@ def load_session_blob(raw_bytes):
   .stack-bar-title {
     font-size: 0.7rem;
     font-weight: 600;
-    color: #94a3b8;
+    color: var(--sec-text-muted);
     letter-spacing: 0.03em;
   }
 
@@ -6343,32 +7169,491 @@ def load_session_blob(raw_bytes):
   }
 
   .stack-tool-pill {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 3px 8px;
+    padding: 4px 10px;
     border-radius: 999px;
-    font-size: 0.7rem;
+    font-size: 0.72rem;
     font-weight: 600;
     background: rgba(245, 158, 11, 0.10);
     border: 1px solid rgba(245, 158, 11, 0.30);
-    color: #fcd34d;
+    color: var(--sec-amber-tint);
+    cursor: pointer;
+    font-family: inherit;
+    min-height: 28px;
+    transition:
+      background-color 160ms ease,
+      border-color 160ms ease,
+      transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 160ms ease;
+    outline: none;
+  }
+
+  .stack-tool-pill:hover,
+  .stack-tool-pill:focus-visible {
+    background: rgba(245, 158, 11, 0.18);
+    border-color: rgba(251, 191, 36, 0.62);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+    z-index: 30;
+  }
+
+  .stack-tool-pill:focus-visible {
+    box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.55), 0 4px 14px rgba(0, 0, 0, 0.32);
   }
 
   .stack-tool-pill.ready {
     background: rgba(16, 185, 129, 0.12);
     border-color: rgba(52, 211, 153, 0.36);
-    color: #6ee7b7;
+    color: var(--sec-emerald-tint);
+  }
+
+  .stack-tool-pill.ready:hover,
+  .stack-tool-pill.ready:focus-visible {
+    background: rgba(16, 185, 129, 0.20);
+    border-color: rgba(52, 211, 153, 0.68);
   }
 
   .stack-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #f59e0b;
+    background: var(--sec-amber);
+    flex-shrink: 0;
+    transition: box-shadow 180ms ease;
   }
 
   .stack-tool-pill.ready .stack-dot {
-    background: #10b981;
+    background: var(--sec-emerald);
+  }
+
+  .stack-tool-pill.ready:hover .stack-dot,
+  .stack-tool-pill.ready:focus-visible .stack-dot {
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.85);
+  }
+
+  /* Custom Dark Popover Tooltip for MCP Starter Stack */
+  .stack-tooltip {
+    position: absolute;
+    bottom: calc(100% + 10px);
+    width: max-content;
+    max-width: min(280px, 76vw);
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(15, 17, 26, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.35);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    text-align: left;
+    white-space: normal;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    z-index: 60;
+    transition:
+      opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      visibility 180ms;
+  }
+
+  .stack-tooltip.align-left {
+    left: 0;
+    transform: translateY(4px) scale(0.98);
+    transform-origin: bottom left;
+  }
+
+  .stack-tooltip.align-center {
+    left: 50%;
+    transform: translateX(-50%) translateY(4px) scale(0.98);
+    transform-origin: bottom center;
+  }
+
+  .stack-tooltip.align-right {
+    right: 0;
+    transform: translateY(4px) scale(0.98);
+    transform-origin: bottom right;
+  }
+
+  .stack-tooltip::after {
+    content: "";
+    position: absolute;
+    top: calc(100% - 5px);
+    width: 9px;
+    height: 9px;
+    background: rgba(15, 17, 26, 0.96);
+    border-right: 1px solid rgba(255, 255, 255, 0.13);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.13);
+    transform: rotate(45deg);
+  }
+
+  .stack-tooltip.align-left::after {
+    left: 20px;
+  }
+
+  .stack-tooltip.align-center::after {
+    left: calc(50% - 4.5px);
+  }
+
+  .stack-tooltip.align-right::after {
+    right: 22px;
+  }
+
+  .stack-tool-pill:hover .stack-tooltip,
+  .stack-tool-pill:focus-visible .stack-tooltip,
+  .stack-tool-pill.open .stack-tooltip {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .stack-tool-pill:hover .stack-tooltip.align-left,
+  .stack-tool-pill:focus-visible .stack-tooltip.align-left,
+  .stack-tool-pill.open .stack-tooltip.align-left,
+  .stack-tool-pill:hover .stack-tooltip.align-right,
+  .stack-tool-pill:focus-visible .stack-tooltip.align-right,
+  .stack-tool-pill.open .stack-tooltip.align-right {
+    transform: translateY(0) scale(1);
+  }
+
+  .stack-tool-pill:hover .stack-tooltip.align-center,
+  .stack-tool-pill:focus-visible .stack-tooltip.align-center,
+  .stack-tool-pill.open .stack-tooltip.align-center {
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+
+  .stack-tooltip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .stack-tooltip-name {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--sec-text);
+    letter-spacing: 0.01em;
+  }
+
+  .stack-tooltip-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 0.65rem;
+    font-weight: 600;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.32);
+    color: var(--sec-amber-tint);
+    white-space: nowrap;
+  }
+
+  .stack-tooltip-status.ready {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(52, 211, 153, 0.35);
+    color: var(--sec-emerald-tint);
+  }
+
+  .stack-tooltip-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .stack-tooltip-mode {
+    font-size: 0.69rem;
+    font-weight: 500;
+    color: var(--sec-accent-pale);
+    line-height: 1.3;
+  }
+
+  .stack-tooltip-role {
+    font-size: 0.72rem;
+    font-weight: 400;
+    color: var(--sec-text-secondary);
+    line-height: 1.45;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .stack-tool-pill,
+    .stack-tooltip {
+      transition: none;
+    }
+  }
+
+  /* 3-Layer QA Security AI Agent Styles */
+  .agent-submode-tabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .agent-subtab {
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--sec-text-secondary);
+    font-family: inherit;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+    min-height: 34px;
+    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  }
+
+  .agent-subtab:hover {
+    border-color: rgba(129, 140, 248, 0.45);
+    color: var(--sec-text-bright);
+  }
+
+  .agent-subtab.active {
+    background: rgba(99, 102, 241, 0.2);
+    border-color: var(--sec-accent-light);
+    color: var(--sec-text-bright);
+  }
+
+  .agent-tokens-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .agent-rules-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.025);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .agent-rules-heading {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--sec-text-muted);
+  }
+
+  .agent-cat-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .agent-cat-pill {
+    padding: 3px 8px;
+    border-radius: 8px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    background: rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(129, 140, 248, 0.28);
+    color: var(--sec-accent-tint);
+  }
+
+  .quality-gate-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: var(--sec-bg-deep);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .quality-gate-card.tone-critical {
+    border-color: rgba(244, 63, 94, 0.48);
+    background: rgba(244, 63, 94, 0.07);
+  }
+
+  .quality-gate-card.tone-warning {
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.06);
+  }
+
+  .quality-gate-card.tone-pass {
+    border-color: rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.06);
+  }
+
+  .qg-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .qg-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .qg-badge {
+    padding: 3px 10px;
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--sec-text-bright);
+  }
+
+  .qg-label {
+    font-size: 0.84rem;
+    color: var(--sec-text);
+  }
+
+  .qg-counts {
+    display: flex;
+    gap: 12px;
+    font-size: 0.78rem;
+    color: var(--sec-text-secondary);
+  }
+
+  .auth-matrix-wrap,
+  .hitl-checklist-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: rgba(10, 11, 18, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .am-title,
+  .hitl-title {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: var(--sec-accent-tint);
+  }
+
+  .am-table-scroll {
+    overflow-x: auto;
+  }
+
+  .am-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.74rem;
+  }
+
+  .am-table th,
+  .am-table td {
+    padding: 6px 8px;
+    text-align: left;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  }
+
+  .am-table th {
+    color: var(--sec-text-muted);
+    font-weight: 600;
+  }
+
+  .am-ep code {
+    font-family: var(--font-mono);
+    color: var(--sec-text);
+  }
+
+  .am-allowed {
+    color: var(--sec-text-secondary);
+  }
+
+  .am-cell-pill {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 700;
+  }
+
+  .am-cell-pill.pass {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--sec-emerald-tint);
+  }
+
+  .am-cell-pill.fail {
+    background: rgba(244, 63, 94, 0.2);
+    color: var(--sec-rose-tint);
+  }
+
+  .am-cell-pill.warn,
+  .am-cell-pill.error {
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--sec-amber-tint);
+  }
+
+  .hitl-list {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 0.76rem;
+    color: var(--sec-text-secondary);
+    line-height: 1.45;
+  }
+
+  /* WCAG 2.2 SC 2.5.8 Desktop Minimum Target Sizes & Responsive Toolbar Wrapping */
+  .btn-card-tool,
+  .preset-chip,
+  .chip-remove-btn {
+    min-height: 28px;
+  }
+
+  .chip-remove-btn {
+    min-width: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  @media (max-width: 820px) {
+    .result-tabs-bar {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 10px;
+    }
+
+    .tabs-group,
+    .export-actions {
+      flex-wrap: wrap;
+    }
+
+    .findings-toolbar {
+      flex-wrap: wrap;
+    }
+
+    .findings-toolbar .spectra-input {
+      min-width: 100%;
+    }
+  }
+
+  @media (pointer: coarse), (max-width: 640px) {
+    .btn-card-tool,
+    .stack-tool-pill,
+    .preset-chip,
+    .btn-translate-all,
+    .btn-collapse-all {
+      min-height: 44px;
+      padding-left: 12px;
+      padding-right: 12px;
+    }
+
+    .chip-remove-btn {
+      min-width: 32px;
+      min-height: 32px;
+    }
   }
 </style>
