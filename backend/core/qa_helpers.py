@@ -216,15 +216,18 @@ def build_document_structure_map(pages_list: list[dict]) -> str:
 
 
 def format_pages_with_role_headers(pages_list: list[dict]) -> str:
-    """Join logical pages using role-annotated headers so AI never confuses cover/sign-off/TOC with main content."""
+    """Join logical pages using role-annotated headers so AI never confuses cover/sign-off/TOC with main content,
+    while preserving image/screenshot-only pages (common in UAT evidence PDFs) so total page numbering stays intact."""
     annotated = annotate_pages_with_roles(pages_list)
     chunks = []
     for p in annotated:
         txt = (p.get("text") or "").strip()
-        if not txt:
-            continue
         pn = int(p.get("page_number") or 1)
         role_lbl = p.get("page_role_label") or "เนื้อหาหลัก"
+        if not txt:
+            if p.get("has_image"):
+                chunks.append(f"--- [หน้า {pn} | {role_lbl}] ---\n[หน้าภาพประกอบ / หลักฐานหน้าจอ]")
+            continue
         chunks.append(f"--- [หน้า {pn} | {role_lbl}] ---\n{txt}")
     return "\n\n".join(chunks)
 

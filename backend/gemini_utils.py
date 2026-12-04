@@ -77,7 +77,13 @@ def call_gemini(
     try:
         from google import genai
         from google.genai import types
-        client = genai.Client(api_key=api_key)
+        try:
+            client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(api_version='v1beta'),
+            )
+        except Exception:
+            client = genai.Client(api_key=api_key)
         config = types.GenerateContentConfig(
             temperature=temperature,
             max_output_tokens=max_output_tokens
@@ -98,6 +104,24 @@ def call_gemini(
                     _record_last_used_model(usage_meta, actual_model)
                     return (response.text or "").strip(), usage_meta
             except Exception as m_err:
+                if system_instruction and "developer instruction is not enabled" in str(m_err).lower():
+                    try:
+                        inline_cfg = types.GenerateContentConfig(
+                            temperature=temperature,
+                            max_output_tokens=max_output_tokens,
+                        )
+                        response = client.models.generate_content(
+                            model=m,
+                            contents=f"{system_instruction}\n\n{prompt}",
+                            config=inline_cfg,
+                        )
+                        if response and (response.text or "").strip():
+                            usage_meta = getattr(response, 'usage_metadata', None)
+                            actual_model = getattr(response, 'model_version', None) or m
+                            _record_last_used_model(usage_meta, actual_model)
+                            return (response.text or "").strip(), usage_meta
+                    except Exception as inline_err:
+                        m_err = inline_err
                 last_error = m_err
                 logger.warning(f"google-genai model '{m}' failed: {m_err}")
                 continue

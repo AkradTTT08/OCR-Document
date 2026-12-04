@@ -1737,25 +1737,33 @@
 
   async function executeSendEmail() {
     isSendingEmail = true;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 45000);
     try {
+      const token = localStorage.getItem("spectra_token");
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
       const response = await fetch("/api/qa_send_email", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        signal: controller.signal,
         body: JSON.stringify({
           email: scanResult.email || email,
           docType: scanResult.doc_type || selectedDocTypes.join(", ") || 'General Document',
           filename: scanResult.filename,
           report: scanResult.report,
           excel_url: scanResult.excel_url || '',
-          exit_criteria_eval: scanResult.exit_criteria_eval || null
+          exit_criteria_eval: scanResult.exit_criteria_eval || null,
+          qa_findings: scanResult.qa_findings || null
         })
       });
 
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(`HTTP Error: ${response.status}`);
+        throw new Error(data.error || `HTTP Error: ${response.status}`);
       }
 
-      const data = await response.json();
       if (data.success) {
         showConfirmModal = false;
         showSuccessModal = true;
@@ -1764,9 +1772,14 @@
         throw new Error(data.error || "Unknown error");
       }
     } catch (err) {
-      toast(`เกิดข้อผิดพลาดในการส่งอีเมล: ${err.message}`, "error");
+      const msg =
+        err.name === "AbortError"
+          ? "หมดเวลารอการส่งอีเมล (Timeout 45 วินาที) กรุณาตรวจสอบการเชื่อมต่อ SMTP / พอร์ต 587 หรือ 465 บนเซิร์ฟเวอร์"
+          : err.message;
+      toast(`เกิดข้อผิดพลาดในการส่งอีเมล: ${msg}`, "error");
       showConfirmModal = false;
     } finally {
+      clearTimeout(timeoutId);
       isSendingEmail = false;
     }
   }

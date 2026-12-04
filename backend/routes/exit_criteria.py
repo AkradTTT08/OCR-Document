@@ -502,7 +502,7 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
 
     _doc_pages_for_ec = annotate_pages_with_roles(_split_text_into_logical_pages(doc_text or ""))
     _ec_structure_map = build_document_structure_map(_doc_pages_for_ec)
-    _doc_text_for_prompt = doc_text[:250000]
+    _doc_text_for_prompt = doc_text[:450000]
     if _ec_structure_map and not _doc_text_for_prompt.startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
         _doc_text_for_prompt = f"{_ec_structure_map}\n\n{_doc_text_for_prompt}"
 

@@ -286,13 +286,38 @@ def qa_consult_transaction_pages(transaction_id):
 
         tx_id, fname, extracted_text, qa_findings, total_pages = row
         tx_id_str = str(tx_id)
-        pages_list = _split_text_into_logical_pages(extracted_text or "", filename=fname or "")
+        parsed_pages = _split_text_into_logical_pages(extracted_text or "", filename=fname or "")
         img_dir = os.path.join(_QA_CONSULT_PAGES_DIR, tx_id_str)
-        for p in pages_list:
-            p_num = int(p["page_number"])
-            has_img = os.path.exists(os.path.join(img_dir, f"page_{p_num}.jpg"))
-            p["has_image"] = has_img
-            p["image_url"] = f"/api/qa_consult/page_image/{tx_id_str}/{p_num}" if has_img else None
+
+        # Preserve all 1..total_pages even if some pages are image/screenshot-only or had empty OCR text
+        pages_by_num = {int(p["page_number"]): p for p in parsed_pages if p.get("page_number")}
+        max_img_page = 0
+        if os.path.isdir(img_dir):
+            for fn_img in os.listdir(img_dir):
+                m_img = re.match(r"^page_(\d+)\.jpg$", fn_img, re.IGNORECASE)
+                if m_img:
+                    max_img_page = max(max_img_page, int(m_img.group(1)))
+        effective_total = max(int(total_pages or 0), max(pages_by_num.keys(), default=0), max_img_page)
+
+        pages_list = []
+        if effective_total > 0:
+            for p_num in range(1, effective_total + 1):
+                has_img = os.path.exists(os.path.join(img_dir, f"page_{p_num}.jpg"))
+                existing = pages_by_num.get(p_num)
+                if existing:
+                    item = dict(existing)
+                else:
+                    item = {
+                        "page_number": p_num,
+                        "label": f"หน้า {p_num}",
+                        "text": "[หน้าภาพประกอบ / หลักฐานหน้าจอ]" if has_img else "",
+                    }
+                item["has_image"] = has_img
+                item["image_url"] = f"/api/qa_consult/page_image/{tx_id_str}/{p_num}" if has_img else None
+                pages_list.append(item)
+            pages_list = annotate_pages_with_roles(pages_list)
+        else:
+            pages_list = parsed_pages
 
         findings_list = qa_findings if isinstance(qa_findings, list) else []
         enriched_findings = _attach_finding_pages(findings_list, pages_list)
@@ -525,14 +550,16 @@ def qa_consult_api():
                         })
                         if p_text:
                             extracted_chunks.append(f"--- [หน้า {p_num}] ---\n{p_text}")
-                    if total_pages > 0 and len(extracted_chunks) == 0 and ocr_error_pages:
-                        sample_err = ocr_error_pages[0][1]
-                        msg_queue.put({
-                            'type': 'error',
-                            'message': f'ไม่สามารถอ่านข้อความจากเอกสาร PDF ได้ ({len(ocr_error_pages)}/{total_pages} หน้าเกิดข้อผิดพลาด OCR: {sample_err}) กรุณาลองอัปโหลดตรวจสอบใหม่อีกครั้ง'
-                        })
-                        msg_queue.put(None)
-                        return
+                    if total_pages > 0 and ocr_error_pages:
+                        err_ratio = len(ocr_error_pages) / float(total_pages)
+                        if len(extracted_chunks) == 0 or (total_pages >= 5 and err_ratio >= 0.40):
+                            sample_err = ocr_error_pages[0][1]
+                            msg_queue.put({
+                                'type': 'error',
+                                'message': f'ไม่สามารถอ่านเนื้อหาเอกสาร PDF ได้ครบถ้วน (OCR ล้มเหลว {len(ocr_error_pages)}/{total_pages} หน้า: {sample_err}) — ยกเลิกการประเมินเพื่อป้องกันผลตรวจที่คลาดเคลื่อน กรุณาลองใหม่อีกครั้ง'
+                            })
+                            msg_queue.put(None)
+                            return
                     pages_list = annotate_pages_with_roles(pages_list)
                     extracted_text = format_pages_with_role_headers(pages_list)
                 
@@ -743,7 +770,7 @@ def qa_consult_api():
                     skill_instructions=skill_instructions or "",
                     kb_context=kb_context or "",
                     prev_report_context=prev_report_context,
-                    original_text=extracted_text[:250000],
+                    original_text=extracted_text[:450000],
                     instruction=instruction
                 )
                 
@@ -807,7 +834,7 @@ def qa_consult_api():
                         group_type=group_type,
                         filename=original_filename,
                         doc_type=', '.join(doc_type) if isinstance(doc_type, list) else doc_type,
-                        extracted_text=extracted_text[:250000],
+                        extracted_text=extracted_text[:450000],
                         qa_report=report,
                         total_pages=total_pages,
                         email=email,
@@ -1055,13 +1082,14 @@ def qa_send_email():
         import os, urllib.parse
         from pathlib import Path
 
-        data = request.json
+        data = request.get_json(silent=True) or {}
         email = data.get('email')
         doc_type = data.get('docType')
         filename = data.get('filename')
         report = data.get('report')
         excel_url = data.get('excel_url', '')
         exit_criteria_eval = data.get('exit_criteria_eval')
+        qa_findings = data.get('qa_findings')
 
         if not all([email, doc_type, filename, report]):
             return jsonify({'error': 'Missing required fields'}), 400
@@ -1071,37 +1099,50 @@ def qa_send_email():
         if excel_url and not excel_url.startswith(('http://', 'https://')):
             excel_url = f"{public_base.rstrip('/')}{'/' if not excel_url.startswith('/') else ''}{excel_url}"
 
-        # Resolve excel file path on server to attach directly
-        reports_dir = Path(__file__).parent.parent / "reports"
-        reports_dir.mkdir(parents=True, exist_ok=True)
+        # Resolve excel file path on server (check project root /app/reports FIRST, matching excel_report.REPORTS_DIR!)
+        candidate_dirs = [
+            Path(__file__).parent.parent.parent / "reports",
+            Path(__file__).parent.parent / "reports",
+        ]
+        for d in candidate_dirs:
+            d.mkdir(parents=True, exist_ok=True)
+
         excel_file_path = None
         if excel_url:
-            url_path = urllib.parse.urlparse(excel_url).path
+            url_path = urllib.parse.unquote(urllib.parse.urlparse(excel_url).path)
             fname = os.path.basename(url_path)
-            candidate = reports_dir / fname
-            if candidate.exists():
-                excel_file_path = str(candidate)
+            for d in candidate_dirs:
+                candidate = d / fname
+                if candidate.exists():
+                    excel_file_path = str(candidate)
+                    break
 
-        # If excel file doesn't exist on disk, generate it on-the-fly
+        # If excel file doesn't exist on disk, generate it FAST (never block email on slow Gemini AI re-parsing!)
         if not excel_file_path:
             try:
-                from excel_report import generate_qa_excel
+                from excel_report import generate_qa_excel, parse_qa_report_regex
                 doc_type_str = ', '.join(doc_type) if isinstance(doc_type, list) else (doc_type or 'Requirement')
+                fast_findings = (
+                    qa_findings
+                    if isinstance(qa_findings, list) and len(qa_findings) > 0
+                    else parse_qa_report_regex(report, filename)
+                )
                 generated_path = generate_qa_excel(
                     report_text=report,
                     filename=filename,
                     doc_type=doc_type_str,
-                    exit_criteria_eval=exit_criteria_eval
+                    exit_criteria_eval=exit_criteria_eval,
+                    qa_findings=fast_findings if fast_findings else [{"document_page": filename, "issue": "สรุปผลจากรายงาน QA Consult", "severity": "Info", "check_type": doc_type_str, "found_incorrect": "-", "correct_value": "-", "recommendation": "ดูรายละเอียดในเนื้อหาอีเมล"}],
                 )
                 if os.path.exists(generated_path):
                     excel_file_path = generated_path
                     if not excel_url:
-                        excel_url = f"{request.host_url.rstrip('/')}/api/qa_report/download/{os.path.basename(generated_path)}"
+                        excel_url = f"{public_base.rstrip('/')}/api/qa_report/download/{urllib.parse.quote(os.path.basename(generated_path))}"
             except Exception as gen_err:
                 logger.warning(f"Could not auto-generate Excel for email attachment: {gen_err}")
 
-        from email_service import send_qa_report
-        email_sent = send_qa_report(
+        from email_service import send_qa_report_detailed
+        email_sent, err_detail = send_qa_report_detailed(
             recipient_email=email,
             doc_type=doc_type,
             filename=filename,
@@ -1114,7 +1155,7 @@ def qa_send_email():
         if email_sent:
             return jsonify({'success': True, 'message': 'ส่งอีเมลสำเร็จ'})
         else:
-            return jsonify({'error': 'ไม่สามารถส่งอีเมลได้ กรุณาตรวจสอบการตั้งค่า GMAIL_APP_PASSWORD ใน .env'}), 500
+            return jsonify({'error': err_detail or 'ไม่สามารถส่งอีเมลได้ กรุณาตรวจสอบการตั้งค่า GMAIL_USER / GMAIL_APP_PASSWORD ใน .env'}), 500
     except Exception as e:
         import traceback
         traceback.print_exc()
@@ -1128,13 +1169,16 @@ def download_qa_excel(filename):
         import os, re, urllib.parse
         from pathlib import Path
         
-        reports_dir = Path(__file__).parent.parent / "reports"
+        reports_dir = Path(__file__).parent.parent.parent / "reports"
         reports_dir.mkdir(parents=True, exist_ok=True)
+        legacy_reports_dir = Path(__file__).parent.parent / "reports"
         
         raw_name = os.path.basename(urllib.parse.unquote(filename))
         
-        # 1. Direct match on disk
+        # 1. Direct match on disk (check /app/reports first, then legacy backend/reports)
         target_path = reports_dir / raw_name
+        if not target_path.exists() and (legacy_reports_dir / raw_name).exists():
+            target_path = legacy_reports_dir / raw_name
         if not target_path.exists():
             # Try secure_filename version
             safe_name = secure_filename(raw_name)

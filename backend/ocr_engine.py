@@ -259,7 +259,14 @@ def _get_gemini_client(key_index: int = 0):
         active_key = keys[idx]
 
         if active_key not in _gemini_clients_cache:
-            _gemini_clients_cache[active_key] = genai.Client(api_key=active_key)
+            try:
+                from google.genai import types as _genai_types
+                _gemini_clients_cache[active_key] = genai.Client(
+                    api_key=active_key,
+                    http_options=_genai_types.HttpOptions(api_version='v1beta'),
+                )
+            except Exception:
+                _gemini_clients_cache[active_key] = genai.Client(api_key=active_key)
 
         return _gemini_clients_cache[active_key]
     except ImportError:
@@ -399,6 +406,8 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
         last_error = None
         response = None
 
+        combined_inline_prompt = f"{system_prompt}\n\n{user_prompt}"
+
         for client_idx, client in enumerate(clients):
             for current_model in fallback_models:
                 for attempt in range(max_retries):
@@ -408,12 +417,11 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
                             model=current_model,
                             contents=[
                                 types.Part.from_bytes(data=img_bytes, mime_type='image/jpeg'),
-                                user_prompt,
+                                combined_inline_prompt,
                             ],
                             config=_build_ocr_generate_config(
                                 current_model,
                                 max_output_tokens=8192,
-                                system_instruction=system_prompt,
                             )
                         )
                         success = True
@@ -421,27 +429,7 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
                     except Exception as e:
                         last_error = e
                         error_msg = str(e)
-                        if 'developer instruction is not enabled' in error_msg.lower():
-                            logger.warning(f"API rejected system_instruction for {current_model}; retrying with inline prompt.")
-                            try:
-                                response = client.models.generate_content(
-                                    model=current_model,
-                                    contents=[
-                                        types.Part.from_bytes(data=img_bytes, mime_type='image/jpeg'),
-                                        f"{system_prompt}\n\n{user_prompt}",
-                                    ],
-                                    config=_build_ocr_generate_config(
-                                        current_model,
-                                        max_output_tokens=8192,
-                                    )
-                                )
-                                success = True
-                                break
-                            except Exception as inline_err:
-                                last_error = inline_err
-                                logger.error(f"Inline prompt retry failed for {current_model}: {inline_err}")
-                                break
-                        elif '404' in error_msg or 'NOT_FOUND' in error_msg or 'not found' in error_msg.lower():
+                        if '404' in error_msg or 'NOT_FOUND' in error_msg or 'not found' in error_msg.lower():
                             logger.warning(f"Model {current_model} is not supported or not found (404). Switching to fallback model.")
                             break # Break retry loop, go to next model in fallback_models
                         elif '503' in error_msg or 'UNAVAILABLE' in error_msg:
@@ -449,7 +437,7 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
                             break # Break retry loop, go to next model in fallback_models
                         elif '429' in error_msg or 'Quota' in error_msg or 'RESOURCE_EXHAUSTED' in error_msg:
                             if attempt < max_retries - 1:
-                                delay = (attempt + 1) * 2
+                                delay = (attempt + 1) * 3
                                 logger.warning(f"Rate limit exceeded (429) for Key #{client_idx+1} {current_model}. Retrying in {delay}s...")
                                 time.sleep(delay)
                                 continue
@@ -477,11 +465,10 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
                         model=primary_model,
                         contents=[
                             types.Part.from_bytes(data=img_bytes, mime_type='image/jpeg'),
-                            user_prompt,
+                            combined_inline_prompt,
                         ],
-                        config=types.GenerateContentConfig(
-                            system_instruction=system_prompt,
-                            temperature=0.1,
+                        config=_build_ocr_generate_config(
+                            primary_model,
                             max_output_tokens=8192,
                         )
                     )
@@ -832,22 +819,27 @@ def ocr_pdf_pages_native_gemini(
     last_error = None
     for client in clients:
         for current_model in fallback_models:
-            try:
-                response = client.models.generate_content(
-                    model=current_model,
-                    contents=contents,
-                    config=_build_ocr_generate_config(
-                        current_model,
-                        max_output_tokens=16384,
+            for attempt in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model=current_model,
+                        contents=contents,
+                        config=_build_ocr_generate_config(
+                            current_model,
+                            max_output_tokens=16384,
+                        )
                     )
-                )
-                if response and getattr(response, 'text', None):
+                    if response and getattr(response, 'text', None):
+                        break
+                except Exception as e:
+                    last_error = e
+                    err_s = str(e)
+                    if '429' in err_s or 'RESOURCE_EXHAUSTED' in err_s or '503' in err_s or 'UNAVAILABLE' in err_s:
+                        time.sleep(3 * (attempt + 1))
+                        continue
                     break
-            except Exception as e:
-                last_error = e
-                if '429' in str(e) or 'RESOURCE_EXHAUSTED' in str(e):
-                    time.sleep(2)
-                continue
+            if response is not None and getattr(response, 'text', None):
+                break
         if response is not None and getattr(response, 'text', None):
             break
 
@@ -964,7 +956,9 @@ def ocr_images_batch(batch_items: list[tuple[int, Image.Image]], lang: str = 'th
         fallback_out = {}
         for p_num, p_img in batch_items:
             res = ocr_image(p_img, lang=lang, filename=filename)
-            fallback_out[p_num] = res.get('text', '')
+            cand_txt = (res.get('text') or '').strip()
+            if not res.get('error') and cand_txt and not cand_txt.startswith('❌'):
+                fallback_out[p_num] = cand_txt
         return fallback_out
 
     try:
@@ -989,11 +983,13 @@ def ocr_images_batch(batch_items: list[tuple[int, Image.Image]], lang: str = 'th
         page_txt = _apply_it_keyword_correction(_sanitize_ocr_markdown(_normalize_thai_pdf_text(raw_page_slice)))
         parsed[p_num] = page_txt
 
-    # หากหน้าใดไม่ถูกแยกออกมาครบ ให้ fallback ยิงเดี่ยวเฉพาะหน้านั้น
+    # หากหน้าใดไม่ถูกแยกออกมาครบ ให้ fallback ยิงเดี่ยวเฉพาะหน้านั้น (ห้ามเก็บข้อความ error ❌ เป็นเนื้อหา)
     for p_num, p_img in batch_items:
         if p_num not in parsed or not parsed[p_num].strip():
             res = ocr_image(p_img, lang=lang, filename=filename)
-            parsed[p_num] = res.get('text', '')
+            cand_txt = (res.get('text') or '').strip()
+            if not res.get('error') and cand_txt and not cand_txt.startswith('❌'):
+                parsed[p_num] = cand_txt
 
     return parsed
 
@@ -1126,7 +1122,16 @@ def ocr_pdf_bytes(
                     logger.warning(f"Could not save page_boxes.json: {save_box_err}")
 
             if vision_queue:
-                batch_size = int(os.environ.get('OCR_PDF_BATCH_SIZE', os.environ.get('OCR_VISION_BATCH_SIZE', 2)))
+                # Auto-scale Native PDF batch size for large PDFs (e.g., 90+ pages) to prevent 429 rate-limit storms
+                env_bs = os.environ.get('OCR_PDF_BATCH_SIZE') or os.environ.get('OCR_VISION_BATCH_SIZE')
+                if env_bs:
+                    batch_size = max(1, int(env_bs))
+                elif len(vision_queue) > 40:
+                    batch_size = 6
+                elif len(vision_queue) > 12:
+                    batch_size = 4
+                else:
+                    batch_size = 2
                 batches = [vision_queue[idx:idx + batch_size] for idx in range(0, len(vision_queue), batch_size)]
                 worker_count = max(1, min(int(max_workers or 3), len(batches)))
                 logger.info(
@@ -1175,16 +1180,30 @@ def ocr_pdf_bytes(
                     elapsed_each = round((time.time() - b_start) / max(len(batch_chunk), 1), 2)
                     out_items = []
                     for p_num, p_img, p_saved, p_native, p_boxes in batch_chunk:
-                        if p_num in batch_texts and str(batch_texts.get(p_num) or '').strip():
+                        cand_b_txt = str(batch_texts.get(p_num) or '').strip()
+                        if p_num in batch_texts and cand_b_txt and not cand_b_txt.startswith('❌'):
                             out_items.append((p_num, {
                                 'page_number': p_num,
-                                'text': batch_texts.get(p_num, ''),
+                                'text': cand_b_txt,
                                 'native_text': p_native,
                                 'line_boxes': p_boxes,
                                 'words': [],
                                 'total_pages': total_pages,
                                 'has_image': saved_map.get(p_num, False),
                                 'extraction_mode': used_mode,
+                                'time_taken': elapsed_each
+                            }))
+                        elif p_native and str(p_native).strip():
+                            # Graceful fallback: preserve any native PDF text rather than dropping the page on Vision OCR error
+                            out_items.append((p_num, {
+                                'page_number': p_num,
+                                'text': _apply_it_keyword_correction(str(p_native).strip()),
+                                'native_text': p_native,
+                                'line_boxes': p_boxes,
+                                'words': [],
+                                'total_pages': total_pages,
+                                'has_image': saved_map.get(p_num, False),
+                                'extraction_mode': 'native_pdf_fallback',
                                 'time_taken': elapsed_each
                             }))
                         elif p_img is None and not batch_texts:

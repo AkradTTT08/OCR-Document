@@ -1,43 +1,83 @@
 import os
 import smtplib
 import logging
+import urllib.parse
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
 from email import encoders
-from dotenv import load_dotenv
+from typing import Tuple
+from dotenv import dotenv_values
 
 logger = logging.getLogger(__name__)
 
-def send_qa_report(recipient_email: str, doc_type: str, filename: str, report_content: str, excel_download_url: str = '', exit_criteria_eval: dict = None, excel_file_path: str = None) -> bool:
-    """
-    Sends a QA Consult report via Gmail SMTP.
-    Includes an Excel report attachment, download link, and Exit Criteria Gate evaluation.
-    """
-    # Load environment variables dynamically
-    env_path = os.path.join(os.path.dirname(__file__), '.env')
-    load_dotenv(env_path, override=True)
-    
-    if not os.environ.get('GMAIL_USER'):
-        root_env_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env')
-        load_dotenv(root_env_path, override=True)
 
-    gmail_user = os.environ.get('GMAIL_USER')
-    gmail_app_password = os.environ.get('GMAIL_APP_PASSWORD')
+def _resolve_gmail_credentials() -> Tuple[str, str]:
+    """
+    Resolves GMAIL_USER and GMAIL_APP_PASSWORD safely:
+    1. Prefer non-empty OS/Docker environment variables.
+    2. Fallback to backend/.env and project-root .env ONLY if empty (never clobber valid Docker env vars).
+    """
+    gmail_user = (os.environ.get('GMAIL_USER') or '').strip()
+    gmail_app_password = (os.environ.get('GMAIL_APP_PASSWORD') or '').strip()
+
+    candidate_envs = [
+        os.path.join(os.path.dirname(__file__), '.env'),
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env'),
+    ]
+    for env_path in candidate_envs:
+        if gmail_user and gmail_app_password:
+            break
+        if os.path.exists(env_path):
+            try:
+                vals = dotenv_values(env_path)
+                if not gmail_user and (vals.get('GMAIL_USER') or '').strip():
+                    gmail_user = vals['GMAIL_USER'].strip()
+                if not gmail_app_password and (vals.get('GMAIL_APP_PASSWORD') or '').strip():
+                    gmail_app_password = vals['GMAIL_APP_PASSWORD'].strip()
+            except Exception:
+                pass
+
+    # Strip spaces Google displays in 16-char App Passwords (e.g. "abcd efgh ijkl mnop")
+    gmail_app_password = gmail_app_password.replace(' ', '')
+    return gmail_user, gmail_app_password
+
+
+def send_qa_report_detailed(
+    recipient_email: str,
+    doc_type: str,
+    filename: str,
+    report_content: str,
+    excel_download_url: str = '',
+    exit_criteria_eval: dict = None,
+    excel_file_path: str = None,
+) -> Tuple[bool, str]:
+    """
+    Sends a QA Consult report via Gmail SMTP (587 STARTTLS with automatic 465 SSL fallback).
+    Returns (success: bool, error_message: str).
+    """
+    gmail_user, gmail_app_password = _resolve_gmail_credentials()
 
     if not gmail_user or not gmail_app_password:
-        logger.error("GMAIL_USER or GMAIL_APP_PASSWORD not set in .env")
-        return False
-        
+        err = "ยังไม่ได้ตั้งค่า GMAIL_USER หรือ GMAIL_APP_PASSWORD ในไฟล์ .env ของเซิร์ฟเวอร์"
+        logger.error(err)
+        return False, err
+
     if not recipient_email:
-        logger.error("Recipient email is empty")
-        return False
+        err = "ไม่พบอีเมลผู้รับ (Recipient email is empty)"
+        logger.error(err)
+        return False, err
+
+    doc_type_str = ', '.join(doc_type) if isinstance(doc_type, list) else str(doc_type or 'Document')
+    to_list = [e.strip() for e in str(recipient_email).split(',') if e.strip()]
+    if not to_list:
+        return False, "รูปแบบอีเมลผู้รับไม่ถูกต้อง"
 
     try:
         msg = MIMEMultipart()
         msg['From'] = gmail_user
-        msg['To'] = recipient_email
-        msg['Subject'] = f"Spectra QA: รายงานผลการตรวจสอบเอกสาร {filename} ({doc_type})"
+        msg['To'] = ', '.join(to_list)
+        msg['Subject'] = f"Spectra QA: รายงานผลการตรวจสอบเอกสาร {filename} ({doc_type_str})"
 
         # Load PNG logo (broad email client compatibility, with SVG fallback)
         public_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'svelte-app', 'public')
@@ -174,13 +214,16 @@ def send_qa_report(recipient_email: str, doc_type: str, filename: str, report_co
         if excel_file_path and os.path.exists(excel_file_path):
             target_excel_path = excel_file_path
         elif excel_download_url:
-            import urllib.parse
-            url_path = urllib.parse.urlparse(excel_download_url).path
+            url_path = urllib.parse.unquote(urllib.parse.urlparse(excel_download_url).path)
             base_fname = os.path.basename(url_path)
-            reports_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'reports')
-            candidate_path = os.path.join(reports_dir, base_fname)
-            if os.path.exists(candidate_path):
-                target_excel_path = candidate_path
+            for cand_dir in (
+                os.path.join(os.path.dirname(os.path.dirname(__file__)), 'reports'),
+                os.path.join(os.path.dirname(__file__), 'reports'),
+            ):
+                candidate_path = os.path.join(cand_dir, base_fname)
+                if os.path.exists(candidate_path):
+                    target_excel_path = candidate_path
+                    break
 
         if target_excel_path and os.path.exists(target_excel_path):
             try:
@@ -196,21 +239,65 @@ def send_qa_report(recipient_email: str, doc_type: str, filename: str, report_co
             except Exception as ef_err:
                 logger.warning(f"Could not attach Excel file to email: {ef_err}")
 
-        # Prepare recipient list
-        to_list = [e.strip() for e in recipient_email.split(',') if e.strip()]
-        
-        # Send email
-        logger.info(f"Connecting to SMTP server to send email to {to_list}...")
-        server = smtplib.SMTP('smtp.gmail.com', 587, timeout=10)
-        server.starttls()
-        server.login(gmail_user, gmail_app_password)
         text = msg.as_string()
-        server.sendmail(gmail_user, to_list, text)
-        server.quit()
-        
-        logger.info(f"Successfully sent QA report to {to_list}")
-        return True
+
+        # Send email: Try Gmail SMTP 587 (STARTTLS) first, auto-fallback to 465 (SMTP_SSL)
+        logger.info(f"Connecting to Gmail SMTP to send email to {to_list}...")
+        last_err = None
+        for mode in ("starttls_587", "ssl_465"):
+            server = None
+            try:
+                if mode == "starttls_587":
+                    server = smtplib.SMTP('smtp.gmail.com', 587, timeout=15)
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+                else:
+                    server = smtplib.SMTP_SSL('smtp.gmail.com', 465, timeout=15)
+                    server.ehlo()
+                server.login(gmail_user, gmail_app_password)
+                server.sendmail(gmail_user, to_list, text)
+                server.quit()
+                logger.info(f"Successfully sent QA report to {to_list} via {mode}")
+                return True, ""
+            except smtplib.SMTPAuthenticationError as auth_err:
+                logger.error(f"Gmail SMTP Authentication failed: {auth_err}")
+                return False, "ยืนยันตัวตน Gmail ไม่สำเร็จ (GMAIL_USER หรือ GMAIL_APP_PASSWORD ไม่ถูกต้อง/หมดอายุ กรุณาสร้าง App Password 16 หลักใหม่ใน Google Account)"
+            except Exception as smtp_err:
+                last_err = smtp_err
+                logger.warning(f"Gmail SMTP attempt ({mode}) failed: {smtp_err}")
+                try:
+                    if server:
+                        server.quit()
+                except Exception:
+                    pass
+
+        err_msg = f"เชื่อมต่อเซิร์ฟเวอร์อีเมล Gmail ไม่สำเร็จ (ลองทั้งพอร์ต 587 และ 465 แล้ว): {last_err}"
+        logger.error(err_msg)
+        return False, err_msg
     except Exception as e:
         logger.error(f"Failed to send email to {recipient_email}: {e}", exc_info=True)
-        return False
+        return False, f"เกิดข้อผิดพลาดขณะสร้างหรือส่งอีเมล: {e}"
+
+
+def send_qa_report(
+    recipient_email: str,
+    doc_type: str,
+    filename: str,
+    report_content: str,
+    excel_download_url: str = '',
+    exit_criteria_eval: dict = None,
+    excel_file_path: str = None,
+) -> bool:
+    """Backward-compatible wrapper returning bool."""
+    ok, _ = send_qa_report_detailed(
+        recipient_email=recipient_email,
+        doc_type=doc_type,
+        filename=filename,
+        report_content=report_content,
+        excel_download_url=excel_download_url,
+        exit_criteria_eval=exit_criteria_eval,
+        excel_file_path=excel_file_path,
+    )
+    return ok
 
