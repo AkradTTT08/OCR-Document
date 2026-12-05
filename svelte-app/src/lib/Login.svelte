@@ -200,7 +200,11 @@
                             {:else if lockoutSeconds > 0}
                                 รอสักครู่ ({lockoutSeconds}s)...
                             {:else}
-                                เข้าสู่ระบบ
+                                <span>เข้าสู่ระบบ</span>
+                                <svg class="btn-arrow" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                                    <polyline points="12 5 19 12 12 19"></polyline>
+                                </svg>
                             {/if}
                         </button>
                     </div>
@@ -815,54 +819,121 @@
         position: relative;
         overflow: hidden;
         width: 100%;
-        background: var(--gradient-main);
-        color: white;
-        border: none;
-        padding: 16px;
+        min-height: 50px;
+        padding: 13px 20px;
         border-radius: var(--radius-md);
+        background: linear-gradient(135deg, #1e3a8a 0%, #3730a3 48%, #4f46e5 100%);
+        color: var(--text-main);
+        border: 1px solid rgba(165, 180, 252, 0.34);
         font-family: var(--font-th);
-        font-size: 16px;
+        font-size: 15px;
         font-weight: 600;
+        letter-spacing: 0.3px;
         cursor: pointer;
-        transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s ease, background 0.28s ease;
-        box-shadow: 0 10px 25px -5px var(--primary-glow);
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 10px;
+        gap: 9px;
+        box-shadow:
+            inset 0 1px 0 rgba(224, 242, 254, 0.36),
+            inset 0 -1px 0 rgba(10, 14, 30, 0.5),
+            0 10px 24px -8px rgba(10, 15, 38, 0.85),
+            0 2px 10px -2px rgba(6, 182, 212, 0.12);
+        transition:
+            transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+            box-shadow 0.24s ease,
+            border-color 0.24s ease,
+            background 0.24s ease;
     }
 
+    /* Crisp optical cyan-silver-violet top prism rim matching .glass-card */
+    .btn-primary::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 14%;
+        right: 14%;
+        height: 1px;
+        background: linear-gradient(
+            90deg,
+            transparent,
+            rgba(103, 232, 249, 0.65) 30%,
+            rgba(224, 242, 254, 0.9) 50%,
+            rgba(167, 139, 250, 0.62) 70%,
+            transparent
+        );
+        pointer-events: none;
+    }
+
+    /* Refined crystal light sweep on hover */
     .btn-primary::after {
         content: "";
         position: absolute;
         top: 0;
-        left: -100%;
-        width: 60%;
+        left: -110%;
+        width: 55%;
         height: 100%;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
-        transform: skewX(-20deg);
+        background: linear-gradient(
+            90deg,
+            transparent,
+            rgba(224, 242, 254, 0.22),
+            rgba(103, 232, 249, 0.14),
+            transparent
+        );
+        transform: skewX(-22deg);
         transition: left 0.55s cubic-bezier(0.22, 1, 0.36, 1);
         pointer-events: none;
     }
 
+    .btn-arrow {
+        flex-shrink: 0;
+        opacity: 0.9;
+        transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease;
+    }
+
     .btn-primary:hover:not(:disabled)::after {
-        left: 140%;
+        left: 145%;
     }
 
     .btn-primary:hover:not(:disabled) {
-        transform: translateY(-2px);
-        box-shadow: 0 15px 30px -5px rgba(99, 102, 241, 0.6);
-        background: var(--gradient-glow);
+        transform: translateY(-1px);
+        background: linear-gradient(135deg, #1d4ed8 0%, #4338ca 50%, #6366f1 100%);
+        border-color: rgba(125, 211, 252, 0.56);
+        box-shadow:
+            inset 0 1px 0 rgba(224, 242, 254, 0.52),
+            inset 0 -1px 0 rgba(15, 23, 42, 0.45),
+            0 12px 26px -6px rgba(30, 64, 175, 0.55),
+            0 6px 18px -4px rgba(6, 182, 212, 0.28);
+    }
+
+    .btn-primary:hover:not(:disabled) .btn-arrow {
+        transform: translateX(3px);
+        opacity: 1;
     }
 
     .btn-primary:active:not(:disabled) {
         transform: translateY(0) scale(0.99);
+        box-shadow:
+            inset 0 2px 6px rgba(5, 8, 22, 0.48),
+            0 4px 12px -4px rgba(15, 23, 42, 0.75);
+    }
+
+    .btn-primary:focus-visible {
+        outline: 2px solid #38bdf8;
+        outline-offset: 3px;
     }
 
     .btn-primary:disabled {
-        opacity: 0.7;
+        background: rgba(30, 41, 59, 0.65);
+        border-color: rgba(148, 163, 184, 0.18);
+        color: rgba(226, 232, 240, 0.65);
+        box-shadow: none;
         cursor: not-allowed;
         transform: none;
+    }
+
+    .btn-primary:disabled::before {
+        opacity: 0.25;
     }
     
     .spinner {
@@ -935,6 +1006,10 @@
         }
         .btn-primary::after {
             display: none;
+        }
+        .btn-arrow {
+            transition: none !important;
+            transform: none !important;
         }
         .input-group:focus-within label,
         .input-with-icon:focus-within,
