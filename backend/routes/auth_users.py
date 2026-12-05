@@ -148,6 +148,10 @@ def login():
         
     except Exception as e:
         logger.error(f"Login DB error: {e}", exc_info=True)
+        if type(e).__name__ == 'OperationalError':
+            return jsonify({
+                'error': 'ไม่สามารถเชื่อมต่อฐานข้อมูลยืนยันตัวตนได้ (DB Timeout) กรุณาตรวจสอบ VPN หรือสถานะเซิร์ฟเวอร์ฐานข้อมูล'
+            }), 503
         return jsonify({'error': 'ไม่สามารถเชื่อมต่อระบบยืนยันตัวตนได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง'}), 500
 
 

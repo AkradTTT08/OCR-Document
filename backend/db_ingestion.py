@@ -30,6 +30,13 @@ def get_model():
             return None
     return model
 
+def _get_db_connect_timeout() -> int:
+    try:
+        return max(1, int(os.environ.get("DB_CONNECT_TIMEOUT", "5")))
+    except (TypeError, ValueError):
+        return 5
+
+
 def get_db_connection():
     """Establish a connection to the PostgreSQL database."""
     return psycopg2.connect(
@@ -37,7 +44,8 @@ def get_db_connection():
         port=os.environ.get("DB_PORT", "5432"),
         dbname=os.environ.get("DB_NAME", "qa_agent_db"),
         user=os.environ.get("DB_USER", "qa_admin"),
-        password=os.environ.get("DB_PASS", "qa_password")
+        password=os.environ.get("DB_PASS", "qa_password"),
+        connect_timeout=_get_db_connect_timeout()
     )
 
 def get_auth_db_connection():
@@ -47,7 +55,8 @@ def get_auth_db_connection():
         port=os.environ.get("AUTH_DB_PORT", "8124"),
         dbname=os.environ.get("AUTH_DB_NAME", "postgres"),
         user=os.environ.get("AUTH_DB_USER", "postgres"),
-        password=os.environ.get("AUTH_DB_PASS", "postgres")
+        password=os.environ.get("AUTH_DB_PASS", "postgres"),
+        connect_timeout=_get_db_connect_timeout()
     )
 
 def get_ocr_db_connection():
@@ -57,7 +66,8 @@ def get_ocr_db_connection():
         port=os.environ.get("DB_PORT", "5432"),
         dbname=os.environ.get("OCR_DB_NAME", "qa_agent_db"),
         user=os.environ.get("DB_USER", "qa_admin"),
-        password=os.environ.get("DB_PASS", "qa_password")
+        password=os.environ.get("DB_PASS", "qa_password"),
+        connect_timeout=_get_db_connect_timeout()
     )
 
 def semantic_markdown_chunking(text: str, filename: str = "", category: str = "", project_name: str = "", max_chunk_size: int = 650, overlap: int = 100) -> list[str]:

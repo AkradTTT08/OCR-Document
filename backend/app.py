@@ -95,15 +95,8 @@ elif os.environ.get('SPECTRA_SKIP_STARTUP_DDL', 'false').strip().lower() not in 
 app = create_app()
 
 
-if __name__ == '__main__':
-    logger.info("=" * 50)
-    logger.info(f"Thai OCR Spell Check System (v{VERSION})")
-    logger.info("=" * 50)
-
-    logger.info("กำลังโหลด dictionary...")
-    stats = get_dictionary_stats()
-    logger.info(f"Dictionary พร้อมใช้งาน: {stats['total_words']:,} คำ")
-
+def _run_main_db_inits():
+    """Initialize required DB tables without blocking Flask socket binding."""
     logger.info("กำลังเริ่มต้นตาราง DB ที่จำเป็น...")
     try:
         from db_ingestion import (
@@ -150,6 +143,26 @@ if __name__ == '__main__':
         init_flow_diagrams_table()
     except Exception as e:
         logger.error(f"Failed to initialize QA Analysis Diagrams table: {e}")
+
+
+if __name__ == '__main__':
+    logger.info("=" * 50)
+    logger.info(f"Thai OCR Spell Check System (v{VERSION})")
+    logger.info("=" * 50)
+
+    logger.info("กำลังโหลด dictionary...")
+    stats = get_dictionary_stats()
+    logger.info(f"Dictionary พร้อมใช้งาน: {stats['total_words']:,} คำ")
+
+    if os.environ.get('SPECTRA_SYNC_STARTUP_DDL', 'false').strip().lower() in ('1', 'true', 'yes'):
+        _run_main_db_inits()
+    elif os.environ.get('SPECTRA_SKIP_STARTUP_DDL', 'false').strip().lower() not in ('1', 'true', 'yes'):
+        import threading as _main_init_threading
+        _main_init_threading.Thread(
+            target=_run_main_db_inits,
+            name='spectra-main-db-init',
+            daemon=True,
+        ).start()
 
     app.run(
         host='0.0.0.0',

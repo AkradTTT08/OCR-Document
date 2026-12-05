@@ -85,6 +85,16 @@
                 const retrySec = data.retry_after || parseInt(res.headers.get('Retry-After') || '60', 10);
                 startLockoutCountdown(retrySec);
                 toast(data.error || `พยายามเข้าสู่ระบบผิดหลายครั้ง กรุณารอ ${retrySec} วินาที`, 'warning');
+            } else if (res.status >= 500) {
+                password = '';
+                triggerShake();
+                if (data.error) {
+                    toast(data.error, 'error');
+                } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+                    toast(`ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ Backend หรือฐานข้อมูลได้ (HTTP ${res.status}) กรุณาตรวจสอบ Backend (พอร์ต 5000) และ VPN / ฐานข้อมูล`, 'error');
+                } else {
+                    toast(`เกิดข้อผิดพลาดจากเซิร์ฟเวอร์ (HTTP ${res.status}) กรุณาลองใหม่อีกครั้ง`, 'error');
+                }
             } else {
                 password = '';
                 triggerShake();
@@ -127,10 +137,6 @@
                         <McpLogo size={13} />
                         <span>MCP Supported</span>
                     </span>
-                </div>
-                
-                <div class="footer-text">
-                    <span>v1.0.4</span> <span class="dot">•</span> <span>AI AGENT</span>
                 </div>
             </div>
         </div>
@@ -211,6 +217,10 @@
         </div>
 
     </div>
+
+    <div class="footer-text">
+        <span>v1.0.4</span> <span class="dot">•</span> <span>AI AGENT</span>
+    </div>
 </div>
 
 {#if legalModalType}
@@ -243,7 +253,7 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        justify-content: flex-start;
+        justify-content: center;
         padding: 40px;
         background: transparent;
         color: var(--text-main);
@@ -257,7 +267,7 @@
         text-align: center;
         width: 100%;
         max-width: 650px;
-        min-height: 100%;
+        min-height: auto;
         background: transparent;
     }
 
@@ -283,7 +293,7 @@
         font-family: var(--font-en);
         font-size: clamp(26px, 3.6vw, 52px);
         font-weight: 800;
-        margin-top: auto;
+        margin-top: 0;
         margin-bottom: 36px;
         padding: 0;
         background: transparent;
@@ -416,9 +426,11 @@
     }
     
     .footer-text {
-        position: static;
-        margin-top: auto;
-        padding-top: 28px;
+        position: fixed;
+        bottom: 24px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 15;
         font-family: var(--font-en);
         font-size: 12px;
         font-weight: 600;
@@ -426,7 +438,10 @@
         letter-spacing: 2px;
         display: flex;
         align-items: center;
+        justify-content: center;
         gap: 10px;
+        pointer-events: none;
+        white-space: nowrap;
     }
     
     .dot { color: var(--primary); }
