@@ -150,7 +150,7 @@ def mcp_submit_document():
                     import uuid
                     uuid.UUID(skill_id_raw)
                     skill_uuid = skill_id_raw
-                except:
+                except Exception:
                     cur.execute("SELECT skill_id FROM agent_skills WHERE skill_name ILIKE %s LIMIT 1", (skill_id_raw,))
                     row = cur.fetchone()
                     if row: skill_uuid = row[0]
@@ -394,7 +394,7 @@ def qa_consult_api():
         # parse doc_type array
         try:
             doc_type = json.loads(doc_type_raw)
-        except:
+        except Exception:
             doc_type = [doc_type_raw] if doc_type_raw else []
 
         # parse skill_id array safely (handles JSON array, comma-separated IDs/names, or single string)
@@ -934,7 +934,7 @@ def qa_consult_api():
                             if _row: p_code = _row[0]
                             _cur.close()
                             _conn.close()
-                        except:
+                        except Exception:
                             pass
                     from excel_report import generate_qa_excel
                     excel_path = generate_qa_excel(

@@ -509,3 +509,61 @@ def parse_permissions_json(val, default_val):
     except Exception:
         return default_val
 
+
+_PUBLIC_API_EXACT_PATHS = {
+    '/api/login',
+    '/api/auth/login',
+    '/api/register',
+    '/api/auth/register',
+    '/api/logout',
+    '/api/auth/logout',
+    '/api/health',
+    '/api/version',
+    '/api/status',
+    '/api/auth/forgot-password',
+    '/api/auth/reset-password',
+}
+
+_PUBLIC_API_PREFIXES = (
+    '/api/extension/',
+    '/api/webhooks/',
+    '/api/qa/security/ci/',
+)
+
+# Read-only GET endpoints intentionally accessible to Chrome Extension / healthchecks
+# (mutating POST/PUT/DELETE on these paths still require authentication)
+_PUBLIC_API_GET_PATHS = {
+    '/api/projects',
+    '/api/dictionary/stats',
+}
+
+
+def enforce_global_api_auth():
+    """
+    Global /api/* authentication guard.
+    Blocks unauthenticated mutating/private API requests with HTTP 401 while
+    preserving explicit public auth, health, extension, webhook, and CI endpoints.
+    Set SPECTRA_ENFORCE_API_AUTH=false in .env to disable for local debug scripts.
+    """
+    if request.method == 'OPTIONS':
+        return None
+    if os.environ.get('SPECTRA_ENFORCE_API_AUTH', 'true').strip().lower() in ('0', 'false', 'no', 'off'):
+        return None
+
+    path = request.path or ''
+    if not path.startswith('/api/'):
+        return None
+    if path in _PUBLIC_API_EXACT_PATHS or any(path.startswith(p) for p in _PUBLIC_API_PREFIXES):
+        return None
+    if request.method == 'GET' and path in _PUBLIC_API_GET_PATHS:
+        return None
+
+    payload = resolve_request_auth()
+    if not payload:
+        auth_header = request.headers.get('Authorization')
+        api_key = request.headers.get('X-API-Key')
+        if not auth_header and not api_key:
+            return jsonify({'error': 'Unauthorized, please login'}), 401
+        return jsonify({'error': 'Invalid or expired token'}), 401
+    return None
+

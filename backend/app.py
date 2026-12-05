@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 from flask import Flask, request  # noqa: E402
 from flask_cors import CORS  # noqa: E402
 
-from core.auth import _attach_request_username  # noqa: E402
+from core.auth import _attach_request_username, enforce_global_api_auth  # noqa: E402
 from dictionary_manager import get_dictionary_stats  # noqa: E402
 from ocr_engine import VERSION  # noqa: E402
 from routes import register_blueprints  # noqa: E402
@@ -64,6 +64,9 @@ def create_app() -> Flask:
 
     @flask_app.before_request
     def _before_request_attach_user():
+        auth_block = enforce_global_api_auth()
+        if auth_block is not None:
+            return auth_block
         return _attach_request_username()
 
     @flask_app.after_request
@@ -81,8 +84,13 @@ def create_app() -> Flask:
     return flask_app
 
 
-# Auto-initialize essential DB tables (runs under both Gunicorn and standalone)
-_auto_init_tables()
+# Auto-initialize essential DB tables asynchronously so app startup completes in <2s
+# Set SPECTRA_SYNC_STARTUP_DDL=true to block on DDL at import time.
+if os.environ.get('SPECTRA_SYNC_STARTUP_DDL', 'false').strip().lower() in ('1', 'true', 'yes'):
+    _auto_init_tables()
+elif os.environ.get('SPECTRA_SKIP_STARTUP_DDL', 'false').strip().lower() not in ('1', 'true', 'yes'):
+    import threading as _startup_threading
+    _startup_threading.Thread(target=_auto_init_tables, name='spectra-ddl-init', daemon=True).start()
 
 app = create_app()
 

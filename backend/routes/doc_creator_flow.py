@@ -158,7 +158,7 @@ def get_generated_documents():
                         parsed = json.loads(raw_skill)
                         if isinstance(parsed, list):
                             skill_keys = [str(x).strip() for x in parsed]
-                    except:
+                    except Exception:
                         pass
                 if not skill_keys:
                     skill_keys = [x.strip() for x in raw_skill.split(',') if x.strip()]
@@ -177,7 +177,7 @@ def get_generated_documents():
                 elif isinstance(row[17], str):
                     try:
                         parsed_findings = json.loads(row[17])
-                    except:
+                    except Exception:
                         parsed_findings = []
 
             docs.append({

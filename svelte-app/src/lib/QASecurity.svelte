@@ -5,6 +5,8 @@
   import { selectedProjectStore } from "./qaHistoryStore.js";
   import ProjectSelection from "./ProjectSelection.svelte";
   import CustomSelect from "./CustomSelect.svelte";
+  import SecurityCiCdModal from "./security/SecurityCiCdModal.svelte";
+  import SecurityDiffBar from "./security/SecurityDiffBar.svelte";
 
   let projects = [];
   $: selectedProjectObj = $selectedProjectStore;
@@ -211,7 +213,100 @@
   let agentLogoutToken = "";
   let agentEndpointsText = "GET /api/admin/usage | admin\nGET /api/projects | admin,user_a";
   let agentZapUrl = "http://localhost:5000";
+  let agentUsePlaywrightProxy = true;
   let agentRulesData = null;
+
+  // Phase 1-3 UI State: CI/CD Modal, Export Menu, Security Diff & Trend
+  let showCiCdModal = false;
+  let showExportMenu = false;
+  let scanDiff = null;
+  $: diffNewSet = new Set(scanDiff?.new_ids || []);
+  $: diffOpenSet = new Set(scanDiff?.open_ids || []);
+
+  function getAgentTokenStorageKey(pid) {
+    return `spectra_sec_agent_tokens_${pid || "default"}`;
+  }
+
+  function loadAgentTokensFromSession(pid) {
+    try {
+      const raw = sessionStorage.getItem(getAgentTokenStorageKey(pid));
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      agentRoleAdminToken = parsed.admin || "";
+      agentRoleUserAToken = parsed.user_a || "";
+      agentRoleUserBToken = parsed.user_b || "";
+      agentLogoutToken = parsed.logout || "";
+    } catch (_) {}
+  }
+
+  function saveAgentTokensToSession() {
+    try {
+      sessionStorage.setItem(
+        getAgentTokenStorageKey(currentProjectId),
+        JSON.stringify({
+          admin: agentRoleAdminToken,
+          user_a: agentRoleUserAToken,
+          user_b: agentRoleUserBToken,
+          logout: agentLogoutToken
+        })
+      );
+      toast("บันทึก Test Token Presets ไว้ในเซสชันนี้แล้ว (ปลอดภัย ไม่ลงดิสก์)", "success");
+    } catch (_) {}
+  }
+
+  function clearAgentTokensSession() {
+    agentRoleAdminToken = "";
+    agentRoleUserAToken = "";
+    agentRoleUserBToken = "";
+    agentLogoutToken = "";
+    try {
+      sessionStorage.removeItem(getAgentTokenStorageKey(currentProjectId));
+    } catch (_) {}
+    toast("ล้าง Test Tokens ออกจากเซสชันแล้ว", "info");
+  }
+
+  $: if (currentProjectId) {
+    loadAgentTokensFromSession(currentProjectId);
+  }
+
+  function loadCollectionIntoAuthMatrix() {
+    const col =
+      projectCollections.find((c) => c.id === selectedCollectionId) || projectCollections[0];
+    if (!col || !Array.isArray(col.endpoints) || col.endpoints.length === 0) {
+      toast("ยังไม่มี Endpoint ใน API Collection ของโครงการนี้", "warning");
+      return;
+    }
+    const lines = col.endpoints.slice(0, 15).map((ep) => {
+      const m = (ep.method || "GET").toUpperCase();
+      const rawUrl = String(ep.url || ep.path || "").trim();
+      const isAdmin = /\/(admin|internal|system|billing)/i.test(rawUrl);
+      return `${m} ${rawUrl} | ${isAdmin ? "admin" : "admin,user_a"}`;
+    });
+    agentEndpointsText = lines.join("\n");
+    toast(`นำเข้า ${lines.length} Endpoints จาก "${col.name}" เข้า Auth Matrix แล้ว`, "success");
+  }
+
+  async function fetchSecurityDiff(resObj) {
+    if (!resObj || !Array.isArray(resObj.findings)) {
+      scanDiff = null;
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/api/qa/security/diff`, {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          project_id: currentProjectId,
+          target: resObj.target || "",
+          findings: resObj.findings
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.diff) {
+        scanDiff = data.diff;
+      }
+    } catch (_) {}
+  }
 
   async function ensureAgentRulesLoaded() {
     if (agentRulesData) return;
@@ -947,7 +1042,7 @@ def load_session_blob(raw_bytes):
       }
     }
 
-    // Production (PRD) Safety Guardrail before Active Scan or Production Web Scan
+    // Production (PRD) Safety Guardrail before Active Scan or Production API Collection Scan
     if (scanMode === "web_url" && targetProdCheck.isLikelyProduction && !confirmProduction) {
       if (scanProfile === "zap_active") {
         prdConfirmMode = scanProfile;
@@ -955,6 +1050,17 @@ def load_session_blob(raw_bytes):
         showPrdConfirmModal = true;
         return;
       }
+    }
+    if (
+      scanMode === "api_collection" &&
+      apiBaseUrlOverride.trim() &&
+      detectLikelyProductionUrl(apiBaseUrlOverride).isLikelyProduction &&
+      !confirmProduction
+    ) {
+      prdConfirmMode = "api_collection";
+      prdAckChecked = false;
+      showPrdConfirmModal = true;
+      return;
     }
 
     if (scanAbortController) {
@@ -1003,7 +1109,9 @@ def load_session_blob(raw_bytes):
             project_id: currentProjectId
           };
         } else {
-          apiUrl = `${API_BASE}/api/qa/security/agent/inspect-zap-traffic`;
+          apiUrl = agentUsePlaywrightProxy
+            ? `${API_BASE}/api/qa/security/agent/playwright-zap-audit`
+            : `${API_BASE}/api/qa/security/agent/inspect-zap-traffic`;
           payload = {
             target_url: agentZapUrl.trim(),
             project_id: currentProjectId
@@ -1022,6 +1130,8 @@ def load_session_blob(raw_bytes):
         }
         scanResult = data;
         activeOutputTab = "findings";
+        fetchSecurityDiff(data);
+        fetchSecurityHistory();
         toast(
           `QA Security Agent เสร็จสิ้น — Quality Gate: ${data.exit_criteria?.gate_status || "DONE"}`,
           data.exit_criteria?.gate_status === "FAIL_BLOCKER" ? "error" : "success"
@@ -1406,6 +1516,37 @@ def load_session_blob(raw_bytes):
     }
   }
 
+  async function pushFindingToTracker(f, provider = "github") {
+    const useThai = showThaiFindingIds.has(f.id) && translatedFindingsMap[f.id];
+    const descText = useThai ? translatedFindingsMap[f.id].description || f.description : f.description;
+    const remText = useThai ? translatedFindingsMap[f.id].remediation || f.remediation : f.remediation;
+    try {
+      const res = await fetch(`${API_BASE}/api/platform/issue-sync`, {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          provider,
+          title: `${f.title} (${f.id})`,
+          severity: f.severity || "Medium",
+          target: f.target || "",
+          description: descText || "",
+          evidence: f.evidence || "",
+          remediation: remText || ""
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "ส่ง Issue ไม่สำเร็จ");
+      if (data.mode === "live") {
+        toast(`สร้าง Issue บน ${provider.toUpperCase()} สำเร็จแล้ว`, "success");
+      } else {
+        await navigator.clipboard.writeText(JSON.stringify(data.payload, null, 2)).catch(() => {});
+        toast(`${data.message} (คัดลอก Payload Preview แล้ว)`, "info");
+      }
+    } catch (err) {
+      toast(`ส่ง Issue ไม่สำเร็จ: ${err.message}`, "error");
+    }
+  }
+
   async function copyFindingRemediation(f) {
     const useThai = showThaiFindingIds.has(f.id) && translatedFindingsMap[f.id];
     const descText = useThai ? translatedFindingsMap[f.id].description || f.description : f.description;
@@ -1615,6 +1756,31 @@ def load_session_blob(raw_bytes):
     }
   }
 
+  async function exportHtmlReport() {
+    if (!scanResult) return;
+    try {
+      const res = await fetch("/api/qa/security/export-html", {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(scanResult)
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "สร้างรายงาน HTML ไม่สำเร็จ");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `spectra-security-report-${new Date().toISOString().slice(0, 10)}.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast("ดาวน์โหลดรายงาน HTML (.html) เรียบร้อยแล้ว", "success");
+    } catch (err) {
+      toast(`ไม่สามารถส่งออก HTML ได้: ${err.message}`, "error");
+    }
+  }
+
   async function exportSarifReport() {
     if (!scanResult) return;
     try {
@@ -1763,6 +1929,18 @@ def load_session_blob(raw_bytes):
             ล้างผลลัพธ์ปัจจุบัน
           </button>
         {/if}
+        <button
+          type="button"
+          class="btn-history-toggle"
+          on:click={() => (showCiCdModal = true)}
+          title="ดูโค้ด GitHub Actions / GitLab CI Quality Gate & SARIF"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polyline points="16 18 22 12 16 6"/>
+            <polyline points="8 6 2 12 8 18"/>
+          </svg>
+          <span>CI/CD Gate</span>
+        </button>
         <button
           type="button"
           class="btn-history-toggle"
@@ -2400,7 +2578,12 @@ def load_session_blob(raw_bytes):
             </div>
 
             <div class="field-group">
-              <label for="agent-endpoints-ta">รายการ Endpoints &amp; สิทธิ์ที่อนุญาต (`METHOD /path | allowed_roles`)</label>
+              <div class="std-label-row">
+                <label for="agent-endpoints-ta">รายการ Endpoints &amp; สิทธิ์ที่อนุญาต (`METHOD /path | allowed_roles`)</label>
+                <button type="button" class="btn-mini-action" on:click={loadCollectionIntoAuthMatrix}>
+                  ดึงจาก API Collection
+                </button>
+              </div>
               <textarea
                 id="agent-endpoints-ta"
                 class="spectra-textarea mono"
@@ -2408,6 +2591,14 @@ def load_session_blob(raw_bytes):
                 bind:value={agentEndpointsText}
                 placeholder="GET /api/admin/usage | admin"
               ></textarea>
+            </div>
+
+            <div class="std-label-row">
+              <span class="agent-rules-heading">Staging Test Account Tokens (Session Only)</span>
+              <div class="std-toolbar-actions">
+                <button type="button" class="btn-mini-action" on:click={saveAgentTokensToSession}>จำ Token ในเซสชัน</button>
+                <button type="button" class="btn-mini-action danger" on:click={clearAgentTokensSession}>ล้าง Token</button>
+              </div>
             </div>
 
             <div class="agent-tokens-grid">
@@ -2444,6 +2635,10 @@ def load_session_blob(raw_bytes):
                 bind:value={agentZapUrl}
               />
             </div>
+            <label class="agent-proxy-check">
+              <input type="checkbox" bind:checked={agentUsePlaywrightProxy} />
+              <span>รัน Playwright E2E วิ่งผ่าน OWASP ZAP Passive Proxy ก่อนตรวจ Traffic (ดัก SPA/Cookies อัตโนมัติ)</span>
+            </label>
             <div class="info-banner">
               <strong>Auto-Audit Traffic:</strong> ดึง Passive Alerts และ HTTP Traffic จาก OWASP ZAP (ที่ได้จาก Playwright/Cypress) มาตรวจ Cookie Flags, Excessive JSON Data Exposure และ Verbose Errors (มี Passive Fallback เมื่อ ZAP Offline)
             </div>
@@ -2672,30 +2867,30 @@ def load_session_blob(raw_bytes):
                 </div>
                 <p class="zap-live-msg">{zapJobMessage}</p>
               </div>
+            {:else}
+              <div class="live-stages-checklist" aria-live="polite">
+                {#each scanStages as stageText, idx}
+                  <div
+                    class="stage-step-row"
+                    class:done={idx < scanStageIndex}
+                    class:active={idx === scanStageIndex}
+                  >
+                    <span class="stage-indicator" aria-hidden="true">
+                      {#if idx < scanStageIndex}
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+                          <polyline points="20 6 9 17 4 12"/>
+                        </svg>
+                      {:else if idx === scanStageIndex}
+                        <span class="stage-pulse-dot"></span>
+                      {:else}
+                        <span class="stage-num">{idx + 1}</span>
+                      {/if}
+                    </span>
+                    <span class="stage-label">{stageText}</span>
+                  </div>
+                {/each}
+              </div>
             {/if}
-
-            <div class="live-stages-checklist" aria-live="polite">
-              {#each scanStages as stageText, idx}
-                <div
-                  class="stage-step-row"
-                  class:done={idx < scanStageIndex}
-                  class:active={idx === scanStageIndex}
-                >
-                  <span class="stage-indicator" aria-hidden="true">
-                    {#if idx < scanStageIndex}
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
-                        <polyline points="20 6 9 17 4 12"/>
-                      </svg>
-                    {:else if idx === scanStageIndex}
-                      <span class="stage-pulse-dot"></span>
-                    {:else}
-                      <span class="stage-num">{idx + 1}</span>
-                    {/if}
-                  </span>
-                  <span class="stage-label">{stageText}</span>
-                </div>
-              {/each}
-            </div>
 
             <button type="button" class="btn-cancel-scan" on:click={cancelSecurityScan}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
@@ -2937,6 +3132,8 @@ def load_session_blob(raw_bytes):
           </div>
 
           <!-- Output View Switcher Tabs + Secondary Export Actions -->
+          <SecurityDiffBar diff={scanDiff} />
+
           {#if scanResult.exit_criteria}
             <div class="quality-gate-card tone-{scanResult.exit_criteria.tone || 'warning'}">
               <div class="qg-header">
@@ -3061,11 +3258,42 @@ def load_session_blob(raw_bytes):
               </button>
             </div>
 
-            <div class="export-actions">
-              <button type="button" class="btn-secondary-sm" on:click={copyScanReport}>คัดลอก Markdown</button>
-              <button type="button" class="btn-secondary-sm" on:click={() => exportReportFile("md")}>.MD</button>
-              <button type="button" class="btn-secondary-sm" on:click={() => exportReportFile("json")}>JSON</button>
-              <button type="button" class="btn-secondary-sm" on:click={exportSarifReport} title="ส่งออกมาตรฐาน SARIF 2.1.0 สำหรับ CI/CD และ GitHub Code Scanning">SARIF</button>
+            <div class="export-menu-wrap">
+              <button
+                type="button"
+                class="btn-secondary-sm"
+                on:click={exportHtmlReport}
+                title="ส่งออกรายงานแบบ Standalone HTML พร้อมพิมพ์เป็น PDF"
+              >
+                HTML Report
+              </button>
+              <div class="export-dropdown-anchor">
+                <button
+                  type="button"
+                  class="btn-secondary-sm"
+                  aria-haspopup="menu"
+                  aria-expanded={showExportMenu}
+                  on:click={() => (showExportMenu = !showExportMenu)}
+                >
+                  ส่งออกเพิ่มเติม ▾
+                </button>
+                {#if showExportMenu}
+                  <div class="export-dropdown-menu" role="menu">
+                    <button type="button" role="menuitem" on:click={() => { showExportMenu = false; exportSarifReport(); }}>
+                      SARIF 2.1.0 (.sarif.json)
+                    </button>
+                    <button type="button" role="menuitem" on:click={() => { showExportMenu = false; exportReportFile("json"); }}>
+                      JSON (.json)
+                    </button>
+                    <button type="button" role="menuitem" on:click={() => { showExportMenu = false; exportReportFile("md"); }}>
+                      Markdown (.md)
+                    </button>
+                    <button type="button" role="menuitem" on:click={() => { showExportMenu = false; copyScanReport(); }}>
+                      คัดลอก Markdown
+                    </button>
+                  </div>
+                {/if}
+              </div>
             </div>
           </div>
 
@@ -3154,6 +3382,13 @@ def load_session_blob(raw_bytes):
                     <div class="finding-top">
                       <div class="finding-badges">
                         <span class="sev-badge {(f.severity || 'Info').toLowerCase()}">{f.severity}</span>
+                        {#if scanDiff?.has_baseline}
+                          {#if diffNewSet.has(f.id)}
+                            <span class="diff-card-badge new">NEW</span>
+                          {:else if diffOpenSet.has(f.id)}
+                            <span class="diff-card-badge open">OPEN</span>
+                          {/if}
+                        {/if}
                         <span class="std-chip">{f.owasp}</span>
                         <span class="std-chip cyan">{f.cwe}</span>
                         <span class="cat-label">{f.category}</span>
@@ -3187,6 +3422,14 @@ def load_session_blob(raw_bytes):
                             </span>
                           </button>
                         {/if}
+                        <button
+                          type="button"
+                          class="btn-card-tool"
+                          title="ส่งช่องโหว่นี้ไปยัง GitHub Issue (หรือคัดลอก Payload Preview)"
+                          on:click={() => pushFindingToTracker(f, "github")}
+                        >
+                          ส่ง Issue
+                        </button>
                         <button
                           type="button"
                           class="btn-card-tool"
@@ -3857,6 +4100,14 @@ def load_session_blob(raw_bytes):
       </div>
     </div>
   {/if}
+
+  <SecurityCiCdModal
+    open={showCiCdModal}
+    apiBase={API_BASE}
+    projectId={currentProjectId}
+    targetUrl={targetUrl || agentZapUrl || "https://staging.example.com"}
+    on:close={() => (showCiCdModal = false)}
+  />
 </div>
 
 <style>
@@ -7603,6 +7854,90 @@ def load_session_blob(raw_bytes):
     font-size: 0.76rem;
     color: var(--sec-text-secondary);
     line-height: 1.45;
+  }
+
+  .agent-proxy-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(99, 102, 241, 0.08);
+    border: 1px solid rgba(129, 140, 248, 0.25);
+    font-size: 0.75rem;
+    color: var(--sec-text-secondary);
+    cursor: pointer;
+  }
+
+  .agent-proxy-check input {
+    margin-top: 2px;
+    accent-color: var(--sec-accent);
+  }
+
+  .export-menu-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .export-dropdown-anchor {
+    position: relative;
+  }
+
+  .export-dropdown-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 196px;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--sec-bg-surface);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    z-index: 45;
+  }
+
+  .export-dropdown-menu button {
+    width: 100%;
+    text-align: left;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--sec-text-secondary);
+    font-family: inherit;
+    font-size: 0.76rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .export-dropdown-menu button:hover {
+    background: rgba(99, 102, 241, 0.18);
+    color: var(--sec-text-bright);
+  }
+
+  .diff-card-badge {
+    padding: 2px 7px;
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 700;
+  }
+
+  .diff-card-badge.new {
+    background: rgba(244, 63, 94, 0.22);
+    color: var(--sec-rose-tint);
+    border: 1px solid rgba(251, 113, 133, 0.4);
+  }
+
+  .diff-card-badge.open {
+    background: rgba(245, 158, 11, 0.18);
+    color: var(--sec-amber-tint);
+    border: 1px solid rgba(251, 191, 36, 0.35);
   }
 
   /* WCAG 2.2 SC 2.5.8 Desktop Minimum Target Sizes & Responsive Toolbar Wrapping */

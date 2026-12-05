@@ -717,13 +717,15 @@ def api_qa_security_agent_rules():
 def api_qa_security_agent_audit_spec():
     """Layer 2 Tool 1: Shift-Left SRS/OpenAPI Security Spec Audit."""
     try:
-        from qa_security_agent import audit_spec_for_security
+        from qa_security_agent import audit_spec_for_security, persist_agent_scan_if_scoped
         data = request.get_json(silent=True) or {}
+        pid = str(data.get('project_id') or '')
         res = audit_spec_for_security(
             spec_text=data.get('spec_text') or '',
-            project_id=str(data.get('project_id') or ''),
+            project_id=pid,
             use_ai=bool(data.get('use_ai', True)),
         )
+        res = persist_agent_scan_if_scoped(pid, res)
         return jsonify(res)
     except ValueError as ve:
         return jsonify({'error': str(ve)}), 400
@@ -736,18 +738,20 @@ def api_qa_security_agent_audit_spec():
 def api_qa_security_agent_auth_matrix():
     """Layer 2 Tool 2: Semi-Auto Access Control Matrix Test (Staging/UAT Only)."""
     try:
-        from qa_security_agent import run_auth_matrix_test
+        from qa_security_agent import persist_agent_scan_if_scoped, run_auth_matrix_test
         from zap_scanner_engine import AllowlistViolationError, ProductionGuardrailError
 
         data = request.get_json(silent=True) or {}
+        pid = str(data.get('project_id') or '')
         res = run_auth_matrix_test(
             endpoints=data.get('endpoints') or [],
             tokens=data.get('tokens') or {},
             base_url=str(data.get('base_url') or ''),
             logout_check_token=str(data.get('logout_check_token') or ''),
-            project_id=str(data.get('project_id') or ''),
+            project_id=pid,
             source='ui',
         )
+        res = persist_agent_scan_if_scoped(pid, res)
         return jsonify(res)
     except AllowlistViolationError as ave:
         return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'details': ave.details}), 403
@@ -764,11 +768,36 @@ def api_qa_security_agent_auth_matrix():
 def api_qa_security_agent_inspect_zap():
     """Layer 2 Tool 3: Auto-Audit OWASP ZAP Passive Traffic & Cookie/JSON Exposure Inspector."""
     try:
-        from qa_security_agent import inspect_zap_traffic
+        from qa_security_agent import inspect_zap_traffic, persist_agent_scan_if_scoped
         from zap_scanner_engine import AllowlistViolationError
 
         data = request.get_json(silent=True) or {}
+        pid = str(data.get('project_id') or '')
         res = inspect_zap_traffic(
+            target_url=str(data.get('target_url') or ''),
+            project_id=pid,
+            source='ui',
+        )
+        res = persist_agent_scan_if_scoped(pid, res)
+        return jsonify(res)
+    except AllowlistViolationError as ave:
+        return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'details': ave.details}), 403
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Error in inspect-zap-traffic: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/agent/playwright-zap-audit', methods=['POST'])
+def api_qa_security_agent_playwright_zap():
+    """Phase 2: Runs Playwright Headless E2E routed through OWASP ZAP Passive Proxy and inspects captured traffic."""
+    try:
+        from qa_security_agent import run_playwright_zap_passive_audit
+        from zap_scanner_engine import AllowlistViolationError
+
+        data = request.get_json(silent=True) or {}
+        res = run_playwright_zap_passive_audit(
             target_url=str(data.get('target_url') or ''),
             project_id=str(data.get('project_id') or ''),
             source='ui',
@@ -779,8 +808,113 @@ def api_qa_security_agent_inspect_zap():
     except ValueError as ve:
         return jsonify({'error': str(ve)}), 400
     except Exception as e:
-        logger.error(f"Error in inspect-zap-traffic: {e}", exc_info=True)
+        logger.error(f"Error in playwright-zap-audit: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/export-html', methods=['POST'])
+def api_qa_security_export_html():
+    """Phase 1: Exports any Spectra QA security scan result as a standalone printable HTML report."""
+    try:
+        import io
+        from security_scanner_engine import generate_security_html_report
+
+        data = request.get_json(silent=True) or {}
+        if not data:
+            return jsonify({'error': 'ไม่พบข้อมูลผลการสแกนสำหรับส่งออก HTML'}), 400
+
+        html_str = generate_security_html_report(data)
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        return send_file(
+            io.BytesIO(html_str.encode('utf-8')),
+            mimetype='text/html; charset=utf-8',
+            as_attachment=True,
+            download_name=f"Spectra_QA_Security_Report_{stamp}.html",
+        )
+    except Exception as e:
+        logger.error(f"Error exporting HTML security report: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/diff', methods=['POST'])
+def api_qa_security_diff():
+    """Phase 2: Computes NEW / OPEN / FIXED regression diff & score trend against prior project scans."""
+    try:
+        from qa_security_agent import compute_security_scan_diff
+
+        data = request.get_json(silent=True) or {}
+        diff = compute_security_scan_diff(
+            project_id=str(data.get('project_id') or ''),
+            target=str(data.get('target') or ''),
+            current_findings=data.get('findings') or [],
+        )
+        return jsonify({'success': True, 'diff': diff})
+    except Exception as e:
+        logger.error(f"Error computing security diff: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/ci/templates', methods=['GET'])
+def api_qa_security_ci_templates():
+    """Phase 2: Returns ready-to-copy GitHub Actions & GitLab CI Quality Gate YAML templates."""
+    try:
+        from qa_security_agent import build_cicd_templates
+
+        templates = build_cicd_templates(
+            api_base_url=request.args.get('api_base_url') or request.host_url.rstrip('/'),
+            project_id=request.args.get('project_id') or '',
+            target_url=request.args.get('target_url') or 'https://staging.example.com',
+        )
+        return jsonify({'success': True, 'templates': templates})
+    except Exception as e:
+        logger.error(f"Error generating CI/CD templates: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/api/qa/security/ci/gate', methods=['POST'])
+def api_qa_security_ci_gate():
+    """Phase 2: Single-call CI/CD Quality Gate endpoint returning exit_code (0/1), gate_status & SARIF 2.1.0."""
+    try:
+        from qa_security_agent import generate_security_report, inspect_zap_traffic
+        from zap_scanner_engine import AllowlistViolationError
+
+        data = request.get_json(silent=True) or {}
+        target_url = str(data.get('target_url') or '').strip()
+        project_id = str(data.get('project_id') or '').strip()
+        fail_on_warning = bool(data.get('fail_on_warning', False))
+        incoming_findings = data.get('findings')
+
+        if isinstance(incoming_findings, list):
+            findings = incoming_findings
+        elif target_url:
+            scan = inspect_zap_traffic(target_url=target_url, project_id=project_id, source='mcp')
+            findings = scan.get('findings') or []
+        else:
+            return jsonify({'error': 'กรุณาระบุ target_url หรือ findings สำหรับตรวจ CI Quality Gate'}), 400
+
+        rep = generate_security_report(
+            findings=findings,
+            target_label=target_url or 'CI/CD Security Quality Gate',
+            include_manual_checklist=True,
+        )
+        gate_status = rep['exit_criteria']['gate_status']
+        should_fail = gate_status == 'FAIL_BLOCKER' or (fail_on_warning and gate_status == 'WARNING')
+        return jsonify({
+            'success': True,
+            'exit_code': 1 if should_fail else 0,
+            'gate_status': gate_status,
+            'gate_label': rep['exit_criteria']['gate_label'],
+            'security_score': rep['security_score'],
+            'grade': rep['grade'],
+            'blocker_count': rep['exit_criteria']['blocker_count'],
+            'warning_count': rep['exit_criteria']['warning_count'],
+            'sarif': rep['sarif'],
+        })
+    except AllowlistViolationError as ave:
+        return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'exit_code': 1}), 403
+    except Exception as e:
+        logger.error(f"Error running CI quality gate: {e}", exc_info=True)
+        return jsonify({'error': str(e), 'exit_code': 1}), 500
 
 
 @bp.route('/api/qa/security/agent/report', methods=['POST'])

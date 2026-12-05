@@ -26,7 +26,9 @@ from security_scanner_engine import (
     _is_blocked_metadata_target,
     _format_findings_to_markdown as _render_markdown_report,
     compute_report_verdict,
+    get_security_scan_history,
     normalize_security_standards,
+    save_security_scan_record,
 )
 from zap_scanner_engine import (
     AllowlistViolationError,
@@ -34,6 +36,7 @@ from zap_scanner_engine import (
     check_target_security_headers_passive,
     convert_zap_alerts_to_findings,
     detect_production_target,
+    get_zap_config,
     get_zap_status,
     validate_zap_target_allowlist,
     _zap_request,
@@ -1009,3 +1012,249 @@ def generate_security_report(
             "timestamp": datetime.now().isoformat(),
         },
     }
+
+
+def persist_agent_scan_if_scoped(project_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
+    """Saves an AI Agent scan into qa_security_scans when project_id is provided."""
+    if not project_id or not isinstance(result, dict):
+        return result
+    try:
+        scan_id = save_security_scan_record(
+            project_id=project_id,
+            scan_mode=str(result.get("scan_mode") or "ai_agent"),
+            target_label=str(result.get("target") or "QA Security Agent"),
+            standard=str(result.get("standard") or "OWASP Top 10 (2021)"),
+            result_payload=result,
+        )
+        if scan_id:
+            result["scan_id"] = scan_id
+    except Exception as e:
+        logger.info(f"Skipping AI agent scan history save: {e}")
+    return result
+
+
+# =========================================================================
+# PHASE 2: SECURITY DIFF & REGRESSION TRACKING (NEW / OPEN / FIXED + TREND)
+# =========================================================================
+
+def _finding_fingerprint(f: Dict[str, Any]) -> str:
+    return "|".join([
+        str(f.get("title") or "").strip().lower(),
+        str(f.get("cwe") or "").strip().lower(),
+        str(f.get("owasp") or "").strip().lower(),
+    ])
+
+
+def compute_security_scan_diff(
+    project_id: str,
+    target: str,
+    current_findings: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Compares current findings against the previous saved scan for the same project/target
+    and returns NEW / OPEN / FIXED classification + score trend points.
+    """
+    records = get_security_scan_history(project_id=project_id or None, limit=20)
+    norm_target = str(target or "").strip().lower()
+
+    matching_records = []
+    for r in records:
+        if not isinstance(r, dict):
+            continue
+        r_target = str(r.get("target_label") or "").strip().lower()
+        if not norm_target or r_target == norm_target or norm_target in r_target:
+            matching_records.append(r)
+
+    trend_points = []
+    for r in reversed(matching_records[:8]):
+        trend_points.append({
+            "timestamp": str(r.get("created_at") or "")[:16],
+            "score": int(r.get("security_score") if r.get("security_score") is not None else 100),
+            "grade": str(r.get("grade") or "A"),
+            "vulns": int(r.get("vulnerabilities_found") or 0),
+            "mode": str(r.get("scan_mode") or ""),
+        })
+
+    if not matching_records:
+        return {
+            "has_baseline": False,
+            "baseline_timestamp": None,
+            "new_ids": [str(f.get("id") or "") for f in current_findings],
+            "open_ids": [],
+            "fixed_findings": [],
+            "summary": {"new": len(current_findings), "open": 0, "fixed": 0},
+            "trend_points": trend_points,
+        }
+
+    # Pick the most recent historical scan (if the very latest is identical timestamp, pick index 1 if available)
+    baseline = matching_records[0]
+    prev_payload = baseline.get("result_payload") if isinstance(baseline.get("result_payload"), dict) else {}
+    prev_findings = prev_payload.get("findings") if isinstance(prev_payload.get("findings"), list) else []
+
+    prev_by_fp = {_finding_fingerprint(f): f for f in prev_findings if isinstance(f, dict)}
+    cur_fps = set()
+    new_ids: List[str] = []
+    open_ids: List[str] = []
+
+    for f in current_findings or []:
+        if not isinstance(f, dict):
+            continue
+        fp = _finding_fingerprint(f)
+        cur_fps.add(fp)
+        fid = str(f.get("id") or "")
+        if fp in prev_by_fp:
+            open_ids.append(fid)
+        else:
+            new_ids.append(fid)
+
+    fixed_findings = [
+        {
+            "id": pf.get("id"),
+            "severity": pf.get("severity"),
+            "title": pf.get("title"),
+            "owasp": pf.get("owasp"),
+        }
+        for fp, pf in prev_by_fp.items()
+        if fp not in cur_fps
+    ]
+
+    return {
+        "has_baseline": True,
+        "baseline_timestamp": str(baseline.get("created_at") or "")[:19],
+        "baseline_score": baseline.get("security_score"),
+        "new_ids": new_ids,
+        "open_ids": open_ids,
+        "fixed_findings": fixed_findings,
+        "summary": {"new": len(new_ids), "open": len(open_ids), "fixed": len(fixed_findings)},
+        "trend_points": trend_points,
+    }
+
+
+# =========================================================================
+# PHASE 2: CI/CD QUALITY GATE + SARIF TEMPLATES & PLAYWRIGHT-ZAP PROXY AUDIT
+# =========================================================================
+
+def build_cicd_templates(
+    api_base_url: str = "http://localhost:5000",
+    project_id: str = "",
+    target_url: str = "https://staging.example.com",
+) -> Dict[str, str]:
+    """Generates ready-to-copy GitHub Actions (SARIF upload) & GitLab CI Quality Gate YAML."""
+    api = str(api_base_url or "http://localhost:5000").rstrip("/")
+    proj = str(project_id or "your-project-id")
+    tgt = str(target_url or "https://staging.example.com")
+
+    github_actions = f"""name: Spectra QA Security Quality Gate
+
+on:
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  spectra-security-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Spectra QA Security Gate & Export SARIF
+        env:
+          SPECTRA_API: ${{{{ secrets.SPECTRA_QA_API_URL || '{api}' }}}}
+        run: |
+          curl -sS -X POST "$SPECTRA_API/api/qa/security/ci/gate" \\
+            -H "Content-Type: application/json" \\
+            -d '{{"project_id":"{proj}","target_url":"{tgt}","fail_on_warning":false}}' \\
+            -o spectra-gate-result.json
+
+          python3 -c "
+          import json, sys
+          d = json.load(open('spectra-gate-result.json'))
+          json.dump(d.get('sarif', {{}}), open('spectra-security.sarif.json', 'w'), indent=2)
+          print('Quality Gate:', d.get('gate_status'), '| Score:', d.get('security_score'))
+          sys.exit(int(d.get('exit_code', 0)))
+          "
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: spectra-security.sarif.json
+"""
+
+    gitlab_ci = f"""spectra_security_gate:
+  stage: test
+  image: python:3.11-slim
+  script:
+    - apt-get update && apt-get install -y curl
+    - |
+      curl -sS -X POST "${{SPECTRA_QA_API_URL:-{api}}}/api/qa/security/ci/gate" \\
+        -H "Content-Type: application/json" \\
+        -d '{{"project_id":"{proj}","target_url":"{tgt}","fail_on_warning":false}}' \\
+        -o spectra-gate-result.json
+    - |
+      python3 -c "
+      import json, sys
+      d = json.load(open('spectra-gate-result.json'))
+      json.dump(d.get('sarif', {{}}), open('spectra-security.sarif.json', 'w'), indent=2)
+      print('Quality Gate:', d.get('gate_status'), '| Score:', d.get('security_score'))
+      sys.exit(int(d.get('exit_code', 0)))
+      "
+  artifacts:
+    when: always
+    paths:
+      - spectra-security.sarif.json
+      - spectra-gate-result.json
+"""
+    return {"github_actions": github_actions, "gitlab_ci": gitlab_ci}
+
+
+def run_playwright_zap_passive_audit(
+    target_url: str,
+    project_id: str = "",
+    source: str = "ui",
+) -> Dict[str, Any]:
+    """
+    [Phase 2 • Playwright E2E + OWASP ZAP Passive Proxy]
+    Visits target_url with Playwright Headless Chromium routed through OWASP ZAP's HTTP proxy
+    (when ZAP is online) to capture real SPA/browser traffic, then immediately runs
+    inspect_zap_traffic() to audit Cookie Flags, JSON Data Exposure, and Verbose Errors.
+    """
+    url = str(target_url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("กรุณาระบุ target_url ที่ขึ้นต้นด้วย http:// หรือ https://")
+
+    validate_zap_target_allowlist(url, source=source)
+    zap_status = get_zap_status()
+    playwright_captured = False
+    playwright_note = "ZAP Offline — ใช้ Passive Fallback"
+
+    if zap_status.get("online"):
+        zap_api_url, _ = get_zap_config()
+        try:
+            from playwright.sync_api import sync_playwright
+
+            with sync_playwright() as p:
+                browser = p.chromium.launch(
+                    headless=True,
+                    proxy={"server": zap_api_url},
+                    args=["--no-sandbox", "--disable-dev-shm-usage", "--ignore-certificate-errors"],
+                )
+                context = browser.new_context(ignore_https_errors=True)
+                page = context.new_page()
+                page.goto(url, wait_until="networkidle", timeout=15000)
+                page.wait_for_timeout(1200)
+                browser.close()
+                playwright_captured = True
+                playwright_note = f"Playwright E2E วิ่งผ่าน ZAP Proxy ({zap_api_url}) สำเร็จ"
+        except Exception as e:
+            playwright_note = f"Playwright proxy capture skipped: {str(e)[:120]}"
+            logger.info(playwright_note)
+
+    res = inspect_zap_traffic(target_url=url, project_id=project_id, source=source)
+    if isinstance(res.get("zap_traffic_meta"), dict):
+        res["zap_traffic_meta"]["playwright_proxied"] = playwright_captured
+        res["zap_traffic_meta"]["playwright_note"] = playwright_note
+    return persist_agent_scan_if_scoped(project_id, res)
+

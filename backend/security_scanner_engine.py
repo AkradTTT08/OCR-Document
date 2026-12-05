@@ -3466,4 +3466,177 @@ def generate_security_certificate_pdf_bytes(scan_data: Dict[str, Any]) -> bytes:
                 pass
 
 
+def generate_security_html_report(scan_data: Dict[str, Any]) -> str:
+    """
+    Generates a standalone, print-ready dark-theme Spectra QA HTML Security Report
+    with embedded logo, KPI summary, Exit Criteria Quality Gate, and all findings.
+    """
+    import base64
+
+    esc = html.escape
+    target = str(scan_data.get("target") or scan_data.get("target_label") or "Target System")
+    scan_mode = str(scan_data.get("scan_mode") or "security_audit")
+    standard = str(scan_data.get("standard") or "OWASP Top 10 (2021)")
+    score = int(scan_data.get("security_score") if scan_data.get("security_score") is not None else 100)
+    grade = str(scan_data.get("grade") or "A")
+    counts = scan_data.get("severity_counts") if isinstance(scan_data.get("severity_counts"), dict) else {}
+    findings = scan_data.get("findings") if isinstance(scan_data.get("findings"), list) else []
+    exit_criteria = scan_data.get("exit_criteria") if isinstance(scan_data.get("exit_criteria"), dict) else None
+    meta = scan_data.get("scan_meta") if isinstance(scan_data.get("scan_meta"), dict) else {}
+    ts = str(meta.get("timestamp") or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))[:19].replace("T", " ")
+
+    logo_src = ""
+    try:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for rel in (
+            os.path.join("svelte-app", "public", "spectra-logo.png"),
+            os.path.join("svelte-app", "dist", "spectra-logo.png"),
+        ):
+            cand = os.path.join(repo_root, rel)
+            if os.path.isfile(cand):
+                with open(cand, "rb") as lf:
+                    logo_src = "data:image/png;base64," + base64.b64encode(lf.read()).decode("ascii")
+                break
+    except Exception:
+        logo_src = ""
+
+    crit = int(counts.get("Critical", 0))
+    high = int(counts.get("High", 0))
+    med = int(counts.get("Medium", 0))
+    low = int(counts.get("Low", 0))
+    info = int(counts.get("Info", 0))
+
+    qg_html = ""
+    if exit_criteria:
+        tone = esc(str(exit_criteria.get("tone") or "warning"))
+        qg_html = f"""
+        <section class="qg-banner tone-{tone}">
+          <div>
+            <span class="badge tag">{esc(str(exit_criteria.get("gate_status") or "DONE"))}</span>
+            <strong>{esc(str(exit_criteria.get("gate_label") or ""))}</strong>
+          </div>
+          <div class="meta-line">Blockers: {int(exit_criteria.get("blocker_count", 0))} • Warnings: {int(exit_criteria.get("warning_count", 0))}</div>
+        </section>"""
+
+    cards_parts: List[str] = []
+    if not findings:
+        cards_parts.append(
+            '<div class="empty-pass">ผ่านการตรวจสอบ 100% — ไม่พบช่องโหว่ความปลอดภัย (0 Vulnerabilities)</div>'
+        )
+    else:
+        for idx, f in enumerate(findings, start=1):
+            sev = str(f.get("severity") or "Info")
+            sev_cls = sev.lower()
+            ev_html = f'<div class="evidence-box">Evidence: {esc(str(f.get("evidence")))}</div>' if f.get("evidence") else ""
+            rem_html = (
+                f'<div class="remediation-box"><strong>แนวทางแก้ไข (Remediation):</strong> {esc(str(f.get("remediation")))}</div>'
+                if f.get("remediation")
+                else ""
+            )
+            diff_badge = ""
+            if f.get("diff_status"):
+                ds = str(f.get("diff_status")).upper()
+                diff_badge = f'<span class="badge diff-{ds.lower()}">{esc(ds)}</span>'
+            cards_parts.append(
+                f"""<article class="finding-card sev-{esc(sev_cls)}">
+                  <div class="finding-top">
+                    <div class="finding-badges">
+                      <span class="badge {esc(sev_cls)}">{esc(sev.upper())}</span>
+                      {diff_badge}
+                      <span class="badge tag">{esc(str(f.get("owasp") or ""))}</span>
+                      <span class="badge tag">{esc(str(f.get("cwe") or ""))}</span>
+                    </div>
+                    <span class="meta-line">{esc(str(f.get("id") or f"F-{idx:03d}"))}</span>
+                  </div>
+                  <h3 class="finding-title">{idx}. {esc(str(f.get("title") or "Security Finding"))}</h3>
+                  <div class="meta-line">Target: <code>{esc(str(f.get("target") or target))}</code></div>
+                  <p class="finding-desc">{esc(str(f.get("description") or ""))}</p>
+                  {ev_html}
+                  {rem_html}
+                </article>"""
+            )
+
+    findings_html = "\n".join(cards_parts)
+    logo_img = f'<img src="{logo_src}" alt="Spectra QA Logo" />' if logo_src else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spectra QA Security Report — {esc(target)}</title>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Outfit:wght@600;700;800&family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {{ --bg:#090b12; --surf:#111420; --border:rgba(255,255,255,.1); --text:#f8fafc; --sec:#cbd5e1; --muted:#94a3b8; }}
+    * {{ box-sizing:border-box; }}
+    body {{ margin:0; background:var(--bg); color:var(--text); font-family:'Prompt',sans-serif; line-height:1.55; }}
+    .wrap {{ max-width:1080px; margin:0 auto; padding:32px 20px 56px; display:flex; flex-direction:column; gap:22px; }}
+    .head {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; padding:22px 24px; border-radius:20px; background:var(--surf); border:1px solid var(--border); }}
+    .brand {{ display:flex; align-items:center; gap:14px; }}
+    .logo {{ width:48px; height:48px; border-radius:12px; overflow:hidden; background:#080912; border:1px solid rgba(168,85,247,.45); }}
+    .logo img {{ width:100%; height:100%; object-fit:cover; display:block; }}
+    h1 {{ margin:0; font-family:'Outfit','Prompt',sans-serif; font-size:1.35rem; }}
+    .sub {{ font-size:.82rem; color:var(--muted); }}
+    .btn-print {{ padding:8px 14px; border-radius:12px; border:1px solid rgba(129,140,248,.4); background:rgba(99,102,241,.18); color:#c7d2fe; font-family:inherit; font-weight:600; cursor:pointer; }}
+    .kpis {{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }}
+    .kpi {{ padding:16px 18px; border-radius:12px; background:var(--surf); border:1px solid var(--border); }}
+    .kpi-l {{ font-size:.75rem; color:var(--muted); display:block; }}
+    .kpi-v {{ font-family:'Outfit',sans-serif; font-size:1.6rem; font-weight:800; }}
+    .qg-banner {{ padding:14px 18px; border-radius:12px; background:rgba(99,102,241,.08); border:1px solid rgba(129,140,248,.35); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }}
+    .qg-banner.tone-critical {{ background:rgba(244,63,94,.09); border-color:rgba(244,63,94,.45); }}
+    .qg-banner.tone-pass {{ background:rgba(16,185,129,.09); border-color:rgba(16,185,129,.45); }}
+    .finding-card {{ padding:16px 18px; border-radius:12px; background:var(--surf); border:1px solid var(--border); display:flex; flex-direction:column; gap:8px; }}
+    .finding-card.sev-critical,.finding-card.sev-high {{ border-left:3px solid #f43f5e; }}
+    .finding-card.sev-medium {{ border-left:3px solid #f59e0b; }}
+    .finding-card.sev-low {{ border-left:3px solid #06b6d4; }}
+    .finding-top {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }}
+    .finding-badges {{ display:flex; flex-wrap:wrap; gap:6px; }}
+    .badge {{ padding:2px 8px; border-radius:8px; font-family:'JetBrains Mono',monospace; font-size:.7rem; font-weight:700; }}
+    .badge.critical,.badge.high {{ background:rgba(244,63,94,.18); color:#fda4af; }}
+    .badge.medium {{ background:rgba(245,158,11,.18); color:#fcd34d; }}
+    .badge.low,.badge.info {{ background:rgba(6,182,212,.16); color:#67e8f9; }}
+    .badge.tag {{ background:rgba(99,102,241,.16); color:#c7d2fe; }}
+    .badge.diff-new {{ background:rgba(244,63,94,.25); color:#fecdd3; }}
+    .badge.diff-open {{ background:rgba(245,158,11,.22); color:#fde68a; }}
+    .finding-title {{ margin:0; font-size:.98rem; }}
+    .finding-desc {{ margin:0; font-size:.85rem; color:var(--sec); }}
+    .meta-line {{ font-family:'JetBrains Mono',monospace; font-size:.75rem; color:var(--muted); }}
+    .evidence-box {{ padding:8px 10px; border-radius:8px; background:rgba(255,255,255,.03); border:1px solid var(--border); font-family:'JetBrains Mono',monospace; font-size:.76rem; color:#fcd34d; word-break:break-word; }}
+    .remediation-box {{ padding:10px 12px; border-radius:8px; background:rgba(16,185,129,.08); border:1px solid rgba(52,211,153,.3); font-size:.83rem; color:#6ee7b7; }}
+    .empty-pass {{ padding:24px; border-radius:12px; background:rgba(16,185,129,.1); border:1px solid rgba(52,211,153,.4); color:#6ee7b7; text-align:center; font-weight:600; }}
+    @media (max-width:760px) {{ .kpis {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
+    @media print {{ body {{ background:#fff; color:#0f172a; }} .btn-print {{ display:none; }} .head,.kpi,.finding-card {{ background:#fff; color:#0f172a; border-color:#cbd5e1; }} .finding-desc,.sub {{ color:#334155; }} }}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="brand">
+        <div class="logo">{logo_img}</div>
+        <div>
+          <h1>SPECTRA QA — Security Assessment Report</h1>
+          <div class="sub">Target: <code>{esc(target)}</code> • Mode: {esc(scan_mode)} • Standard: {esc(standard)}</div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span class="meta-line">{esc(ts)}</span>
+        <button type="button" class="btn-print" onclick="window.print()">พิมพ์ / PDF</button>
+      </div>
+    </header>
+    <section class="kpis">
+      <div class="kpi"><span class="kpi-l">Security Score</span><span class="kpi-v">{score}/100 (Grade {esc(grade)})</span></div>
+      <div class="kpi"><span class="kpi-l">Total Findings</span><span class="kpi-v">{len(findings)}</span></div>
+      <div class="kpi"><span class="kpi-l">Critical / High</span><span class="kpi-v" style="color:#fda4af;">{crit} / {high}</span></div>
+      <div class="kpi"><span class="kpi-l">Medium / Low / Info</span><span class="kpi-v" style="color:#fcd34d;">{med} / {low} / {info}</span></div>
+    </section>
+    {qg_html}
+    <section style="display:flex;flex-direction:column;gap:12px;">
+      {findings_html}
+    </section>
+  </div>
+</body>
+</html>"""
+
+
+
 

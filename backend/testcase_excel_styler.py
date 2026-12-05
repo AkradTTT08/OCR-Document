@@ -26,12 +26,12 @@ def safe_merge_and_style(ws, cell_range, value=None, font=None, fill=None, borde
             if top_left in str(r) and str(r) != cell_range:
                 try:
                     ws.unmerge_cells(str(r))
-                except:
+                except Exception:
                     pass
         if value is not None:
             try:
                 ws[top_left].value = value
-            except:
+            except Exception:
                 pass
         try:
             ws.merge_cells(cell_range)
@@ -41,13 +41,13 @@ def safe_merge_and_style(ws, cell_range, value=None, font=None, fill=None, borde
         if value is not None:
             try:
                 ws[top_left].value = value
-            except:
+            except Exception:
                 pass
     else:
         if value is not None:
             try:
                 ws[top_left].value = value
-            except:
+            except Exception:
                 pass
 
     style_range(ws, cell_range, font=font, fill=fill, border=border, alignment=alignment)
@@ -109,7 +109,7 @@ def beautify_workbook_file(file_path):
         ws = wb["Introduction"]
         try:
             ws.views.sheetView[0].showGridLines = True
-        except:
+        except Exception:
             pass
 
         col_widths = {'A': 5.0, 'B': 10.0, 'C': 14.0, 'D': 14.0, 'E': 28.0, 'F': 24.0, 'G': 24.0, 'H': 14.0, 'I': 14.0}

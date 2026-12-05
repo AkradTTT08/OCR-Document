@@ -11,6 +11,7 @@ from routes.automation_agents import bp as automation_agents_bp
 from routes.doc_creator_flow import bp as doc_creator_flow_bp
 from routes.api_collections import bp as api_collections_bp
 from routes.board_cards import bp as board_cards_bp
+from routes.platform_intelligence import bp as platform_intelligence_bp
 
 ALL_BLUEPRINTS = [
     auth_users_bp,
@@ -25,6 +26,7 @@ ALL_BLUEPRINTS = [
     doc_creator_flow_bp,
     api_collections_bp,
     board_cards_bp,
+    platform_intelligence_bp,
 ]
 
 

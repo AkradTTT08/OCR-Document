@@ -4,6 +4,7 @@
     import { toast } from './toastStore.js';
     import LegalModal from "./LegalModal.svelte";
     import McpLogo from "./McpLogo.svelte";
+    import PrismBackground3D from "./PrismBackground3D.svelte";
 
     let email = localStorage.getItem('remembered_email') || '';
     let password = '';
@@ -39,17 +40,6 @@
             setTimeout(() => { shakeCard = false; }, 450);
         });
     }
-    
-    // Generate lightweight ambient light particles for the background
-    const particles = Array.from({ length: 16 }, (_, i) => ({
-        id: i,
-        left: Math.random() * 100,
-        top: Math.random() * 100,
-        size: Math.random() * 2.5 + 1.5,
-        duration: Math.random() * 16 + 16,
-        delay: Math.random() * 12,
-        drift: (Math.random() - 0.5) * 80
-    }));
 
     async function handleLogin() {
         if (lockoutSeconds > 0) {
@@ -110,10 +100,9 @@
 </script>
 
 <div class="login-wrapper">
-    <!-- Animated Spectrum Background -->
-    <div class="spectrum-bg"></div>
-    <div class="spectrum-bg layer-2"></div>
-    
+    <!-- 3D Optical Prism & Spectral Dispersion Stage -->
+    <PrismBackground3D mode="hero" />
+
     <div class="split-layout">
         
         <!-- Left Side: Branding -->
@@ -146,19 +135,8 @@
             </div>
         </div>
 
-        <!-- Right Side: Login Form (Glassmorphism) -->
+        <!-- Right Side: Login Form (Frosted Dark Glass over 3D Spectrum) -->
         <div class="form-panel">
-            <!-- Animated Particles -->
-            <div class="particles-container">
-                {#each particles as p}
-                    <div class="particle" 
-                         style="left: {p.left}%; top: {p.top}%; width: {p.size}px; height: {p.size}px; 
-                                animation-duration: {p.duration}s; animation-delay: -{p.delay}s; 
-                                --drift: {p.drift}px;">
-                    </div>
-                {/each}
-            </div>
-
             <div class="glass-card" class:shake={shakeCard}>
                 <h2 class="form-title">Sign In</h2>
                 <p class="form-subtitle">เข้าสู่ระบบด้วยบัญชีของคุณ</p>
@@ -242,30 +220,10 @@
 <style>
     .login-wrapper {
         position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
-        background: var(--bg-dark);
+        background: #05060b;
         z-index: 9999;
         font-family: var(--font-th);
         overflow: hidden;
-    }
-
-    /* ── Static Obsidian / Neon Ambient Background ── */
-    .spectrum-bg {
-        position: absolute;
-        inset: 0;
-        background:
-            radial-gradient(circle at 20% 28%, rgba(99, 102, 241, 0.18) 0%, transparent 48%),
-            radial-gradient(circle at 80% 72%, rgba(168, 85, 247, 0.16) 0%, transparent 48%),
-            radial-gradient(circle at 50% 50%, rgba(6, 182, 212, 0.08) 0%, transparent 60%);
-        z-index: 1;
-        pointer-events: none;
-    }
-    
-    .spectrum-bg.layer-2 {
-        background:
-            radial-gradient(circle at 72% 24%, rgba(99, 102, 241, 0.14), transparent 42%),
-            radial-gradient(circle at 26% 78%, rgba(168, 85, 247, 0.14), transparent 42%);
-        z-index: 2;
-        pointer-events: none;
     }
 
     /* ── Split Layout ── */
@@ -287,6 +245,7 @@
         align-items: center;
         justify-content: flex-start;
         padding: 40px;
+        background: transparent;
         color: var(--text-main);
         overflow-y: auto;
     }
@@ -299,6 +258,7 @@
         width: 100%;
         max-width: 650px;
         min-height: 100%;
+        background: transparent;
     }
 
     @keyframes riseIn {
@@ -325,7 +285,12 @@
         font-weight: 800;
         margin-top: auto;
         margin-bottom: 36px;
-        color: var(--text-main);
+        padding: 0;
+        background: transparent;
+        border: none;
+        box-shadow: none;
+        color: #ffffff;
+        text-shadow: 0 2px 18px rgba(0, 0, 0, 0.72);
         letter-spacing: -0.5px;
         line-height: 1.15;
         animation: riseIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -343,8 +308,8 @@
         align-items: center;
         justify-content: center;
         margin-bottom: 30px;
-        box-shadow: 0 12px 40px rgba(99, 102, 241, 0.35),
-                    inset 0 0 20px rgba(255, 255, 255, 0.05);
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.08);
         animation: cardReveal 0.6s 0.08s cubic-bezier(0.22, 1, 0.36, 1) both,
                    float 5.5s 0.7s ease-in-out infinite;
     }
@@ -399,8 +364,13 @@
         font-size: 42px;
         font-weight: 800;
         margin-bottom: 15px;
+        padding: 0;
+        background: transparent;
+        border: none;
+        box-shadow: none;
         letter-spacing: 1px;
-        color: var(--text-main);
+        color: #ffffff;
+        text-shadow: 0 2px 18px rgba(0, 0, 0, 0.72);
         animation: riseIn 0.55s 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
 
@@ -408,7 +378,9 @@
         font-family: var(--font-en);
         font-size: 16px;
         line-height: 1.6;
+        background: transparent;
         color: var(--text-muted);
+        text-shadow: 0 1px 12px rgba(0, 0, 0, 0.65);
         font-weight: 400;
         animation: riseIn 0.55s 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
@@ -459,7 +431,7 @@
     
     .dot { color: var(--primary); }
 
-    /* ── Right Form Panel ── */
+    /* ── Right Form Panel (Continuous Open Studio Stage) ── */
     .form-panel {
         position: relative;
         flex: 1;
@@ -469,37 +441,9 @@
         align-items: center;
         justify-content: flex-start;
         padding: 36px 40px;
-        background: var(--glass-bg);
-        backdrop-filter: var(--glass-blur);
-        border-left: 1px solid var(--glass-border);
-        box-shadow: -20px 0 50px rgba(0, 0, 0, 0.4);
+        background: transparent;
         overflow-x: hidden;
         overflow-y: auto;
-    }
-
-    /* ── Light Particles ── */
-    .particles-container {
-        position: absolute;
-        top: 0; left: 0; width: 100%; height: 100%;
-        overflow: hidden;
-        pointer-events: none;
-        z-index: 1;
-    }
-    
-    .particle {
-        position: absolute;
-        background: #ffffff;
-        border-radius: 50%;
-        box-shadow: 0 0 8px #ffffff, 0 0 15px var(--primary);
-        animation: float-particle linear infinite;
-        opacity: 0;
-    }
-
-    @keyframes float-particle {
-        0% { transform: translateY(100vh) translateX(0) scale(0); opacity: 0; }
-        10% { opacity: 0.8; transform: translateY(80vh) translateX(calc(var(--drift) * 0.2)) scale(1); }
-        90% { opacity: 0.8; transform: translateY(10vh) translateX(calc(var(--drift) * 0.8)) scale(1); }
-        100% { transform: translateY(-10vh) translateX(var(--drift)) scale(0); opacity: 0; }
     }
 
     .glass-card {
@@ -507,14 +451,16 @@
         max-width: 480px;
         flex-shrink: 0;
         margin-top: auto;
-        background: rgba(10, 11, 18, 0.65);
-        border: 1px solid var(--glass-border-light);
+        background: rgba(12, 14, 20, 0.48);
+        border: 1px solid rgba(255, 255, 255, 0.10);
         border-radius: var(--radius-xl);
         padding: 46px 48px;
-        box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.6);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.08);
         position: relative;
         z-index: 10;
-        backdrop-filter: blur(20px);
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
         overflow: hidden;
         animation: cardReveal 0.6s 0.06s cubic-bezier(0.22, 1, 0.36, 1) both;
     }
@@ -526,7 +472,7 @@
         left: 12%;
         right: 12%;
         height: 1px;
-        background: linear-gradient(90deg, transparent, rgba(99, 102, 241, 0.75), rgba(168, 85, 247, 0.75), transparent);
+        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), rgba(148, 163, 184, 0.14), transparent);
         pointer-events: none;
     }
 
@@ -943,8 +889,6 @@
         .form-panel {
             padding: 20px;
             flex-direction: column;
-            border-left: none;
-            border-top: 1px solid var(--glass-border);
             overflow-y: visible;
         }
         .glass-card {
@@ -959,14 +903,8 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-        .particles-container {
-            display: none;
-        }
-        .particle,
         .logo-square,
         .logo-square::before,
-        .spectrum-bg,
-        .spectrum-bg.layer-2,
         .welcome-text,
         .brand-title,
         .brand-desc,
