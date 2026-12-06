@@ -5,7 +5,11 @@
   import { selectedProjectStore } from './qaHistoryStore.js';
   import { toast } from './toastStore.js';
   import ProjectSelection from './ProjectSelection.svelte';
+  import QAAgentBadge from './QAAgentBadge.svelte';
+  import { QA_AGENT_BY_VIEW } from './qaAgentsCatalog.js';
   import SmartTestLauncherModal from './SmartTestLauncherModal.svelte';
+
+  const qaAgent = QA_AGENT_BY_VIEW.qa_analysis_diagram;
   import QAIcon from './QAIcon.svelte';
   import TraceabilityMatrixPane from './TraceabilityMatrixPane.svelte';
   import { sanitizeMermaidCode, mermaidThemeVariables } from './qaMermaid.js';
@@ -1160,6 +1164,7 @@
   {#if !$selectedProjectStore}
     <ProjectSelection 
       {projects} 
+      agent={qaAgent}
       title="QA Analysis Diagram & Flow Architecture"
       subtitle="เลือกโครงการเพื่อวิเคราะห์และจำลอง Flow Sitemap, UML Diagrams, Screen Mockups และ Traceability Matrix จาก Knowledge Base"
       on:select={(e) => selectProject(e.detail)} 
@@ -1194,7 +1199,7 @@
         <div class="banner-title-block">
           <div class="title-with-badge">
             <h2>QA Analysis Diagram & Flow Modeler</h2>
-            <span class="badge-ai">Agent 7 · Flow Architect</span>
+            <QAAgentBadge agent={qaAgent} variant="header" popoverAlign="left" />
           </div>
           <p class="desc-text">
             ประมวลผลและสร้างผัง Flow ระบบ, Sitemap โครงสร้างเมนู, UML Diagrams, Wireframe Mockups และตาราง Traceability Matrix โดยเชื่อมโยงเอกสารจากคลังและซิงค์บริบทให้ Agent ทุกตัวในโครงการ

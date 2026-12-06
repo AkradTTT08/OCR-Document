@@ -15,7 +15,11 @@
   import { qaHistory, selectedHistory, loadQAHistoryFromDB, selectedProjectStore, qaSessionGroups, activeQAContext, loadQAGroupsFromDB, activeSidebarGroup, activeScanStatus, allGroups, qaRefinementFeedback } from "./qaHistoryStore.js";
   import GateResultModal from "./GateResultModal.svelte";
   import ProjectSelection from "./ProjectSelection.svelte";
+  import QAAgentBadge from "./QAAgentBadge.svelte";
+  import { QA_AGENT_BY_VIEW } from "./qaAgentsCatalog.js";
   import SpectraLoading from "./SpectraLoading.svelte";
+
+  const qaAgent = QA_AGENT_BY_VIEW.qa_consult;
   import QADocumentInspector from "./QADocumentInspector.svelte";
   import { MASTER_DOC_TYPES } from "./constants.js";
 
@@ -1981,6 +1985,9 @@
   {#if !selectedProjectObj}
     <ProjectSelection 
       {projects} 
+      agent={qaAgent}
+      title="QA Consult"
+      subtitle="เลือกโครงการเพื่อให้ ดร.ปรีชา เกณฑ์ประจักษ์ ช่วยตรวจสอบเอกสารเทียบฐานความรู้และประเมินเกณฑ์ Exit Criteria"
       on:select={(e) => selectProject(e.detail)} 
     />
 
@@ -1996,7 +2003,10 @@
             <span>ย้อนกลับไปหน้าเลือกโครงการ</span>
           </button>
           <div class="banner-titles">
-            <h2>QA Consult — เลือกกลุ่มการตรวจสอบ (Scan Group)</h2>
+            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <h2>QA Consult — เลือกกลุ่มการตรวจสอบ (Scan Group)</h2>
+              <QAAgentBadge agent={qaAgent} variant="header" popoverAlign="left" />
+            </div>
             <p>เลือกกลุ่มการตรวจสอบที่มีอยู่เพื่อทำการสแกนต่อ หรือสร้างกลุ่มการตรวจสอบใหม่สำหรับโครงการ</p>
           </div>
         </div>
@@ -2474,7 +2484,10 @@
     </div>
 
     <div class="header-text upload-header-text">
-      <h2>QA Consult — ระบบตรวจสอบเอกสารอัตโนมัติ</h2>
+      <div style="display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap;">
+        <h2>QA Consult — ระบบตรวจสอบเอกสารอัตโนมัติ</h2>
+        <QAAgentBadge agent={qaAgent} variant="header" popoverAlign="center" />
+      </div>
       <p>อัปโหลดเอกสารของคุณเพื่อเปรียบเทียบกับฐานข้อมูล Knowledge Base ของโครงการ และรับรายงานผลการตรวจสอบทางอีเมล</p>
     </div>
 

@@ -6,7 +6,11 @@
   import { selectedProjectStore } from "./qaHistoryStore.js";
   import CustomSelect from "./CustomSelect.svelte";
   import ProjectSelection from "./ProjectSelection.svelte";
+  import QAAgentBadge from "./QAAgentBadge.svelte";
+  import { QA_AGENT_BY_VIEW } from "./qaAgentsCatalog.js";
   import ExtensionSyncModal from "./ExtensionSyncModal.svelte";
+
+  const qaAgent = QA_AGENT_BY_VIEW.qa_performance;
   import SpectraLoading from "./SpectraLoading.svelte";
 
   let projects = [];
@@ -635,7 +639,9 @@
   {#if !$selectedProjectStore}
     <ProjectSelection 
       {projects} 
-      subtitle="กรุณาเลือกโครงการที่ต้องการ เพื่อเริ่มสร้าง Performance Test Script" 
+      agent={qaAgent}
+      title="QA Performance"
+      subtitle="กรุณาเลือกโครงการที่ต้องการ เพื่อเริ่มสร้าง Performance Test Script ร่วมกับ ดร.เวคิน สมรรถนะเลิศ" 
       on:select={(e) => selectProject(e.detail)} 
     />
   {:else}
@@ -657,6 +663,7 @@
       <div class="header-text">
         <div class="header-title-row">
           <h2>Performance AIAgent</h2>
+          <QAAgentBadge agent={qaAgent} variant="header" popoverAlign="left" />
           <div class="project-pill">
             โครงการปัจจุบัน: <strong style="color: #a78bfa; margin-left: 6px;">{$selectedProjectStore.project_code} - {$selectedProjectStore.name || $selectedProjectStore.project_name}</strong>
           </div>

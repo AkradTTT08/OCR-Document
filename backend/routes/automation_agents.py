@@ -1,4 +1,6 @@
 """Multi-agent automation endpoints: ecosystem status, Playwright/MCP web exploration, test generation/execution, master agent, and workflows."""
+import hashlib
+import io
 import json
 import logging
 import os
@@ -7,8 +9,10 @@ import tempfile
 import threading
 import time
 import uuid
+import wave
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import requests
 from flask import Blueprint, Response, jsonify, request, send_file, send_from_directory
@@ -601,6 +605,597 @@ def download_test_scripts(project_id):
         )
     except Exception as e:
         logger.error(f"Error downloading tests: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+_BOT_TTS_CACHE: Dict[str, Tuple[bytes, str, str, str]] = {}
+_BOT_TTS_LOCK = threading.Lock()
+_GEMINI_TTS_COOLDOWN_UNTIL = 0.0
+_TTS_DISK_CACHE_DIR = Path(BASE_DIR) / "cache" / "tts_cache"
+_TTS_EXECUTOR = ThreadPoolExecutor(max_workers=4)
+
+_GEMINI_TTS_ALLOWED_VOICES = {
+    "Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede",
+    "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba",
+    "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar",
+    "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi",
+    "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat",
+}
+
+_GEMINI_VOICE_DEFAULTS = {
+    "bot": ("Achird", "น้ำเสียงผู้ชายนุ่มนวล ฉลาด อารมณ์ดี เป็นกันเอง พูดภาษาไทยและอังกฤษชัดเจนจังหวะลื่นไหล"),
+    "diagram": ("Orus", "น้ำเสียงชายวัยกลางคนอายุ 48 ปี สุขุม นุ่มลึก ใจเย็น จังหวะชัดเจนแบบสถาปนิกระบบผู้เชี่ยวชาญ"),
+    "doc_creation": ("Sulafat", "น้ำเสียงผู้หญิงวัย 42 ปี อบอุ่น อ่อนโยน เป็นมิตร ออกเสียงชัดถ้อยชัดคำและละเอียดรอบคอบ"),
+    "consult": ("Charon", "น้ำเสียงชายอาวุโสวัย 58 ปี ทุ้มนุ่ม มีภูมิฐาน น่าเชื่อถือ พูดเนิบช้ามั่นคงแบบที่ปรึกษาอาวุโส"),
+    "performance": ("Fenrir", "น้ำเสียงชายวัยทำงานอายุ 35 ปี กระฉับกระเฉง มุ่งมั่น จริงจัง และมีพลังแบบวิศวกรสายเพอร์ฟอร์แมนซ์"),
+    "automation": ("Puck", "น้ำเสียงชายหนุ่มอายุ 29 ปี สดใส ทันสมัย คล่องแคล่ว พูดจังหวะกระชับตื่นตัว"),
+    "research": ("Aoede", "น้ำเสียงผู้หญิงวัย 38 ปี ฉลาด คล่องแคล่ว มั่นใจ สดใสแบบนักวิจัยสมัยใหม่"),
+    "security": ("Alnilam", "น้ำเสียงชายวัย 45 ปี ทุ้มหนักแน่น เด็ดขาด เข้มแข็ง น่าเชื่อถือแบบผู้พิทักษ์ความปลอดภัยระบบ"),
+    "board_card": ("Kore", "น้ำเสียงผู้หญิงวัย 46 ปี สุขุม ฉะฉาน เป็นระเบียบ มั่นคง น่าเชื่อถือแบบผู้บริหารควบคุมภารกิจ"),
+}
+
+
+_TTS_PHONETIC_MAP = [
+    (r"Spectra\s*Bot", "สเปกตร้าบอท"),
+    (r"Spectra\s*QA", "สเปกตร้า คิวเอ"),
+    (r"Full\s*Spectrum", "ฟูลสเปกตรัม"),
+    (r"\bSpectra\b", "สเปกตร้า"),
+    (r"Master\s*Agent", "มาสเตอร์เอเจนต์"),
+    (r"Robot\s*Framework", "โรบอตเฟรมเวิร์ก"),
+    (r"Test\s*Automation", "เทสต์ออโตเมชัน"),
+    (r"Test\s*Cases?", "เทสต์เคส"),
+    (r"Test\s*Plan", "เทสต์แพลน"),
+    (r"Load\s*Testing", "โหลดเทสติ้ง"),
+    (r"Load\s*Test", "โหลดเทสต์"),
+    (r"Stress\s*Test", "สเตรสเทสต์"),
+    (r"Spike\s*Test", "สไปก์เทสต์"),
+    (r"Smoke\s*Test", "สโมกเทสต์"),
+    (r"Unit\s*Test", "ยูนิตเทสต์"),
+    (r"End[-\s]?to[-\s]?End", "เอนด์ทูเอนด์"),
+    (r"Analysis\s*Diagram", "อะแนลิซิส ไดอะแกรม"),
+    (r"Document\s*Creation|Doc\s*Creation", "ด็อกคิวเมนต์ ครีเอชัน"),
+    (r"Board\s*Card", "บอร์ดการ์ด"),
+    (r"Exit\s*Criteria", "เอ็กซิต ไครทีเรีย"),
+    (r"Knowledge\s*Base", "โนว์เลดจ์เบส"),
+    (r"Gap\s*Analysis", "แก๊ป อะแนลิซิส"),
+    (r"Sequence\s*Diagram", "ซีเควนซ์ ไดอะแกรม"),
+    (r"User\s*Flow", "ยูสเซอร์โฟลว์"),
+    (r"System\s*Flow", "ซิสเต็มโฟลว์"),
+    (r"CI\s*/\s*CD", "ซีไอซีดี"),
+    (r"k6\s*/\s*JMeter", "เคซิกซ์ หรือ เจมิเตอร์"),
+    (r"\bOWASP\s*Top\s*10\b", "โอวาสป์ ท็อปเท็น"),
+    (r"\bOWASP\b", "โอวาสป์"),
+    (r"\bPlaywright\b", "เพลย์ไรต์"),
+    (r"\bSelenium\b", "เซเลเนียม"),
+    (r"\bCypress\b", "ไซเพรส"),
+    (r"\bPostman\b", "โพสต์แมน"),
+    (r"\bSwagger\b", "สแวกเกอร์"),
+    (r"\bJMeter\b", "เจมิเตอร์"),
+    (r"\bk6\b", "เคซิกซ์"),
+    (r"\bGitHub\b", "กิตฮับ"),
+    (r"\bDocker\b", "ด็อกเกอร์"),
+    (r"\bJira\b", "จิร่า"),
+    (r"\bTrello\b", "เทรลโล"),
+    (r"\b3D\b", "สามมิติ"),
+    (r"\bE2E\b", "อีทูอี"),
+    (r"\bQA\b", "คิวเอ"),
+    (r"\bAI\b", "เอไอ"),
+    (r"\bUI\b", "ยูไอ"),
+    (r"\bUX\b", "ยูเอ็กซ์"),
+    (r"\bAPI\b", "เอพีไอ"),
+    (r"\bSRS\b", "เอสอาร์เอส"),
+    (r"\bUAT\b", "ยูเอที"),
+    (r"\bSLA\b", "เอสแอลเอ"),
+    (r"\bOCR\b", "โอซีอาร์"),
+    (r"\bPDF\b", "พีดีเอฟ"),
+    (r"\bJWT\b", "เจดับเบิลยูที"),
+    (r"\bXSS\b", "เอ็กซ์เอสเอส"),
+    (r"\bSQLi\b", "เอสคิวแอลอินเจกชัน"),
+    (r"\bSQL\b", "เอสคิวแอล"),
+    (r"\bREST\b", "เรสต์"),
+    (r"\bGraphQL\b", "กราฟคิวแอล"),
+    (r"\b2FA\b", "ทูเอฟเอ"),
+    (r"\bMCP\b", "เอ็มซีพี"),
+    (r"\bP95\b", "พีเก้าสิบห้า"),
+    (r"\bP99\b", "พีเก้าสิบเก้า"),
+    (r"\bVUs?\b", "วียู"),
+    (r"\bPerformance\b", "เพอร์ฟอร์แมนซ์"),
+    (r"\bSecurity\b", "ซีเคียวริตี้"),
+    (r"\bAutomation\b", "ออโตเมชัน"),
+    (r"\bConsult\b", "คอนซัลต์"),
+    (r"\bResearch\b", "รีเสิร์ช"),
+    (r"\bDiagrams?\b", "ไดอะแกรม"),
+    (r"\bKanban\b", "คัมบัง"),
+    (r"\bSprint\b", "สปรินต์"),
+    (r"\bRelease\b", "รีลีส"),
+    (r"\bProduction\b", "โปรดักชัน"),
+    (r"\bRequirements?\b", "รีไควร์เมนต์"),
+    (r"\bRegression\b", "รีเกรสชัน"),
+    (r"\bDashboard\b", "แดชบอร์ด"),
+    (r"\bFrontend\b", "ฟรอนต์เอนด์"),
+    (r"\bBackend\b", "แบ็กเอนด์"),
+    (r"\bDatabase\b", "ดาต้าเบส"),
+    (r"\bServer\b", "เซิร์ฟเวอร์"),
+    (r"\bCloud\b", "คลาวด์"),
+    (r"\bDeploy\b", "ดีพลอย"),
+    (r"\bLatency\b", "ลาเทนซี"),
+    (r"\bThroughput\b", "ทรูพุต"),
+    (r"\bTimeout\b", "ไทม์เอาต์"),
+    (r"\bError\b", "เออร์เรอร์"),
+    (r"\bToken\b", "โทเคน"),
+    (r"\bCache\b", "แคช"),
+    (r"\bActive\b", "แอ็กทีฟ"),
+    (r"\bIdle\b", "ไอเดิล"),
+    (r"\bOnline\b", "ออนไลน์"),
+    (r"\bOffline\b", "ออฟไลน์"),
+    (r"\bStandby\b", "สแตนด์บาย"),
+    (r"\bStatus\b", "สเตตัส"),
+    (r"\bChecklist\b", "เช็กลิสต์"),
+    (r"\bWorkflow\b", "เวิร์กโฟลว์"),
+    (r"\bPipeline\b", "ไปป์ไลน์"),
+    (r"\bProfile\b", "โปรไฟล์"),
+    (r"\bReport\b", "รีพอร์ต"),
+    (r"\bSystem\b", "ซิสเต็ม"),
+    (r"\bAgents?\b", "เอเจนต์"),
+    (r"\bPrompts?\b", "พรอมต์"),
+    (r"\bScripts?\b", "สคริปต์"),
+    (r"\bLogin\b", "ล็อกอิน"),
+    (r"\bDefects?\b", "ดีเฟกต์"),
+    (r"\bBugs?\b", "บั๊ก"),
+    (r"\bFlows?\b", "โฟลว์"),
+    (r"\bCode\b", "โค้ด"),
+    (r"\bVoice\b", "วอยซ์"),
+    (r"\bChat\b", "แชต"),
+    (r"\bTeam\b", "ทีม"),
+    (r"\bLab\b", "แล็บ"),
+    (r"\bOkay?\b|\bOK\b", "โอเค"),
+    (r"\bBots?\b", "บอท"),
+    (r"\bTests?\b", "เทสต์"),
+]
+
+
+def _format_thai_time_match(match: re.Match) -> str:
+    h = int(match.group(1))
+    m = int(match.group(2))
+    if m == 0:
+        return f" {h} นาฬิกาตรง "
+    return f" {h} นาฬิกา {m} นาที "
+
+
+def _clean_bot_tts_text(raw: str) -> str:
+    txt = str(raw or "")
+    # Remove code fences, URLs, and markdown wrappers cleanly
+    txt = re.sub(r"```[\s\S]*?```", " ", txt)
+    txt = re.sub(r"`([^`]+)`", r" \1 ", txt)
+    txt = re.sub(r"\*\*([^*]+)\*\*", r"\1", txt)
+    txt = re.sub(r"\[([^\]]+)\]", r" \1 ", txt)
+    txt = re.sub(r"https?://\S+", " ", txt)
+
+    # Convert line breaks & numbered/bullet lists into smooth spoken breathing pauses
+    txt = re.sub(r"(?m)^\s*[-*•▪►▸●]\s*", ", ", txt)
+    txt = re.sub(r"(?m)^\s*\d+[\.\)]\s+", ", ", txt)
+    txt = re.sub(r"\n+", ", ", txt)
+
+    # Natural spoken Thai formats for titles, clock times, connectors & percentages
+    txt = re.sub(r"ดร\.\s*", "ดอกเตอร์ ", txt)
+    txt = re.sub(r"\b(\d{1,2})[:\.](\d{2})\s*น\.?", _format_thai_time_match, txt)
+    txt = re.sub(r"\b(\d{1,2}):(\d{2})\b", _format_thai_time_match, txt)
+    txt = re.sub(r"พ\.ศ\.\s*", "พุทธศักราช ", txt)
+    txt = re.sub(r"\s*&\s*", " และ ", txt)
+    txt = re.sub(r"(\d+)\s*%", r"\1 เปอร์เซ็นต์", txt)
+    txt = re.sub(r"\s*[—–|:]\s*", ", ", txt)
+    txt = re.sub(r"\.\.\.+|…", ", ", txt)
+
+    # Apply natural Thai phonetic pronunciation map so mixed Thai-English flows effortlessly
+    for pattern, repl in _TTS_PHONETIC_MAP:
+        txt = re.sub(pattern, repl, txt, flags=re.IGNORECASE)
+
+    # Replace remaining word slashes cleanly
+    txt = re.sub(r"(?<=[\u0E00-\u0E7Fa-zA-Z])\s*/\s*(?=[\u0E00-\u0E7Fa-zA-Z])", " หรือ ", txt)
+
+    # Smooth sentence pauses after ! / ? when followed by another clause
+    txt = re.sub(r"[!！?？]+\s+(?=[^\s])", ", ", txt)
+
+    # Strip emojis & noisy punctuation while keeping commas for smooth breathing pauses
+    txt = re.sub(r"[^\u0E00-\u0E7Fa-zA-Z0-9\s,!?]", " ", txt)
+
+    # Ensure crisp spacing between any remaining Thai <-> English transitions
+    txt = re.sub(r"(?<=[\u0E00-\u0E7F])(?=[A-Za-z])", " ", txt)
+    txt = re.sub(r"(?<=[A-Za-z])(?=[\u0E00-\u0E7F])", " ", txt)
+
+    # Insert gentle natural breath pause after polite Thai sentence endings followed by a new clause
+    txt = re.sub(r"(นะครับ|นะคะ|ครับผม|ครับ|ค่ะ)\s+(?=[^\s,!?\.\d])", r"\1, ", txt)
+
+    # Collapse redundant commas & whitespace
+    txt = re.sub(r"\s*,\s*(?:,\s*)+", ", ", txt)
+    txt = re.sub(r"\s*,\s*", ", ", txt)
+    txt = re.sub(r"^\s*[,!?]+\s*", "", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:720]
+
+
+@bp.route('/api/qa/companion-chat', methods=['POST'])
+def api_qa_companion_chat():
+    """Natural conversational chat for 3D Spectra Bot & the 8 Dr. Scientists (everyday chat + QA help + live clock)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        messages = data.get('messages') or []
+        persona = data.get('persona') or {}
+        if not messages:
+            return jsonify({'error': 'messages field is required'}), 400
+
+        from orchestrator.master_agent import MasterAgent
+        response_text = MasterAgent.run_companion(messages, persona)
+        return jsonify({'success': True, 'response': response_text})
+    except Exception as e:
+        logger.error(f"Error in api_qa_companion_chat: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+
+
+def _clean_gemini_tts_text(raw: str) -> str:
+    """Clean text for bilingual Gemini 2.5 Flash TTS: keeps fluent English tech terms while smoothing Thai phrasing & clock times."""
+    txt = str(raw or "")
+    txt = re.sub(r"```[\s\S]*?```", " ", txt)
+    txt = re.sub(r"`([^`]+)`", r" \1 ", txt)
+    txt = re.sub(r"\*\*([^*]+)\*\*", r"\1", txt)
+    txt = re.sub(r"\[([^\]]+)\]", r" \1 ", txt)
+    txt = re.sub(r"https?://\S+", " ", txt)
+
+    # Convert lists and newlines into clean pauses
+    txt = re.sub(r"(?m)^\s*[-*•▪►▸●]\s*", ", ", txt)
+    txt = re.sub(r"(?m)^\s*\d+[\.\)]\s+", ", ", txt)
+    txt = re.sub(r"\n+", ", ", txt)
+
+    # Natural spoken Thai formats for titles, clock times, years & symbols
+    txt = re.sub(r"ดร\.\s*", "ดอกเตอร์ ", txt)
+    txt = re.sub(r"\b(\d{1,2})[:\.](\d{2})\s*น\.?", _format_thai_time_match, txt)
+    txt = re.sub(r"\b(\d{1,2}):(\d{2})\b", _format_thai_time_match, txt)
+    txt = re.sub(r"พ\.ศ\.\s*", "พุทธศักราช ", txt)
+    txt = re.sub(r"\s*&\s*", " และ ", txt)
+    txt = re.sub(r"(\d+)\s*%", r"\1 เปอร์เซ็นต์", txt)
+    txt = re.sub(r"Spectra\s*Bot", "สเปกตร้าบอท", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"Spectra\s*QA", "สเปกตร้า คิวเอ", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\b3D\b", "สามมิติ", txt, flags=re.IGNORECASE)
+    txt = re.sub(r"\s*[—–|:]\s*", ", ", txt)
+    txt = re.sub(r"\.\.\.+|…", ", ", txt)
+
+    # Strip emojis & noisy punctuation while keeping commas, periods, ? and !
+    txt = re.sub(r"[^\u0E00-\u0E7Fa-zA-Z0-9\s,\.!\?-]", " ", txt)
+    txt = re.sub(r"(นะครับ|นะคะ|ครับผม|ครับ|ค่ะ)\s+(?=[^\s,!?\.\d])", r"\1, ", txt)
+    txt = re.sub(r"\s*,\s*(?:,\s*)+", ", ", txt)
+    txt = re.sub(r"\s*,\s*", ", ", txt)
+    txt = re.sub(r"^\s*[,!?\.]+\s*", "", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:800]
+
+
+def _pcm_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 24000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)  # 16-bit signed PCM (L16)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _tts_disk_cache_path(key_str: str) -> Path:
+    digest = hashlib.sha256(key_str.encode('utf-8')).hexdigest()
+    return _TTS_DISK_CACHE_DIR / f"{digest}.wav"
+
+
+def _read_tts_disk_cache(key_str: str) -> bytes:
+    try:
+        path = _tts_disk_cache_path(key_str)
+        if path.is_file() and path.stat().st_size > 128:
+            return path.read_bytes()
+    except Exception:
+        pass
+    return b""
+
+
+def _write_tts_disk_cache(key_str: str, wav_bytes: bytes) -> None:
+    try:
+        _TTS_DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        path = _tts_disk_cache_path(key_str)
+        path.write_bytes(wav_bytes)
+        # Keep persistent cache bounded to 200 most recent clips
+        files = list(_TTS_DISK_CACHE_DIR.glob("*.wav"))
+        if len(files) > 200:
+            files.sort(key=lambda p: p.stat().st_mtime)
+            for stale in files[:-180]:
+                try:
+                    stale.unlink()
+                except Exception:
+                    pass
+    except Exception as cache_err:
+        logger.debug(f"TTS disk cache write skipped: {cache_err}")
+
+
+def _synthesize_gemini_tts(text: str, voice_name: str, style_hint: str) -> Tuple[bytes, str]:
+    """Synthesize multi-speaker Thai/English voice using Gemini 2.5 Flash Preview TTS."""
+    global _GEMINI_TTS_COOLDOWN_UNTIL
+    now = time.time()
+    if now < _GEMINI_TTS_COOLDOWN_UNTIL:
+        raise RuntimeError("Gemini TTS in brief rate-limit cooldown")
+
+    from ocr_engine import get_all_api_keys, _get_gemini_client
+    from google.genai import types
+
+    keys = get_all_api_keys()
+    if not keys:
+        raise RuntimeError("No Gemini API keys configured")
+
+    tts_model = os.environ.get('GEMINI_TTS_MODEL', 'gemini-2.5-flash-preview-tts')
+    prompt = (
+        f"อ่านออกเสียงข้อความต่อไปนี้เป็นภาษาไทยและคำทับศัพท์ภาษาอังกฤษให้ครบถ้วนทุกคำ "
+        f"ห้ามแต่งเติมหรือตัดทอนข้อความ ใช้{style_hint} จังหวะการเว้นวรรคเป็นธรรมชาติลื่นไหล:\n\n"
+        f"{text}"
+    )
+
+    last_err = None
+    all_rate_limited = True
+    for key_idx in range(len(keys)):
+        try:
+            client = _get_gemini_client(key_idx)
+
+            def _call_api():
+                return client.models.generate_content(
+                    model=tts_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_modalities=["AUDIO"],
+                        speech_config=types.SpeechConfig(
+                            voice_config=types.VoiceConfig(
+                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                    voice_name=voice_name
+                                )
+                            )
+                        ),
+                    ),
+                )
+
+            future = _TTS_EXECUTOR.submit(_call_api)
+            response = future.result(timeout=15.0)
+
+            candidates = getattr(response, 'candidates', None) or []
+            audio_part = None
+            for cand in candidates:
+                parts = getattr(getattr(cand, 'content', None), 'parts', None) or []
+                for p in parts:
+                    inline = getattr(p, 'inline_data', None)
+                    if inline and getattr(inline, 'data', None):
+                        audio_part = inline
+                        break
+                if audio_part:
+                    break
+
+            if not audio_part:
+                raise RuntimeError("Gemini TTS response contained no audio inline_data")
+
+            if hasattr(response, 'usage_metadata') and response.usage_metadata:
+                try:
+                    from db_ingestion import log_api_usage
+                    log_api_usage("Bot_TTS", tts_model, response.usage_metadata)
+                except Exception as log_err:
+                    logger.debug(f"Bot_TTS usage log skipped: {log_err}")
+
+            raw_audio = audio_part.data
+            if isinstance(raw_audio, str):
+                import base64
+                raw_audio = base64.b64decode(raw_audio)
+            mime_raw = str(getattr(audio_part, 'mime_type', '') or '').lower()
+
+            if 'l16' in mime_raw or 'pcm' in mime_raw:
+                rate_match = re.search(r'rate=(\d+)', mime_raw)
+                sr = int(rate_match.group(1)) if rate_match else 24000
+                return _pcm_to_wav_bytes(raw_audio, sample_rate=sr), 'audio/wav'
+            if 'wav' in mime_raw:
+                return raw_audio, 'audio/wav'
+            if 'mpeg' in mime_raw or 'mp3' in mime_raw:
+                return raw_audio, 'audio/mpeg'
+            return _pcm_to_wav_bytes(raw_audio, sample_rate=24000), 'audio/wav'
+        except FuturesTimeoutError as te:
+            all_rate_limited = False
+            last_err = te
+            logger.warning(f"Gemini TTS timeout on key #{key_idx} ({voice_name})")
+        except Exception as err:
+            last_err = err
+            err_str = str(err).lower()
+            is_quota = ('429' in err_str or 'resource_exhausted' in err_str or 'quota' in err_str)
+            if not is_quota:
+                all_rate_limited = False
+            logger.warning(f"Gemini TTS error on key #{key_idx} ({voice_name}): {err}")
+
+    if all_rate_limited and last_err is not None:
+        _GEMINI_TTS_COOLDOWN_UNTIL = time.time() + 20.0
+    raise RuntimeError(f"Gemini TTS failed: {last_err}")
+
+
+@bp.route('/api/qa/bot-tts', methods=['POST'])
+def api_qa_bot_tts():
+    """Synthesize distinct multi-character Thai/English voices via Gemini 2.5 Flash TTS with RAM+Disk cache and Edge/gTTS fallback."""
+    try:
+        data = request.get_json(silent=True) or {}
+        raw_text = str(data.get('text', '') or '')
+        gemini_text = _clean_gemini_tts_text(raw_text)
+        fallback_cleaned = _clean_bot_tts_text(raw_text)
+        if not gemini_text and not fallback_cleaned:
+            return jsonify({'error': 'text field is required'}), 400
+
+        target_id = str(data.get('targetId') or 'bot').strip().lower()
+        base_target = target_id.replace('profile:', '', 1)
+        default_gem_voice, default_style = _GEMINI_VOICE_DEFAULTS.get(
+            base_target, _GEMINI_VOICE_DEFAULTS['bot']
+        )
+
+        requested_gem_voice = str(data.get('geminiVoice') or '').strip()
+        gemini_voice = (
+            requested_gem_voice
+            if requested_gem_voice in _GEMINI_TTS_ALLOWED_VOICES
+            else default_gem_voice
+        )
+        voice_style = str(data.get('voiceStyle') or default_style).strip()[:240]
+
+        gender = str(data.get('gender') or '').strip().lower()
+        voice = str(data.get('voice') or 'th-TH-NiwatNeural').strip()
+        if not re.match(r'^[a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural$', voice):
+            voice = 'th-TH-NiwatNeural'
+        is_female = gender == 'female' or 'premwadee' in voice.lower() or gemini_voice in {'Sulafat', 'Aoede', 'Kore', 'Leda', 'Zephyr'}
+
+        rate = str(data.get('rate') or '+0%').strip()
+        if not re.match(r'^[+-]?\d{1,2}%$', rate):
+            rate = '+0%'
+        pitch = str(data.get('pitch') or '-6Hz').strip()
+        if not re.match(r'^[+-]?\d{1,3}Hz$', pitch):
+            pitch = '-6Hz'
+
+        gemini_cache_key = f"G25|{gemini_voice}|{voice_style}|{gemini_text}"
+
+        # 1. Check In-Memory Cache (Instant < 2ms)
+        with _BOT_TTS_LOCK:
+            mem_hit = _BOT_TTS_CACHE.get(gemini_cache_key)
+        if mem_hit:
+            aud, mime, eng, v_used = mem_hit
+            return Response(
+                aud,
+                mimetype=mime,
+                headers={
+                    'Cache-Control': 'no-cache',
+                    'X-TTS-Engine': eng,
+                    'X-TTS-Voice': v_used,
+                    'X-TTS-Cache': 'HIT-MEM',
+                },
+            )
+
+        # 2. Check Persistent Disk Cache for Gemini Studio WAV (< 5ms across restarts)
+        disk_hit = _read_tts_disk_cache(gemini_cache_key)
+        if disk_hit:
+            with _BOT_TTS_LOCK:
+                if len(_BOT_TTS_CACHE) >= 120:
+                    _BOT_TTS_CACHE.pop(next(iter(_BOT_TTS_CACHE)), None)
+                _BOT_TTS_CACHE[gemini_cache_key] = (disk_hit, 'audio/wav', 'gemini-2.5-flash-preview-tts', gemini_voice)
+            return Response(
+                disk_hit,
+                mimetype='audio/wav',
+                headers={
+                    'Cache-Control': 'no-cache',
+                    'X-TTS-Engine': 'gemini-2.5-flash-preview-tts',
+                    'X-TTS-Voice': gemini_voice,
+                    'X-TTS-Cache': 'HIT-DISK',
+                },
+            )
+
+        # 3. Primary Engine: Gemini 2.5 Flash Preview TTS (9 distinct native Thai/English voices)
+        try:
+            audio_bytes, audio_mime = _synthesize_gemini_tts(gemini_text, gemini_voice, voice_style)
+            if audio_bytes:
+                with _BOT_TTS_LOCK:
+                    if len(_BOT_TTS_CACHE) >= 120:
+                        _BOT_TTS_CACHE.pop(next(iter(_BOT_TTS_CACHE)), None)
+                    _BOT_TTS_CACHE[gemini_cache_key] = (
+                        audio_bytes,
+                        audio_mime,
+                        'gemini-2.5-flash-preview-tts',
+                        gemini_voice,
+                    )
+                if audio_mime == 'audio/wav':
+                    _write_tts_disk_cache(gemini_cache_key, audio_bytes)
+                return Response(
+                    audio_bytes,
+                    mimetype=audio_mime,
+                    headers={
+                        'Cache-Control': 'no-cache',
+                        'X-TTS-Engine': 'gemini-2.5-flash-preview-tts',
+                        'X-TTS-Voice': gemini_voice,
+                        'X-TTS-Cache': 'MISS',
+                    },
+                )
+        except Exception as gem_err:
+            logger.warning(f"Gemini TTS unavailable ({gemini_voice}), falling back to Edge/gTTS: {gem_err}")
+
+        # 4. Automatic Fallback Engine: Edge-TTS (Male) / gTTS (Female) with full Thai phonetic smoothing
+        fallback_key = f"FB|{'F' if is_female else 'M'}|{voice}|{rate}|{pitch}|{fallback_cleaned}"
+        with _BOT_TTS_LOCK:
+            fb_hit = _BOT_TTS_CACHE.get(fallback_key)
+        if fb_hit:
+            aud, mime, eng, v_used = fb_hit
+            return Response(
+                aud,
+                mimetype=mime,
+                headers={
+                    'Cache-Control': 'no-cache',
+                    'X-TTS-Engine': eng,
+                    'X-TTS-Voice': v_used,
+                    'X-TTS-Cache': 'HIT-MEM-FB',
+                },
+            )
+
+        audio_bytes = b""
+        engine_used = "gtts"
+        voice_used = "gtts-th"
+
+        def _synth_gtts() -> bytes:
+            from gtts import gTTS
+            buf = io.BytesIO()
+            gTTS(fallback_cleaned, lang='th').write_to_fp(buf)
+            return buf.getvalue()
+
+        def _synth_edge(target_voice: str) -> bytes:
+            import asyncio
+            import edge_tts
+
+            async def _run() -> bytes:
+                comm = edge_tts.Communicate(fallback_cleaned, target_voice, rate=rate, pitch=pitch)
+                out = bytearray()
+                async for chunk in comm.stream():
+                    if chunk.get('type') == 'audio' and chunk.get('data'):
+                        out.extend(chunk['data'])
+                return bytes(out)
+
+            return asyncio.run(asyncio.wait_for(_run(), timeout=8.0))
+
+        if is_female:
+            try:
+                audio_bytes = _synth_gtts()
+                engine_used = "gtts-fallback"
+                voice_used = "gtts-th-female"
+            except Exception as fem_err:
+                logger.warning(f"gTTS female fallback triggered: {fem_err}")
+                audio_bytes = _synth_edge('th-TH-PremwadeeNeural')
+                engine_used = "edge-tts-fallback"
+                voice_used = "th-TH-PremwadeeNeural"
+        else:
+            try:
+                audio_bytes = _synth_edge(voice)
+                engine_used = "edge-tts-fallback"
+                voice_used = voice
+            except Exception as male_err:
+                logger.warning(f"edge-tts male fallback triggered: {male_err}")
+                audio_bytes = _synth_gtts()
+                engine_used = "gtts-fallback"
+                voice_used = "gtts-th"
+
+        if not audio_bytes:
+            return jsonify({'error': 'TTS synthesis returned empty audio'}), 502
+
+        with _BOT_TTS_LOCK:
+            if len(_BOT_TTS_CACHE) >= 120:
+                _BOT_TTS_CACHE.pop(next(iter(_BOT_TTS_CACHE)), None)
+            _BOT_TTS_CACHE[fallback_key] = (audio_bytes, 'audio/mpeg', engine_used, voice_used)
+
+        return Response(
+            audio_bytes,
+            mimetype='audio/mpeg',
+            headers={
+                'Cache-Control': 'no-cache',
+                'X-TTS-Engine': engine_used,
+                'X-TTS-Voice': voice_used,
+                'X-TTS-Cache': 'MISS-FB',
+            },
+        )
+    except Exception as e:
+        logger.error(f"Error in api_qa_bot_tts: {e}", exc_info=True)
         return jsonify({'error': str(e)}), 500
 
 

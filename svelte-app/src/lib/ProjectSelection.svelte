@@ -1,10 +1,12 @@
 <script>
   import { createEventDispatcher } from 'svelte';
   import { authAllowedProjects } from './authStore.js';
+  import QAAgentBadge from './QAAgentBadge.svelte';
   
   export let projects = [];
   export let title = "เลือกโครงการ (Project Selection)";
   export let subtitle = "กรุณาเลือกโครงการที่ต้องการ เพื่อให้ AI อ้างอิงข้อมูลเปรียบเทียบจาก Knowledge Base ที่ถูกต้อง";
+  export let agent = null;
   
   const dispatch = createEventDispatcher();
 
@@ -45,6 +47,9 @@
   <header class="deck-header">
     <h2>{title}</h2>
     <p>{subtitle}</p>
+    {#if agent}
+      <QAAgentBadge {agent} variant="hero" popoverAlign="center" />
+    {/if}
 
     {#if allowedProjects.length > 0}
       <div class="deck-toolbar">
@@ -250,8 +255,8 @@
     height: var(--control-height, 40px);
     display: flex;
     align-items: center;
-    background: rgba(10, 11, 18, 0.65);
-    border: 1px solid var(--glass-border-light, rgba(255, 255, 255, 0.15));
+    background: rgba(7, 11, 24, 0.68);
+    border: 1px solid var(--glass-border-light, rgba(165, 196, 255, 0.18));
     border-radius: var(--radius-md, 12px);
     overflow: hidden;
     box-sizing: border-box;
@@ -339,8 +344,8 @@
     gap: 4px;
     min-height: var(--control-height, 40px);
     padding: 4px;
-    background: rgba(10, 11, 18, 0.65);
-    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.08));
+    background: rgba(7, 11, 24, 0.68);
+    border: 1px solid var(--glass-border, rgba(148, 180, 255, 0.11));
     border-radius: var(--radius-md, 12px);
     box-sizing: border-box;
   }
@@ -416,8 +421,8 @@
   .project-card {
     font: inherit;
     color: inherit;
-    background: rgba(18, 20, 28, 0.58);
-    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(8, 13, 28, 0.62);
+    border: 1px solid rgba(148, 180, 255, 0.12);
     border-radius: var(--radius-lg, 20px);
     padding: 24px;
     cursor: pointer;
@@ -448,7 +453,7 @@
     left: 8%;
     right: 8%;
     height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.2), transparent);
+    background: linear-gradient(90deg, transparent, rgba(165, 196, 255, 0.24), transparent);
     transition: left 0.32s cubic-bezier(0.16, 1, 0.3, 1),
                 right 0.32s cubic-bezier(0.16, 1, 0.3, 1),
                 background 0.32s ease,
@@ -471,9 +476,9 @@
 
   .project-card:hover,
   .project-card:focus-visible {
-    background: rgba(22, 25, 38, 0.78);
-    border-color: rgba(99, 102, 241, 0.55);
-    box-shadow: 0 20px 44px -12px rgba(99, 102, 241, 0.38);
+    background: rgba(13, 21, 44, 0.78);
+    border-color: rgba(125, 168, 255, 0.45);
+    box-shadow: 0 20px 44px -12px rgba(30, 64, 175, 0.42);
     transform: translateY(-5px);
   }
 
@@ -482,7 +487,7 @@
     left: 0;
     right: 0;
     height: 2px;
-    background: linear-gradient(90deg, transparent, var(--primary, #6366f1), var(--secondary, #a855f7), transparent);
+    background: linear-gradient(90deg, transparent, #38bdf8, #6366f1, #a855f7, transparent);
   }
 
   .project-card:hover .card-glow,

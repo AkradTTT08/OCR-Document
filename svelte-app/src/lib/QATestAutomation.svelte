@@ -4,6 +4,10 @@
   import { toast } from './toastStore.js';
   import { selectedProjectStore, qaRefinementFeedback } from './qaHistoryStore.js';
   import ProjectSelection from './ProjectSelection.svelte';
+  import QAAgentBadge from './QAAgentBadge.svelte';
+  import { QA_AGENT_BY_VIEW } from './qaAgentsCatalog.js';
+
+  const qaAgent = QA_AGENT_BY_VIEW.qa_automate;
 
   const dispatch = createEventDispatcher();
 
@@ -1065,6 +1069,9 @@
     {#if !$selectedProjectStore}
       <ProjectSelection
         {projects}
+        agent={qaAgent}
+        title="QA Test Automation"
+        subtitle="เลือกโครงการเพื่อให้ ดร.จักรกฤษณ์ กลไกอัตโนมัติ ช่วยออกแบบและสร้าง Automated Test Script ด้วย Playwright MCP"
         on:select={(e) => selectProject(e.detail)}
       />
     {:else}
@@ -1105,7 +1112,10 @@
       <div class="header-section">
         <div class="header-title-row">
           <div>
-            <h2>QA Test Automation & Playwright MCP Studio</h2>
+            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <h2>QA Test Automation & Playwright MCP Studio</h2>
+              <QAAgentBadge agent={qaAgent} variant="header" popoverAlign="left" />
+            </div>
             <p class="subtitle">
               วิเคราะห์ความคุ้มค่าในการทำ Automate จาก Requirement • สร้างสคริปต์จาก Test Case ระบบ หรือส่ง Playwright MCP เข้าเล่นระบบบนเว็บจริง • วัดผลความแม่นยำตาม Flow และ Business ของลูกค้า
             </p>

@@ -4,20 +4,20 @@
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 :root {
-  /* Deep Modern Dark Theme */
-  --bg-dark:      #050505;
-  --bg:           #0a0b12;
-  --bg2:          #12141c;
-  --surface-card:        #171a26;
-  --surface-card-hover:  #1d2133;
-  --surface-card-unread: #191d30;
+  /* Deep Midnight Sapphire-Obsidian Theme (Matched to Login Studio Stage) */
+  --bg-dark:      #030409;
+  --bg:           #050814;
+  --bg2:          #0a1024;
+  --surface-card:        #0d1429;
+  --surface-card-hover:  #131c38;
+  --surface-card-unread: #111936;
   
   /* Glassmorphism Surfaces */
-  --glass-bg:     rgba(18, 20, 28, 0.45);
-  --glass-bg-hover: rgba(255, 255, 255, 0.04);
-  --glass-border: rgba(255, 255, 255, 0.08);
-  --glass-border-light: rgba(255, 255, 255, 0.15);
-  --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+  --glass-bg:     rgba(7, 11, 24, 0.62);
+  --glass-bg-hover: rgba(148, 180, 255, 0.06);
+  --glass-border: rgba(148, 180, 255, 0.11);
+  --glass-border-light: rgba(165, 196, 255, 0.18);
+  --glass-shadow: 0 12px 36px 0 rgba(2, 4, 12, 0.52);
   --glass-blur:   blur(16px);
 
   /* Vibrant Colors (Cyberpunk / Modern Neon) */
@@ -79,7 +79,7 @@ button, input, textarea, select {
 html, body {
   height: 100%;
   font-family: var(--font-th);
-  background-color: #05060b;
+  background-color: #030409;
   color: var(--text-main);
   font-size: 14px;
   line-height: 1.6;

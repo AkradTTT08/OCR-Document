@@ -35,6 +35,8 @@
   import NotificationDropdown from "./lib/NotificationDropdown.svelte";
   import NotificationConfigModal from "./lib/NotificationConfigModal.svelte";
   import ForceChangePasswordModal from "./lib/ForceChangePasswordModal.svelte";
+  import QAAgentBadge from "./lib/QAAgentBadge.svelte";
+  import { QA_AGENT_BY_VIEW } from "./lib/qaAgentsCatalog.js";
 
   // Lazy-loaded workspace module registry (code-split per menu for fast initial load)
   const VIEW_LOADERS = {
@@ -268,6 +270,8 @@
     master_agent: "Spectra QA — Orchestration",
     workflow_builder: "AI Workflow Builder",
   };
+
+  $: activeQaAgent = QA_AGENT_BY_VIEW[activeView] || null;
 
   function handleGlobalKeydown(e) {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -1084,6 +1088,7 @@
   <!-- ── Animated Spectrum Background ── -->
   <div class="spectrum-bg"></div>
   <div class="spectrum-bg layer-2"></div>
+  <div class="workspace-floor-grid" aria-hidden="true"></div>
 
   <div class="app-container">
     {#if $showLogin}
@@ -1457,91 +1462,66 @@
               </button>
               {#if navSectionOpen.discovery || isSidebarCollapsed}
                 {#if isMenuAllowed("qa_consult")}
+                  {@const ag = QA_AGENT_BY_VIEW.qa_consult}
                   <button
-                    class="nav-item"
-                    title="QA Consult"
+                    class="nav-item nav-item-agent"
+                    style="--agent-accent: {ag.color};"
+                    title="QA Consult — {ag.doctorName}"
                     class:active={activeView === "qa_consult"}
                     on:click={() => {
                       activeView = "qa_consult";
                       isMobileSidebarOpen = false;
                     }}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      width="18"
-                      height="18"
-                    >
-                      <path
-                        d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
-                      ></path><polyline points="14 2 14 8 20 8"></polyline><line
-                        x1="16"
-                        y1="13"
-                        x2="8"
-                        y2="13"
-                      ></line><line x1="16" y1="17" x2="8" y2="17"
-                      ></line><polyline points="10 9 9 9 8 9"></polyline>
-                    </svg>
-                    <span class="nav-item-label">QA Consult</span>
+                    <span class="nav-agent-avatar">
+                      <img src={ag.portraitUrl} alt="" width="24" height="28" loading="eager" />
+                    </span>
+                    <span class="nav-item-label nav-item-stack">
+                      <span class="nav-item-title">QA Consult</span>
+                      <span class="nav-item-doctor">{ag.doctorName}</span>
+                    </span>
                   </button>
                 {/if}
                 {#if isMenuAllowed("qa_doc_creation")}
+                  {@const ag = QA_AGENT_BY_VIEW.qa_doc_creation}
                   <button
-                    class="nav-item"
-                    title="QA Document Creation"
+                    class="nav-item nav-item-agent"
+                    style="--agent-accent: {ag.color};"
+                    title="QA Document Creation — {ag.doctorName}"
                     class:active={activeView === "qa_doc_creation"}
                     on:click={() => {
                       activeView = "qa_doc_creation";
                       isMobileSidebarOpen = false;
                     }}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      width="18"
-                      height="18"
-                    >
-                      <path
-                        d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
-                      ></path><polyline points="14 2 14 8 20 8"></polyline><line
-                        x1="16"
-                        y1="13"
-                        x2="8"
-                        y2="13"
-                      ></line><line x1="16" y1="17" x2="8" y2="17"
-                      ></line><polyline points="10 9 9 9 8 9"></polyline>
-                    </svg>
-                    <span class="nav-item-label">QA Document Creation</span>
+                    <span class="nav-agent-avatar">
+                      <img src={ag.portraitUrl} alt="" width="24" height="28" loading="eager" />
+                    </span>
+                    <span class="nav-item-label nav-item-stack">
+                      <span class="nav-item-title">QA Document Creation</span>
+                      <span class="nav-item-doctor">{ag.doctorName}</span>
+                    </span>
                   </button>
                 {/if}
                 {#if isMenuAllowed("qa_analysis_diagram")}
+                  {@const ag = QA_AGENT_BY_VIEW.qa_analysis_diagram}
                   <button
-                    class="nav-item"
-                    title="QA Analysis Diagram"
+                    class="nav-item nav-item-agent"
+                    style="--agent-accent: {ag.color};"
+                    title="QA Analysis Diagram — {ag.doctorName}"
                     class:active={activeView === "qa_analysis_diagram"}
                     on:click={() => {
                       activeView = "qa_analysis_diagram";
                       isMobileSidebarOpen = false;
                     }}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      width="18"
-                      height="18"
-                    >
-                      <polygon points="12 2 2 7 12 12 22 7 12 2"
-                      ></polygon><polyline points="2 17 12 22 22 17"
-                      ></polyline><polyline points="2 12 12 17 22 12"
-                      ></polyline>
-                    </svg>
-                    <span class="nav-item-label">QA Analysis Diagram</span>
+                    <span class="nav-agent-avatar">
+                      <img src={ag.portraitUrl} alt="" width="24" height="28" loading="eager" />
+                    </span>
+                    <span class="nav-item-label nav-item-stack">
+                      <span class="nav-item-title">QA Analysis Diagram</span>
+                      <span class="nav-item-doctor">{ag.doctorName}</span>
+                    </span>
                   </button>
                 {/if}
               {/if}
@@ -1570,104 +1550,87 @@
               </button>
               {#if navSectionOpen.testing || isSidebarCollapsed}
                 {#if isMenuAllowed("qa_board")}
+                  {@const ag = QA_AGENT_BY_VIEW.qa_board}
                   <button
-                    class="nav-item"
-                    title="QA Board Card"
+                    class="nav-item nav-item-agent"
+                    style="--agent-accent: {ag.color};"
+                    title="QA Board Card — {ag.doctorName}"
                     class:active={activeView === "qa_board"}
                     on:click={() => {
                       activeView = "qa_board";
                       isMobileSidebarOpen = false;
                     }}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      width="18"
-                      height="18"
-                    >
-                      <rect x="3" y="3" width="18" height="18" rx="2" ry="2"
-                      ></rect><line x1="9" y1="3" x2="9" y2="21"></line><line
-                        x1="15"
-                        y1="3"
-                        x2="15"
-                        y2="21"
-                      ></line>
-                    </svg>
-                    <span class="nav-item-label">QA Board Card</span>
+                    <span class="nav-agent-avatar">
+                      <img src={ag.portraitUrl} alt="" width="24" height="28" loading="eager" />
+                    </span>
+                    <span class="nav-item-label nav-item-stack">
+                      <span class="nav-item-title">QA Board Card</span>
+                      <span class="nav-item-doctor">{ag.doctorName}</span>
+                    </span>
                   </button>
                 {/if}
                 {#if isMenuAllowed("qa_automate")}
+                  {@const ag = QA_AGENT_BY_VIEW.qa_automate}
                   <button
-                    class="nav-item"
-                    title="QA Test Automation"
+                    class="nav-item nav-item-agent"
+                    style="--agent-accent: {ag.color};"
+                    title="QA Test Automation — {ag.doctorName}"
                     class:active={activeView === "qa_automate"}
                     on:click={() => {
                       activeView = "qa_automate";
                       isMobileSidebarOpen = false;
                     }}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      width="18"
-                      height="18"
-                    >
-                      <path d="M12 2v20m-7-7h14m-14-6h14"></path><path
-                        d="M2 12h20"
-                      ></path>
-                    </svg>
-                    <span class="nav-item-label">QA Test Automation</span>
+                    <span class="nav-agent-avatar">
+                      <img src={ag.portraitUrl} alt="" width="24" height="28" loading="eager" />
+                    </span>
+                    <span class="nav-item-label nav-item-stack">
+                      <span class="nav-item-title">QA Test Automation</span>
+                      <span class="nav-item-doctor">{ag.doctorName}</span>
+                    </span>
                   </button>
                 {/if}
                 {#if isMenuAllowed("qa_performance")}
+                  {@const ag = QA_AGENT_BY_VIEW.qa_performance}
                   <button
-                    class="nav-item"
-                    title="QA Performance"
+                    class="nav-item nav-item-agent"
+                    style="--agent-accent: {ag.color};"
+                    title="QA Performance — {ag.doctorName}"
                     class:active={activeView === "qa_performance"}
                     on:click={() => {
                       activeView = "qa_performance";
                       isMobileSidebarOpen = false;
                     }}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      width="18"
-                      height="18"
-                    >
-                      <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"></path>
-                    </svg>
-                    <span class="nav-item-label">QA Performance</span>
+                    <span class="nav-agent-avatar">
+                      <img src={ag.portraitUrl} alt="" width="24" height="28" loading="eager" />
+                    </span>
+                    <span class="nav-item-label nav-item-stack">
+                      <span class="nav-item-title">QA Performance</span>
+                      <span class="nav-item-doctor">{ag.doctorName}</span>
+                    </span>
                   </button>
                 {/if}
                 {#if isMenuAllowed("qa_security")}
+                  {@const ag = QA_AGENT_BY_VIEW.qa_security}
                   <button
-                    class="nav-item"
-                    title="QA Security"
+                    class="nav-item nav-item-agent"
+                    style="--agent-accent: {ag.color};"
+                    title="QA Security — {ag.doctorName}"
                     class:active={activeView === "qa_security"}
                     on:click={() => {
                       activeView = "qa_security";
                       isMobileSidebarOpen = false;
                     }}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      width="18"
-                      height="18"
-                    >
-                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"
-                      ></path>
-                    </svg>
-                    <span class="nav-item-label">QA Security</span>
+                    <span class="nav-agent-avatar">
+                      <img src={ag.portraitUrl} alt="" width="24" height="28" loading="eager" />
+                    </span>
+                    <span class="nav-item-label nav-item-stack">
+                      <span class="nav-item-title">QA Security</span>
+                      <span class="nav-item-doctor">{ag.doctorName}</span>
+                    </span>
                   </button>
                 {/if}
                 <button
@@ -1693,31 +1656,24 @@
                   <span class="nav-item-label">Release &amp; Ops Hub</span>
                 </button>
                 {#if isMenuAllowed("qa_research")}
+                  {@const ag = QA_AGENT_BY_VIEW.qa_research}
                   <button
-                    class="nav-item"
-                    title="QA Research"
+                    class="nav-item nav-item-agent"
+                    style="--agent-accent: {ag.color};"
+                    title="QA Research — {ag.doctorName}"
                     class:active={activeView === "qa_research"}
                     on:click={() => {
                       activeView = "qa_research";
                       isMobileSidebarOpen = false;
                     }}
                   >
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      width="18"
-                      height="18"
-                    >
-                      <circle cx="11" cy="11" r="8"></circle><line
-                        x1="21"
-                        y1="21"
-                        x2="16.65"
-                        y2="16.65"
-                      ></line><path d="M11 7v4l3 3"></path>
-                    </svg>
-                    <span class="nav-item-label">QA Research</span>
+                    <span class="nav-agent-avatar">
+                      <img src={ag.portraitUrl} alt="" width="24" height="28" loading="eager" />
+                    </span>
+                    <span class="nav-item-label nav-item-stack">
+                      <span class="nav-item-title">QA Research</span>
+                      <span class="nav-item-doctor">{ag.doctorName}</span>
+                    </span>
                   </button>
                 {/if}
               {/if}
@@ -2544,6 +2500,15 @@
                 {$selectedProjectStore.project_code ||
                   $selectedProjectStore.name}
               </span>
+            {/if}
+            {#if activeQaAgent}
+              <div class="topbar-agent-slot">
+                <QAAgentBadge
+                  agent={activeQaAgent}
+                  variant="compact"
+                  popoverAlign="left"
+                />
+              </div>
             {/if}
           </div>
           <div class="topbar-right">
@@ -3742,42 +3707,108 @@
     position: relative;
     width: 100vw;
     height: 100vh;
-    background-color: transparent; /* Changed from var(--bg-dark) to show body animated background */
+    background-color: #030409;
     overflow: hidden;
   }
 
-  /* ── Ambient Spectrum Background (Static GPU-friendly glow) ── */
+  /* ── Ambient Sapphire-Obsidian Prism Backdrop (Harmonized with Login Stage) ── */
   .spectrum-bg {
     position: absolute;
     inset: 0;
-    background: radial-gradient(
-        circle at 18% 22%,
-        rgba(99, 102, 241, 0.14),
-        transparent 45%
+    background:
+      radial-gradient(
+        ellipse 62% 48% at 52% 24%,
+        rgba(29, 78, 216, 0.2) 0%,
+        rgba(15, 28, 72, 0.12) 44%,
+        transparent 74%
       ),
       radial-gradient(
-        circle at 82% 76%,
-        rgba(168, 85, 247, 0.14),
-        transparent 45%
+        ellipse 44% 22% at 80% 56%,
+        rgba(6, 182, 212, 0.12) 0%,
+        rgba(59, 130, 246, 0.07) 42%,
+        transparent 72%
+      ),
+      radial-gradient(
+        ellipse 56% 34% at 60% 96%,
+        rgba(79, 70, 229, 0.24) 0%,
+        rgba(139, 92, 246, 0.15) 40%,
+        transparent 74%
+      ),
+      linear-gradient(
+        180deg,
+        #030409 0%,
+        #040715 56%,
+        #090d24 84%,
+        #111436 100%
       );
-    opacity: 0.75;
     z-index: 0;
     pointer-events: none;
   }
 
   .spectrum-bg.layer-2 {
-    background: radial-gradient(
-        circle at 70% 30%,
-        rgba(99, 102, 241, 0.12),
-        transparent 42%
-      ),
-      radial-gradient(
-        circle at 30% 70%,
-        rgba(168, 85, 247, 0.12),
-        transparent 42%
-      );
-    opacity: 0.65;
+    background-image:
+      linear-gradient(to right, rgba(96, 148, 245, 0.11) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(96, 148, 245, 0.11) 1px, transparent 1px),
+      linear-gradient(to right, rgba(64, 112, 216, 0.055) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(64, 112, 216, 0.055) 1px, transparent 1px);
+    background-size: 192px 192px, 192px 192px, 48px 48px, 48px 48px;
+    background-position: center top;
+    -webkit-mask-image: radial-gradient(
+      ellipse 92% 88% at 54% 46%,
+      rgba(0, 0, 0, 0.95) 0%,
+      rgba(0, 0, 0, 0.5) 66%,
+      transparent 100%
+    );
+    mask-image: radial-gradient(
+      ellipse 92% 88% at 54% 46%,
+      rgba(0, 0, 0, 0.95) 0%,
+      rgba(0, 0, 0, 0.5) 66%,
+      transparent 100%
+    );
+    opacity: 0.9;
     z-index: 0;
+    pointer-events: none;
+  }
+
+  .workspace-floor-grid {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 36vh;
+    background:
+      linear-gradient(
+        to right,
+        rgba(129, 140, 248, 0.12) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        rgba(56, 189, 248, 0.1) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        180deg,
+        transparent 0%,
+        rgba(30, 41, 96, 0.22) 55%,
+        rgba(49, 36, 108, 0.34) 100%
+      );
+    background-size: 96px 48px, 96px 48px, 100% 100%;
+    background-position: center bottom;
+    -webkit-mask-image: linear-gradient(
+      to top,
+      rgba(0, 0, 0, 0.9) 0%,
+      rgba(0, 0, 0, 0.38) 58%,
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to top,
+      rgba(0, 0, 0, 0.9) 0%,
+      rgba(0, 0, 0, 0.38) 58%,
+      transparent 100%
+    );
+    z-index: 0;
+    pointer-events: none;
   }
 
   @keyframes spin {
@@ -4174,6 +4205,88 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .nav-item-agent {
+    padding: 6px 10px;
+    gap: 9px;
+  }
+
+  .nav-agent-avatar {
+    width: 24px;
+    height: 28px;
+    border-radius: 6px;
+    overflow: hidden;
+    flex-shrink: 0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: #0a0b12;
+    transition: border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .nav-agent-avatar img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+    object-position: center 15%;
+  }
+
+  .nav-item-agent:hover .nav-agent-avatar,
+  .nav-item-agent.active .nav-agent-avatar {
+    border-color: color-mix(in srgb, var(--agent-accent, #6366f1) 72%, #ffffff);
+  }
+
+  .sidebar.collapsed .nav-agent-avatar {
+    width: 28px;
+    height: 32px;
+    border-radius: 7px;
+  }
+
+  .nav-item-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .nav-item-title {
+    font-family: var(--font-en);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .nav-item-doctor {
+    font-family: var(--font-th);
+    font-size: 10.5px;
+    font-weight: 400;
+    line-height: 1.25;
+    color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: color 0.2s ease;
+  }
+
+  .nav-item-agent:hover .nav-item-doctor,
+  .nav-item-agent.active .nav-item-doctor {
+    color: #cbd5e1;
+  }
+
+  .topbar-agent-slot {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 4px;
+  }
+
+  @media (max-width: 1180px) {
+    .topbar-agent-slot {
+      display: none;
+    }
   }
 
   .nav-agent-master {
@@ -4633,7 +4746,7 @@
     display: flex;
     flex-direction: column;
     position: relative;
-    background: rgba(18, 20, 28, 0.2);
+    background: transparent;
   }
 
   /* Topbar */
@@ -4982,7 +5095,7 @@
       height: 100vh;
       transform: translateX(-100%);
       z-index: 1100;
-      background: rgba(10, 11, 18, 0.96);
+      background: rgba(6, 10, 22, 0.96);
     }
     .sidebar.mobile-open {
       transform: translateX(0);

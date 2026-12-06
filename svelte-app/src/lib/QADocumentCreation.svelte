@@ -4,7 +4,11 @@
   import { toast } from './toastStore.js';
   import { fade, slide, scale } from 'svelte/transition';
   import ProjectSelection from './ProjectSelection.svelte';
+  import QAAgentBadge from './QAAgentBadge.svelte';
+  import { QA_AGENT_BY_VIEW } from './qaAgentsCatalog.js';
   import CustomSelect from './CustomSelect.svelte';
+
+  const qaAgent = QA_AGENT_BY_VIEW.qa_doc_creation;
   import CustomMultiSelect from './CustomMultiSelect.svelte';
 
   import { MASTER_DOC_TYPES } from './constants.js';
@@ -848,6 +852,9 @@
   {#if !$selectedProjectStore}
     <ProjectSelection 
       {projects} 
+      agent={qaAgent}
+      title="QA Document Creation"
+      subtitle="เลือกโครงการเพื่อให้ ดร.อักษรา เอกสารพิสุทธิ์ ช่วยสร้างและปรับปรุงเอกสาร SRS, Test Case, UAT และ Exit Criteria"
       on:select={(e) => selectProject(e.detail)} 
     />
   {:else}
@@ -873,7 +880,7 @@
       <div class="panel-header">
         <div class="panel-title-group">
           <h2>QA Document Creation</h2>
-          <span class="badge-mode">AI Generator</span>
+          <QAAgentBadge agent={qaAgent} variant="header" popoverAlign="left" />
         </div>
         <button
           type="button"

@@ -4,7 +4,11 @@
   import { toast, customConfirm } from "./toastStore.js";
   import { selectedProjectStore } from "./qaHistoryStore.js";
   import ProjectSelection from "./ProjectSelection.svelte";
+  import QAAgentBadge from "./QAAgentBadge.svelte";
+  import { QA_AGENT_BY_VIEW } from "./qaAgentsCatalog.js";
   import CustomSelect from "./CustomSelect.svelte";
+
+  const qaAgent = QA_AGENT_BY_VIEW.qa_security;
   import SecurityCiCdModal from "./security/SecurityCiCdModal.svelte";
   import SecurityDiffBar from "./security/SecurityDiffBar.svelte";
 
@@ -1904,6 +1908,9 @@ def load_session_blob(raw_bytes):
   {#if !selectedProjectObj}
     <ProjectSelection
       {projects}
+      agent={qaAgent}
+      title="QA Security"
+      subtitle="เลือกโครงการเพื่อให้ ดร.ภูผา ปราการนิรภัย ช่วยตรวจสอบช่องโหว่ OWASP Top 10, Web DAST, API และ Source Code"
       on:select={(e) => selectProject(e.detail)}
     />
   {:else}
@@ -1973,21 +1980,24 @@ def load_session_blob(raw_bytes):
         </div>
       </div>
 
-      <button
-        type="button"
-        class="btn-info-guide"
-        aria-haspopup="dialog"
-        aria-expanded={showInfoModal}
-        title="คู่มือและวิธีใช้งานเมนู QA Security"
-        on:click={() => { infoActiveTab = "overview"; showInfoModal = true; }}
-      >
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <circle cx="12" cy="12" r="10"/>
-          <line x1="12" y1="16" x2="12" y2="12"/>
-          <line x1="12" y1="8" x2="12.01" y2="8"/>
-        </svg>
-        <span>วิธีใช้งาน (Info)</span>
-      </button>
+      <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex-shrink: 0;">
+        <QAAgentBadge agent={qaAgent} variant="header" popoverAlign="right" />
+        <button
+          type="button"
+          class="btn-info-guide"
+          aria-haspopup="dialog"
+          aria-expanded={showInfoModal}
+          title="คู่มือและวิธีใช้งานเมนู QA Security"
+          on:click={() => { infoActiveTab = "overview"; showInfoModal = true; }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="16" x2="12" y2="12"/>
+            <line x1="12" y1="8" x2="12.01" y2="8"/>
+          </svg>
+          <span>วิธีใช้งาน (Info)</span>
+        </button>
+      </div>
     </div>
 
     <!-- 4-Mode Selector Bar -->

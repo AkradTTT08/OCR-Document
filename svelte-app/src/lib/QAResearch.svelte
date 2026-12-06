@@ -4,6 +4,10 @@
   import { toast } from "./toastStore.js";
   import { selectedProjectStore, qaRefinementFeedback } from "./qaHistoryStore.js";
   import ProjectSelection from "./ProjectSelection.svelte";
+  import QAAgentBadge from "./QAAgentBadge.svelte";
+  import { QA_AGENT_BY_VIEW } from "./qaAgentsCatalog.js";
+
+  const qaAgent = QA_AGENT_BY_VIEW.qa_research;
 
   const dispatch = createEventDispatcher();
 
@@ -837,6 +841,9 @@
     <div class="project-select-wrap">
       <ProjectSelection
         {projects}
+        agent={qaAgent}
+        title="QA Research"
+        subtitle="เลือกโครงการเพื่อให้ ดร.เมธาวี วิจัยพัฒน์ ช่วยค้นคว้า วิเคราะห์เอกสารเชิงลึก และตรวจสอบมาตรฐาน QA"
         on:select={(e) => selectProject(e.detail)}
       />
     </div>
@@ -1067,6 +1074,8 @@
             <span class="topbar-lens-label">{activeModeObj.label}</span>
           </div>
 
+          <QAAgentBadge agent={qaAgent} variant="compact" popoverAlign="left" />
+
           {#if selectedDocIds.length > 0}
             <span class="scope-indicator">โฟกัส {selectedDocIds.length} เอกสาร</span>
           {/if}
@@ -1117,6 +1126,9 @@
                   <p>
                     {activeModeObj.desc} — อ้างอิงตรงจากฐานข้อมูลโครงการ ({knowledgeStats.docs_count} เอกสาร, {knowledgeStats.reqs_count} ข้อกำหนด, {knowledgeStats.audits_count} ผลตรวจ)
                   </p>
+                  <div style="margin-top: 12px;">
+                    <QAAgentBadge agent={qaAgent} variant="header" popoverAlign="left" />
+                  </div>
                 </div>
 
                 <div class="starter-list">
