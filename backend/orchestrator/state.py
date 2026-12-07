@@ -1,5 +1,6 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field, model_validator
 from typing import List, Dict, Any, Optional
+
 
 class DocumentState(BaseModel):
     """
@@ -14,11 +15,15 @@ class DocumentState(BaseModel):
     final_review_summary: Optional[str] = None
     corrected_text: Optional[str] = None
     iteration_count: int = 0
-    status: str = "pending" # pending, spellcheck, formatcheck, review, completed, failed
+    status: str = "pending"  # pending, spellcheck, formatcheck, review, completed, failed
+    error: Optional[str] = None
+
 
 class QAState(BaseModel):
     """
-    Shared State / Context for QA Consult and QA Research Agents
+    Shared State / Context for QA Consult and QA Research Agents.
+    `final_report` is a live synchronized property alias over `report` so mutations to
+    either attribute always stay consistent.
     """
     project_id: str
     original_text: str = ""
@@ -29,19 +34,29 @@ class QAState(BaseModel):
     doc_type: str = "general"
     project_name: str = "Unknown"
     project_code: str = ""
-    
+
     # Execution details
     report: Optional[str] = None
-    final_report: Optional[str] = None
     status: str = "pending"
     error: Optional[str] = None
 
-    def __init__(self, **data):
-        super().__init__(**data)
-        if self.report and not self.final_report:
-            self.final_report = self.report
-        elif self.final_report and not self.report:
-            self.report = self.final_report
+    @model_validator(mode="before")
+    @classmethod
+    def _sync_initial_final_report(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            if data.get("final_report") is not None and data.get("report") is None:
+                data = {**data, "report": data["final_report"]}
+        return data
+
+    @computed_field
+    @property
+    def final_report(self) -> Optional[str]:
+        return self.report
+
+    @final_report.setter
+    def final_report(self, value: Optional[str]) -> None:
+        self.report = value
+
 
 class QASecurityState(BaseModel):
     """
