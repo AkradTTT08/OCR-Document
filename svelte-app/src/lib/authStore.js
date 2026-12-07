@@ -47,6 +47,50 @@ export const DEFAULT_ADMIN_MENUS = [
   'exit_criteria', 'api_collection', 'api_usage'
 ];
 
+/**
+ * Normalizes allowed menus while enforcing strict Admin separation
+ * (Admin MUST NEVER hold or access `master_agent`) and distinguishing
+ * `null`/`undefined` (apply role default) from explicit `[]` (fail-closed).
+ */
+export function sanitizeAllowedMenus(menus, role) {
+  if (menus === null || menus === undefined) {
+    if (role === 'admin') return [...DEFAULT_ADMIN_MENUS];
+    if (role === 'user') return [...DEFAULT_USER_MENUS];
+    return [];
+  }
+  if (!Array.isArray(menus)) {
+    return [];
+  }
+  const unique = Array.from(new Set(menus.filter((m) => typeof m === 'string' && m.trim())));
+  return role === 'admin' ? unique.filter((m) => m !== 'master_agent') : unique;
+}
+
+/**
+ * Single source of truth for frontend menu RBAC.
+ * - Strict Admin separation: `role === 'admin'` is ALWAYS denied `master_agent`.
+ * - Fail-closed on explicit empty `[]`.
+ * - Only falls back to role defaults when `allowedMenus` is `null`/`undefined`.
+ */
+export function isMenuAllowedForUser(menuKey, allowedMenus, role) {
+  if (!menuKey) return false;
+  if (role === 'admin' && menuKey === 'master_agent') {
+    return false;
+  }
+  if (allowedMenus === null || allowedMenus === undefined) {
+    const fallback =
+      role === 'admin'
+        ? DEFAULT_ADMIN_MENUS
+        : role === 'user'
+          ? DEFAULT_USER_MENUS
+          : [];
+    return fallback.includes(menuKey);
+  }
+  if (!Array.isArray(allowedMenus)) {
+    return false;
+  }
+  return allowedMenus.includes(menuKey);
+}
+
 // Check initial stored token expiration
 const initialToken = localStorage.getItem('jwt_token') || '';
 const isInitialExpired = initialToken ? isTokenExpired(initialToken) : true;
@@ -64,14 +108,19 @@ if (isInitialExpired && initialToken) {
   localStorage.removeItem('spectra_qa_active_group');
 }
 
+const initialRole = isInitialExpired ? '' : (localStorage.getItem('auth_role') || '');
+const rawInitialMenus = isInitialExpired ? [] : parseStoredJson('auth_allowed_menus', null);
+const initialMenus = isInitialExpired ? [] : sanitizeAllowedMenus(rawInitialMenus, initialRole);
+let _currentRole = initialRole;
+
 // ── Internal stores ──
 const _token = writable(isInitialExpired ? '' : initialToken);
 const _user  = writable(isInitialExpired ? '' : (localStorage.getItem('auth_user') || ''));
 const _email = writable(isInitialExpired ? '' : (localStorage.getItem('auth_email') || ''));
-const _role  = writable(isInitialExpired ? '' : (localStorage.getItem('auth_role') || ''));
+const _role  = writable(initialRole);
 const _displayName = writable(isInitialExpired ? '' : (localStorage.getItem('auth_display_name') || ''));
 const _avatarPath = writable(isInitialExpired ? '' : (localStorage.getItem('auth_avatar_path') || ''));
-const _allowedMenus = writable(isInitialExpired ? [] : parseStoredJson('auth_allowed_menus', []));
+const _allowedMenus = writable(initialMenus);
 const _allowedProjects = writable(isInitialExpired ? ['all'] : parseStoredJson('auth_allowed_projects', ['all']));
 const _mustChangePassword = writable(isInitialExpired ? false : localStorage.getItem('auth_must_change_password') === 'true');
 
@@ -118,10 +167,14 @@ function scheduleExpiryTimer(token) {
  * attaches the Authorization header to every subsequent request.
  */
 export function login(token, user, role, displayName, avatarPath, allowedMenus, allowedProjects, email = '', mustChangePassword = false) {
-  const finalMenus = allowedMenus || (role === 'admin' ? DEFAULT_ADMIN_MENUS : DEFAULT_USER_MENUS);
-  const finalProjects = allowedProjects || ['all'];
+  const finalMenus = sanitizeAllowedMenus(
+    allowedMenus === undefined ? null : allowedMenus,
+    role
+  );
+  const finalProjects = Array.isArray(allowedProjects) ? allowedProjects : ['all'];
   const finalEmail = (email || (user && user.includes('@') ? user : '') || localStorage.getItem('auth_email') || '').trim();
   const mustChange = Boolean(mustChangePassword);
+  _currentRole = role || '';
 
   // Persist token & profile to localStorage BEFORE updating reactive stores
   // so components mounted synchronously on login immediately attach the fresh Bearer token.
@@ -195,8 +248,9 @@ export function updateAuthProfile(displayName, avatarPath, email, allowedMenus, 
     }
   }
   if (Array.isArray(allowedMenus)) {
-    _allowedMenus.set(allowedMenus);
-    localStorage.setItem('auth_allowed_menus', JSON.stringify(allowedMenus));
+    const sanitizedMenus = sanitizeAllowedMenus(allowedMenus, _currentRole);
+    _allowedMenus.set(sanitizedMenus);
+    localStorage.setItem('auth_allowed_menus', JSON.stringify(sanitizedMenus));
   }
   if (Array.isArray(allowedProjects)) {
     _allowedProjects.set(allowedProjects);
@@ -225,6 +279,7 @@ export function logout(reason = '') {
     } catch (_) {}
   }
 
+  _currentRole = '';
   _token.set('');
   _user.set('');
   _email.set('');
@@ -256,6 +311,16 @@ export function logout(reason = '') {
 // Transparently adds the JWT token to every fetch() call and catches 401 Unauthorized
 // to automatically log out expired sessions.
 
+function isSameOriginApiUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl, window.location.origin);
+    return parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/');
+  } catch {
+    return false;
+  }
+}
+
 function installFetchInterceptor() {
   if (!window.originalFetch) {
     window.originalFetch = window.fetch;
@@ -263,16 +328,36 @@ function installFetchInterceptor() {
 
   window.fetch = async function (input, init = {}) {
     let url = '';
+    let requestInput = input;
+
     if (typeof input === 'string') {
-      url = input;
-      input = input.replace(/^http:\/\/(localhost|127\.0\.0\.1):5000/i, '');
+      const cleanUrl = input.replace(/^http:\/\/(localhost|127\.0\.0\.1):5000/i, '');
+      url = cleanUrl;
+      requestInput = cleanUrl;
+    } else if (input instanceof URL) {
+      const cleanUrl = input.toString().replace(/^http:\/\/(localhost|127\.0\.0\.1):5000/i, '');
+      url = cleanUrl;
+      requestInput = cleanUrl;
     } else if (input instanceof Request) {
-      url = input.url;
       const cleanUrl = input.url.replace(/^http:\/\/(localhost|127\.0\.0\.1):5000/i, '');
-      input = new Request(cleanUrl, input);
+      url = cleanUrl;
+      requestInput = cleanUrl !== input.url ? new Request(cleanUrl, input) : input;
     }
 
-    const isAuthEndpoint = typeof url === 'string' && (url.includes('/api/login') || url.includes('/api/auth/login'));
+    // Strictly restrict JWT Authorization injection & 401 session handling to same-origin `/api/*` requests.
+    // Never leak Bearer tokens to external origins or static assets (e.g. `/models/*.glb`).
+    const isApiRequest = isSameOriginApiUrl(url);
+    if (!isApiRequest) {
+      return window.originalFetch(requestInput, init);
+    }
+
+    let pathname = '';
+    try {
+      pathname = new URL(url, window.location.origin).pathname;
+    } catch {
+      pathname = '';
+    }
+    const isAuthEndpoint = pathname === '/api/login' || pathname === '/api/auth/login';
     const token = localStorage.getItem('jwt_token');
 
     // Pre-flight expiration check
@@ -284,14 +369,19 @@ function installFetchInterceptor() {
       });
     }
 
-    // Merge Authorization header
-    const headers = new Headers(init.headers || {});
+    // Preserve original Request headers when `input instanceof Request`, then overlay `init.headers`
+    const headers = new Headers(requestInput instanceof Request ? requestInput.headers : undefined);
+    if (init && init.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        headers.set(key, value);
+      });
+    }
     if (token && !headers.has('Authorization')) {
       headers.set('Authorization', `Bearer ${token}`);
     }
 
     try {
-      const response = await window.originalFetch(input, { ...init, headers });
+      const response = await window.originalFetch(requestInput, { ...init, headers });
 
       // If server returns 401 Unauthorized on protected routes, only auto-logout if
       // this request actually used the currently active token (never let a stale pre-login 401 kick out a fresh session).

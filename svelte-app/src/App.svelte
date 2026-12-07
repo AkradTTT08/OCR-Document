@@ -62,9 +62,12 @@
   const _loadedViewCache = {};
   function loadViewModule(viewKey) {
     if (!_loadedViewCache[viewKey] && VIEW_LOADERS[viewKey]) {
-      _loadedViewCache[viewKey] = VIEW_LOADERS[viewKey]().then(
-        (m) => m.default,
-      );
+      _loadedViewCache[viewKey] = VIEW_LOADERS[viewKey]()
+        .then((m) => m.default)
+        .catch((err) => {
+          delete _loadedViewCache[viewKey];
+          throw err;
+        });
     }
     return _loadedViewCache[viewKey];
   }
@@ -92,6 +95,7 @@
     authMustChangePassword,
     DEFAULT_USER_MENUS,
     DEFAULT_ADMIN_MENUS,
+    isMenuAllowedForUser,
     logout,
     updateAuthProfile,
   } from "./lib/authStore.js";
@@ -178,12 +182,66 @@
   }
 
   let sidebarProjects = [];
+  let healthCheckInterval = null;
 
-  function isMenuAllowed(menuKey) {
-    if (!$authAllowedMenus || $authAllowedMenus.length === 0) {
-      return true;
+  const ALL_KNOWN_MENUS = [
+    ...DEFAULT_ADMIN_MENUS,
+    ...DEFAULT_USER_MENUS,
+  ];
+
+  function isMenuAllowed(
+    menuKey,
+    allowedMenus = $authAllowedMenus,
+    role = $authRole,
+  ) {
+    return isMenuAllowedForUser(menuKey, allowedMenus, role);
+  }
+
+  $: allowedMenuMap = Object.fromEntries(
+    ALL_KNOWN_MENUS.map((key) => [
+      key,
+      isMenuAllowedForUser(key, $authAllowedMenus, $authRole),
+    ]),
+  );
+  $: hasAnyMenu = ALL_KNOWN_MENUS.some((key) => allowedMenuMap[key]);
+  $: hasAnyUserMenu = DEFAULT_USER_MENUS.some((key) => allowedMenuMap[key]);
+  $: isActiveViewAllowed =
+    activeView === "release_hub"
+      ? hasAnyMenu
+      : Boolean(allowedMenuMap[activeView]) &&
+        !(activeView === "master_agent" && $authRole === "admin") &&
+        (!ADMIN_ONLY_VIEWS.has(activeView) || $authRole === "admin");
+
+  function navigateToView(targetView) {
+    if (!targetView) return;
+    if ($authRole === "admin" && targetView === "master_agent") {
+      toast(
+        "บัญชีผู้ดูแลระบบ (Admin) ไม่สามารถเข้าถึงเมนู Master Agent ได้",
+        "warning",
+      );
+      return;
     }
-    return $authAllowedMenus.includes(menuKey);
+    if (targetView === "release_hub") {
+      if (!hasAnyMenu) {
+        toast("บัญชีของคุณยังไม่ได้รับสิทธิ์เข้าถึงเมนูใดในระบบ", "warning");
+        return;
+      }
+      activeView = targetView;
+      isMobileSidebarOpen = false;
+      return;
+    }
+    if (
+      !isMenuAllowed(targetView, $authAllowedMenus, $authRole) ||
+      (ADMIN_ONLY_VIEWS.has(targetView) && $authRole !== "admin")
+    ) {
+      toast(
+        `บัญชีของคุณไม่มีสิทธิ์เข้าถึงเมนู ${VIEW_LABELS[targetView] || targetView}`,
+        "warning",
+      );
+      return;
+    }
+    activeView = targetView;
+    isMobileSidebarOpen = false;
   }
 
   function isProjectAllowed(proj) {
@@ -231,8 +289,9 @@
       console.error("Failed to load projects for sidebar:", e);
     }
 
-    // Health check polling
-    setInterval(async () => {
+    // Health check polling (skip while on login screen; clean up on destroy)
+    healthCheckInterval = setInterval(async () => {
+      if ($showLogin) return;
       try {
         const res = await fetch("/api/projects", { method: "GET" });
         systemReady = res.ok;
@@ -244,6 +303,10 @@
 
   onDestroy(() => {
     stopNotificationSync();
+    if (healthCheckInterval) {
+      clearInterval(healthCheckInterval);
+      healthCheckInterval = null;
+    }
   });
 
   let systemReady = true;
@@ -274,6 +337,7 @@
   $: activeQaAgent = QA_AGENT_BY_VIEW[activeView] || null;
 
   function handleGlobalKeydown(e) {
+    if (e.defaultPrevented) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       if (globalSearchInputEl) {
         e.preventDefault();
@@ -282,14 +346,23 @@
       return;
     }
     if (e.key === "Escape") {
-      if (showSidebarDeleteModal && !isSidebarDeleting) cancelSidebarDelete();
-      else if (showMyProfileModal) requestCloseProfileModal();
-      else if (showProfileMenu) showProfileMenu = false;
-      else if (showNotifications) {
+      if (showSidebarDeleteModal && !isSidebarDeleting) {
+        e.preventDefault();
+        cancelSidebarDelete();
+      } else if (showMyProfileModal) {
+        e.preventDefault();
+        requestCloseProfileModal();
+      } else if (showProfileMenu) {
+        e.preventDefault();
+        showProfileMenu = false;
+      } else if (showNotifications) {
+        e.preventDefault();
         showNotifications = false;
         notiTriggerBtn?.focus();
-      } else if (showNotificationConfigModal)
+      } else if (showNotificationConfigModal) {
+        e.preventDefault();
         showNotificationConfigModal = false;
+      }
     }
   }
 
@@ -470,23 +543,36 @@
   let activeView = "ocr"; // 'ocr' | 'kb' | 'skills' | 'qa_consult'
 
   // Reactive statement to enforce allowed view based on permissions and role
+  // Strict Admin separation: Admin MUST NEVER hold or view `master_agent`.
+  // Fail-closed: explicit empty `[]` grants 0 menus (only null/undefined uses role defaults).
   $: {
     if ($authRole === "user") {
-      const userAllowed =
-        $authAllowedMenus && $authAllowedMenus.length > 0
-          ? $authAllowedMenus
-          : DEFAULT_USER_MENUS;
-      if (!userAllowed.includes(activeView)) {
-        activeView = userAllowed[0] || "qa_consult";
+      const userAllowed = Array.isArray($authAllowedMenus)
+        ? $authAllowedMenus
+        : DEFAULT_USER_MENUS;
+      if (userAllowed.length === 0) {
+        activeView = "__no_permissions__";
+      } else if (
+        activeView !== "release_hub" &&
+        !userAllowed.includes(activeView)
+      ) {
+        activeView = userAllowed[0];
       }
     } else if ($authRole === "admin") {
-      const adminAllowed =
-        $authAllowedMenus && $authAllowedMenus.length > 0
-          ? $authAllowedMenus
-          : DEFAULT_ADMIN_MENUS;
-      if (!adminAllowed.includes(activeView)) {
-        activeView = adminAllowed[0] || "ocr";
+      const rawAdminMenus = Array.isArray($authAllowedMenus)
+        ? $authAllowedMenus
+        : DEFAULT_ADMIN_MENUS;
+      const adminAllowed = rawAdminMenus.filter((m) => m !== "master_agent");
+      if (adminAllowed.length === 0) {
+        activeView = "__no_permissions__";
+      } else if (
+        activeView === "master_agent" ||
+        (activeView !== "release_hub" && !adminAllowed.includes(activeView))
+      ) {
+        activeView = adminAllowed[0];
       }
+    } else if ($authRole) {
+      activeView = "__no_permissions__";
     }
   }
 
@@ -519,8 +605,12 @@
 
   function onGlobalSearchKey(e) {
     if (e.key === "Enter" && $globalSearchQuery.trim()) {
-      activeView = "kb";
-      triggerGlobalSearch.set(true);
+      if (isMenuAllowed("kb", $authAllowedMenus, $authRole)) {
+        activeView = "kb";
+        triggerGlobalSearch.set(true);
+      } else {
+        toast("บัญชีของคุณไม่มีสิทธิ์เข้าถึงเมนู Knowledge Base", "warning");
+      }
     }
   }
 
@@ -1180,7 +1270,7 @@
                 {/if}
               </button>
               {#if navSectionOpen.admin_ocr || isSidebarCollapsed}
-                {#if isMenuAllowed("ocr")}
+                {#if allowedMenuMap.ocr}
                   <button
                     class="nav-item"
                     title="Scan OCR"
@@ -1231,7 +1321,7 @@
                 {/if}
               </button>
               {#if navSectionOpen.admin_platform || isSidebarCollapsed}
-                {#if isMenuAllowed("project_management")}
+                {#if allowedMenuMap.project_management}
                   <button
                     class="nav-item"
                     title="Project Management"
@@ -1256,7 +1346,7 @@
                     <span class="nav-item-label">Project Management</span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("kb")}
+                {#if allowedMenuMap.kb}
                   <button
                     class="nav-item"
                     title="Knowledge Base"
@@ -1281,7 +1371,7 @@
                     <span class="nav-item-label">Knowledge Base</span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("skills")}
+                {#if allowedMenuMap.skills}
                   <button
                     class="nav-item"
                     title="AI Skills"
@@ -1306,7 +1396,7 @@
                     <span class="nav-item-label">AI Skills</span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("qa_member")}
+                {#if allowedMenuMap.qa_member}
                   <button
                     class="nav-item"
                     title="QA Member"
@@ -1332,7 +1422,7 @@
                     <span class="nav-item-label">QA Member</span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("exit_criteria")}
+                {#if allowedMenuMap.exit_criteria}
                   <button
                     class="nav-item"
                     title="Exit Criteria"
@@ -1382,7 +1472,7 @@
                 {/if}
               </button>
               {#if navSectionOpen.admin_api || isSidebarCollapsed}
-                {#if isMenuAllowed("api_collection")}
+                {#if allowedMenuMap.api_collection}
                   <button
                     class="nav-item"
                     title="API Collections"
@@ -1409,7 +1499,7 @@
                     <span class="nav-item-label">API Collections</span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("api_usage")}
+                {#if allowedMenuMap.api_usage}
                   <button
                     class="nav-item"
                     title="Token Usage"
@@ -1437,7 +1527,8 @@
               {/if}
             {/if}
 
-            {#if $authRole === "user" || ($authRole === "admin" && DEFAULT_USER_MENUS.some( (m) => isMenuAllowed(m), ))}
+            {#if ($authRole === "user" && hasAnyMenu) || ($authRole === "admin" && hasAnyUserMenu)}
+              {#if allowedMenuMap.qa_consult || allowedMenuMap.qa_doc_creation || allowedMenuMap.qa_analysis_diagram}
               <button
                 type="button"
                 class="nav-group-header"
@@ -1461,7 +1552,7 @@
                 {/if}
               </button>
               {#if navSectionOpen.discovery || isSidebarCollapsed}
-                {#if isMenuAllowed("qa_consult")}
+                {#if allowedMenuMap.qa_consult}
                   {@const ag = QA_AGENT_BY_VIEW.qa_consult}
                   <button
                     class="nav-item nav-item-agent"
@@ -1482,7 +1573,7 @@
                     </span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("qa_doc_creation")}
+                {#if allowedMenuMap.qa_doc_creation}
                   {@const ag = QA_AGENT_BY_VIEW.qa_doc_creation}
                   <button
                     class="nav-item nav-item-agent"
@@ -1503,7 +1594,7 @@
                     </span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("qa_analysis_diagram")}
+                {#if allowedMenuMap.qa_analysis_diagram}
                   {@const ag = QA_AGENT_BY_VIEW.qa_analysis_diagram}
                   <button
                     class="nav-item nav-item-agent"
@@ -1524,6 +1615,7 @@
                     </span>
                   </button>
                 {/if}
+              {/if}
               {/if}
 
               <button
@@ -1549,7 +1641,7 @@
                 {/if}
               </button>
               {#if navSectionOpen.testing || isSidebarCollapsed}
-                {#if isMenuAllowed("qa_board")}
+                {#if allowedMenuMap.qa_board}
                   {@const ag = QA_AGENT_BY_VIEW.qa_board}
                   <button
                     class="nav-item nav-item-agent"
@@ -1570,7 +1662,7 @@
                     </span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("qa_automate")}
+                {#if allowedMenuMap.qa_automate}
                   {@const ag = QA_AGENT_BY_VIEW.qa_automate}
                   <button
                     class="nav-item nav-item-agent"
@@ -1591,7 +1683,7 @@
                     </span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("qa_performance")}
+                {#if allowedMenuMap.qa_performance}
                   {@const ag = QA_AGENT_BY_VIEW.qa_performance}
                   <button
                     class="nav-item nav-item-agent"
@@ -1612,7 +1704,7 @@
                     </span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("qa_security")}
+                {#if allowedMenuMap.qa_security}
                   {@const ag = QA_AGENT_BY_VIEW.qa_security}
                   <button
                     class="nav-item nav-item-agent"
@@ -1633,29 +1725,31 @@
                     </span>
                   </button>
                 {/if}
-                <button
-                  class="nav-item"
-                  title="Release & Ops Hub"
-                  class:active={activeView === "release_hub"}
-                  on:click={() => {
-                    activeView = "release_hub";
-                    isMobileSidebarOpen = false;
-                  }}
-                >
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    width="18"
-                    height="18"
+                {#if hasAnyMenu}
+                  <button
+                    class="nav-item"
+                    title="Release & Ops Hub"
+                    class:active={activeView === "release_hub"}
+                    on:click={() => {
+                      activeView = "release_hub";
+                      isMobileSidebarOpen = false;
+                    }}
                   >
-                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"
-                    ></path><polyline points="22 4 12 14.01 9 11.01"></polyline>
-                  </svg>
-                  <span class="nav-item-label">Release &amp; Ops Hub</span>
-                </button>
-                {#if isMenuAllowed("qa_research")}
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      width="18"
+                      height="18"
+                    >
+                      <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"
+                      ></path><polyline points="22 4 12 14.01 9 11.01"></polyline>
+                    </svg>
+                    <span class="nav-item-label">Release &amp; Ops Hub</span>
+                  </button>
+                {/if}
+                {#if allowedMenuMap.qa_research}
                   {@const ag = QA_AGENT_BY_VIEW.qa_research}
                   <button
                     class="nav-item nav-item-agent"
@@ -1678,6 +1772,7 @@
                 {/if}
               {/if}
 
+              {#if ($authRole !== "admin" && allowedMenuMap.master_agent) || allowedMenuMap.workflow_builder}
               <button
                 type="button"
                 class="nav-group-header"
@@ -1701,7 +1796,7 @@
                 {/if}
               </button>
               {#if navSectionOpen.agents || isSidebarCollapsed}
-                {#if isMenuAllowed("master_agent")}
+                {#if $authRole !== "admin" && allowedMenuMap.master_agent}
                   <button
                     class="nav-item nav-agent-master"
                     title="Master Agent"
@@ -1728,7 +1823,7 @@
                     <span class="nav-item-label">Master Agent</span>
                   </button>
                 {/if}
-                {#if isMenuAllowed("workflow_builder")}
+                {#if allowedMenuMap.workflow_builder}
                   <button
                     class="nav-item nav-agent-workflow"
                     title="AI Workflow Builder"
@@ -1761,6 +1856,7 @@
                     <span class="nav-item-label">AI Workflow Builder</span>
                   </button>
                 {/if}
+              {/if}
               {/if}
             {/if}
           </div>
@@ -2580,7 +2676,7 @@
                     notiTriggerBtn?.focus();
                   }}
                   on:navigate={(e) => {
-                    activeView = e.detail.view;
+                    navigateToView(e.detail?.view);
                     showNotifications = false;
                   }}
                 />
@@ -2718,7 +2814,7 @@
         >
           {#key activeView}
             <div class="view-wrapper" in:fade={{ duration: 300, delay: 150 }}>
-              {#if activeView === "ocr" && $authRole === "admin"}
+              {#if activeView === "ocr" && $authRole === "admin" && allowedMenuMap.ocr}
                 <div
                   style="display: {!isProcessing && !scanResult
                     ? 'flex'
@@ -2748,7 +2844,7 @@
                       uploadPanelRef?.cancelProcessing(!!e.detail?.keepPartial)}
                   />
                 {/if}
-              {:else if VIEW_LOADERS[activeView] && (!ADMIN_ONLY_VIEWS.has(activeView) || $authRole === "admin")}
+              {:else if VIEW_LOADERS[activeView] && isActiveViewAllowed}
                 {#await loadViewModule(activeView)}
                   <div class="lazy-view-loader" aria-live="polite">
                     <span class="lazy-spinner" aria-hidden="true"></span>
@@ -2764,7 +2860,7 @@
                     <svelte:component
                       this={ViewComponent}
                       on:navigate={(e) => {
-                        if (e.detail?.view) activeView = e.detail.view;
+                        if (e.detail?.view) navigateToView(e.detail.view);
                       }}
                     />
                   {/if}
@@ -2773,6 +2869,22 @@
                     โหลดโมดูลไม่สำเร็จ: {err?.message || "Unknown error"}
                   </div>
                 {/await}
+              {:else}
+                <div class="no-permissions-empty-state" role="status">
+                  <div class="no-perm-card">
+                    <div class="no-perm-icon" aria-hidden="true">🔒</div>
+                    <h3>ไม่มีสิทธิ์เข้าถึงเมนูนี้</h3>
+                    <p>
+                      {#if !hasAnyMenu}
+                        บัญชีของคุณยังไม่ได้รับสิทธิ์เข้าถึงเมนูใดในระบบ กรุณาติดต่อผู้ดูแลระบบ (System Admin) เพื่อกำหนดสิทธิ์การใช้งาน
+                      {:else if activeView === "master_agent" && $authRole === "admin"}
+                        บัญชีผู้ดูแลระบบ (Admin) ถูกแยกสิทธิ์ไม่ให้เข้าถึงเมนู Master Agent ตามนโยบายความปลอดภัย
+                      {:else}
+                        บัญชีของคุณไม่มีสิทธิ์เปิดใช้งานโมดูลนี้ กรุณาเลือกเมนูที่ได้รับอนุญาตจากแถบด้านซ้าย
+                      {/if}
+                    </p>
+                  </div>
+                </div>
               {/if}
             </div>
           {/key}
@@ -5284,10 +5396,6 @@
   .close-btn:hover {
     color: white;
   }
-  .close-btn svg {
-    width: 24px;
-    height: 24px;
-  }
   .modal-title {
     font-size: 20px;
     font-weight: 600;
@@ -6032,6 +6140,37 @@
     border: 2px solid rgba(129, 140, 248, 0.25);
     border-top-color: #818cf8;
     animation: lazySpin 0.75s linear infinite;
+  }
+  .no-permissions-empty-state {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 360px;
+    padding: 32px 20px;
+  }
+  .no-perm-card {
+    max-width: 460px;
+    text-align: center;
+    padding: 32px 28px;
+    border-radius: 16px;
+    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  }
+  .no-perm-icon {
+    font-size: 2rem;
+    margin-bottom: 10px;
+  }
+  .no-perm-card h3 {
+    margin: 0 0 8px 0;
+    font-size: 1.1rem;
+    color: #f8fafc;
+  }
+  .no-perm-card p {
+    margin: 0;
+    font-size: 0.9rem;
+    line-height: 1.55;
+    color: #94a3b8;
   }
   @keyframes lazySpin {
     to {

@@ -2,6 +2,7 @@
   import { onMount, createEventDispatcher } from 'svelte';
   import { slide } from 'svelte/transition';
   import { toast } from './toastStore.js';
+  import { authAllowedMenus, authRole, isMenuAllowedForUser } from './authStore.js';
   import { selectedProjectStore, qaRefinementFeedback } from './qaHistoryStore.js';
   import ProjectSelection from './ProjectSelection.svelte';
   import QAAgentBadge from './QAAgentBadge.svelte';
@@ -1055,11 +1056,26 @@
     };
 
     qaRefinementFeedback.set(payload);
+    if (!isMenuAllowedForUser('qa_doc_creation', $authAllowedMenus, $authRole)) {
+      toast('บัญชีของคุณไม่มีสิทธิ์เข้าถึงเมนู QA Document Creation', 'warning');
+      return;
+    }
     dispatch('navigate', { view: 'qa_doc_creation', feedback: payload });
     toast('ส่งข้อมูลไปยัง Agent QA Document Creation เรียบร้อยแล้ว', 'success');
   }
 
+  $: canOpenQaConsult = isMenuAllowedForUser('qa_consult', $authAllowedMenus, $authRole);
+  $: canOpenQaDocCreation = isMenuAllowedForUser('qa_doc_creation', $authAllowedMenus, $authRole);
+  $: canOpenQaDiagram = isMenuAllowedForUser('qa_analysis_diagram', $authAllowedMenus, $authRole);
+  $: canOpenQaPerformance = isMenuAllowedForUser('qa_performance', $authAllowedMenus, $authRole);
+  $: canOpenQaSecurity = isMenuAllowedForUser('qa_security', $authAllowedMenus, $authRole);
+  $: canOpenMasterAgent = isMenuAllowedForUser('master_agent', $authAllowedMenus, $authRole);
+
   function navigateToOtherAgent(viewName) {
+    if (!isMenuAllowedForUser(viewName, $authAllowedMenus, $authRole)) {
+      toast('บัญชีของคุณไม่มีสิทธิ์เข้าถึงโมดูลนี้', 'warning');
+      return;
+    }
     dispatch('navigate', { view: viewName });
   }
 </script>
@@ -1180,9 +1196,11 @@
               {projectDocuments.length} เอกสาร • {requirements.length} Requirements • {ecosystemStatus?.qa_consult_audits_count || 0} ผลตรวจ
             </div>
             <div class="eco-btn-group">
-              <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_consult')}>
-                เปิด QA Consult ↗
-              </button>
+              {#if canOpenQaConsult}
+                <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_consult')}>
+                  เปิด QA Consult ↗
+                </button>
+              {/if}
             </div>
           </div>
 
@@ -1199,9 +1217,11 @@
               <button type="button" class="eco-link-btn" on:click={() => loadProjectTestCases($selectedProjectStore.id || $selectedProjectStore.project_id, true)}>
                 🔄 ซิงค์ Test Case
               </button>
-              <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_doc_creation')}>
-                เปิดโมดูล ↗
-              </button>
+              {#if canOpenQaDocCreation}
+                <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_doc_creation')}>
+                  เปิดโมดูล ↗
+                </button>
+              {/if}
             </div>
           </div>
 
@@ -1219,33 +1239,45 @@
               {/if}
             </div>
             <div class="eco-btn-group">
-              <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_analysis_diagram')}>
-                เปิด QA Diagram ↗
-              </button>
+              {#if canOpenQaDiagram}
+                <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_analysis_diagram')}>
+                  เปิด QA Diagram ↗
+                </button>
+              {/if}
             </div>
           </div>
 
-          <div class="eco-card linked">
-            <div class="eco-card-top">
-              <span class="eco-icon">💎</span>
-              <span class="eco-name">Spectra Agents Bridge</span>
-              <span class="eco-status-dot on"></span>
+          {#if canOpenQaPerformance || canOpenQaSecurity || canOpenMasterAgent}
+            <div class="eco-card linked">
+              <div class="eco-card-top">
+                <span class="eco-icon">💎</span>
+                <span class="eco-name">Spectra Agents Bridge</span>
+                <span class="eco-status-dot on"></span>
+              </div>
+              <div class="eco-metric">
+                {canOpenMasterAgent
+                  ? 'สลับไปใช้งานโมดูล Performance, Security และ Prism Core'
+                  : 'สลับไปใช้งานโมดูล Performance และ Security'}
+              </div>
+              <div class="eco-btn-group">
+                {#if canOpenQaPerformance}
+                  <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_performance')}>
+                    ⚡ Performance
+                  </button>
+                {/if}
+                {#if canOpenQaSecurity}
+                  <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_security')}>
+                    🛡️ Security
+                  </button>
+                {/if}
+                {#if canOpenMasterAgent}
+                  <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('master_agent')}>
+                    💎 Prism Core
+                  </button>
+                {/if}
+              </div>
             </div>
-            <div class="eco-metric">
-              ส่งต่อ URL และ Flow ไปยัง Performance, Security & Prism Core
-            </div>
-            <div class="eco-btn-group">
-              <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_performance')}>
-                ⚡ Performance
-              </button>
-              <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_security')}>
-                🛡️ Security
-              </button>
-              <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('master_agent')}>
-                💎 Prism Core
-              </button>
-            </div>
-          </div>
+          {/if}
         </div>
       </div>
 

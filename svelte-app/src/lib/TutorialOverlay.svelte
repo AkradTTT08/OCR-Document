@@ -40,7 +40,7 @@
         },
         {
           title: 'ขยายสู่ Automation, Security, Performance & MCP',
-          detail: 'ต่อยอด Requirement ไปยัง QA Test Automation (Playwright MCP), QA Security, QA Performance, AI Workflow Builder และ Master Agent'
+          detail: 'ต่อยอด Requirement ไปยัง QA Test Automation (Playwright MCP), QA Security, QA Performance และ AI Workflow Builder'
         }
       ],
       tip: 'เริ่มจากการอัปโหลด SRS หรือ TOR ของโครงการและติ๊กเป็น Golden Data ใน Knowledge Base ก่อนเสมอ เพื่อให้ AI ทุกเมนูอ้างอิงขอบเขตงานได้อย่างแม่นยำสูงสุด'
@@ -235,20 +235,16 @@
       id: 'orchestration_and_mcp',
       category: 'ระบบอัตโนมัติขั้นสูง',
       iconType: 'cpu',
-      title: 'Master Agent, Workflow Builder & MCP',
-      subtitle: 'ศูนย์กลางสั่งการ Multi-Agent และเชื่อมต่อเครื่องมือภายนอกผ่าน MCP',
+      title: 'AI Workflow Builder & MCP Server',
+      subtitle: 'ออกแบบ Pipeline แบบ Multi-Agent และเชื่อมต่อเครื่องมือภายนอกผ่าน MCP',
       color: '#a855f7',
       overview:
-        'ประสานงานทุกความสามารถของ Spectra QA ผ่านแชทอัจฉริยะ (Master Agent), ออกแบบ Pipeline แบบ Visual Node (AI Workflow Builder) และเชื่อมต่อกับ Claude Desktop / IDE ผ่าน MCP Server',
-      flow: ['Master Agent Chat', 'Visual Workflow Graph', 'Playwright & QA MCP Tools', 'ผลลัพธ์ครบวงจร'],
+        'ออกแบบและบริหาร Multi-Agent Pipeline แบบ Visual Node (AI Workflow Builder) พร้อมเชื่อมต่อกับ Claude Desktop / IDE ผ่าน Spectra QA MCP Server',
+      flow: ['Visual Workflow Graph', 'Multi-Agent Debate', 'Playwright & QA MCP Tools', 'ผลลัพธ์ครบวงจร'],
       steps: [
         {
-          title: 'สั่งงานข้ามโมดูลผ่าน Master Agent',
-          detail: 'พิมพ์คำสั่งภาษาไทยหรือเลือก Quick Prompt เช่น สรุปความเสี่ยงโครงการ, ตรวจเอกสาร หรือสร้างแผนทดสอบ Master Agent จะเลือกเรียก Agent ย่อยให้เอง'
-        },
-        {
           title: 'สร้าง Pipeline ซับซ้อนใน AI Workflow Builder',
-          detail: 'ลากวาง Node (Input, Agent, Debate Loop, Output) เชื่อมเส้นทางการส่งต่อข้อมูลแล้วกด Run พร้อมดู Execution Logs แบบ Real-time'
+          detail: 'ลากวาง Node (Input, Agent, Debate Loop, Output) เชื่อมเส้นทางการส่งต่อข้อมูลแล้วกด Run พร้อมตรวจสอบ Execution Logs ครบทุกขั้นตอน'
         },
         {
           title: 'เชื่อมต่อ MCP Server จากภายนอก',
@@ -515,7 +511,7 @@
         },
         {
           title: 'รัน Pipeline ใน AI Workflow Builder',
-          detail: 'เลือก Workflow ของโครงการ ใส่ข้อมูลนำเข้า แล้วติดตามการทำงานของแต่ละ Agent Node แบบ Real-time จนได้ผลลัพธ์สุดท้าย'
+          detail: 'เลือก Workflow ของโครงการ ใส่ข้อมูลนำเข้า แล้วติดตามผลการทำงานของแต่ละ Agent Node จนได้ผลลัพธ์สุดท้าย'
         },
         {
           title: 'เชื่อมต่อ Claude Desktop ผ่าน MCP',
@@ -561,6 +557,7 @@
   }
 
   function handleKeydown(e) {
+    if (e.defaultPrevented) return;
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       next();
@@ -569,6 +566,7 @@
       prev();
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       if (showMobileMenu) {
         showMobileMenu = false;
       } else {

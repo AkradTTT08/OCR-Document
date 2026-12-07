@@ -1,5 +1,6 @@
 <script>
   import { createEventDispatcher, onMount, onDestroy, tick } from "svelte";
+  import { authAllowedMenus, authRole, isMenuAllowedForUser } from "./authStore.js";
 
   export let agents = [];
   export let activeAgentIds = [];
@@ -25,7 +26,11 @@
   let activeChatTarget = null; // null | "bot" | agent.id
   let profileCardAgentId = null; // null | agent.id (Holographic 2-inch Scientist ID Card Modal)
   let companionLoaded = false;
-  let companionIsThinking = false;
+  let thinkingByTarget = {};
+  let activeCompanionAborts = {};
+  let companionReqSeq = {};
+  let isDestroyed = false;
+  let walkAutoCloseTimer = null;
   let companionIsSpeaking = false;
   let speakingTargetId = null; // null | "bot" | agent.id | `profile:${agent.id}`
   let companionSpeakUntilMs = 0;
@@ -36,6 +41,7 @@
   let companionSpeechTimer = null;
   let stationSpeechTimer = null;
 
+  $: companionIsThinking = Boolean(activeChatTarget && thinkingByTarget[activeChatTarget]);
   $: companionChatOpen = activeChatTarget === "bot";
   $: activeChatAgent = activeChatTarget && activeChatTarget !== "bot"
     ? (agents || []).find((a) => a.id === activeChatTarget) || null
@@ -53,12 +59,26 @@
   let activeBotTtsAbort = null;
   let botSpeakToken = 0;
   let botAnalyser = null;
+  let botMasterOut = null;
   let botAudioData = null;
   let botVoiceLevel = 0;
+  let activeUtteranceNodes = [];
   const botAudioCache = new Map();
 
+  function disconnectUtteranceNodes(nodes) {
+    if (!Array.isArray(nodes) || nodes.length === 0) return;
+    for (const node of nodes) {
+      if (!node) continue;
+      try {
+        node.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    }
+  }
+
   function ensureAudioContext() {
-    if (typeof window === "undefined") return null;
+    if (isDestroyed || typeof window === "undefined") return null;
     const Ctor = window.AudioContext || window.webkitAudioContext;
     if (!Ctor) return null;
     if (!audioCtx) {
@@ -71,7 +91,7 @@
   }
 
   function playBotSfx(kind = "greet", forcePlay = false) {
-    if (!forcePlay && !soundEnabled) return;
+    if (isDestroyed || (!forcePlay && !soundEnabled)) return;
     const ctx = ensureAudioContext();
     if (!ctx) return;
 
@@ -206,6 +226,11 @@
       }
       activeBotOsc = null;
     }
+    if (activeUtteranceNodes.length > 0) {
+      const nodesToClean = activeUtteranceNodes;
+      activeUtteranceNodes = [];
+      disconnectUtteranceNodes(nodesToClean);
+    }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
@@ -216,50 +241,66 @@
   }
 
   function playDecodedVoiceBuffer(ctx, audioBuffer, token, msgIndex, voiceOpts = {}) {
-    if (token !== botSpeakToken) return;
+    if (isDestroyed || token !== botSpeakToken) return;
     const isRobotDsp = (voiceOpts.dsp || "robot") === "robot";
     const targetKey = voiceOpts.targetId || "bot";
 
-    const source = ctx.createBufferSource();
+    // Clean up any leftover DSP nodes from an interrupted utterance
+    if (activeUtteranceNodes.length > 0) {
+      const stale = activeUtteranceNodes;
+      activeUtteranceNodes = [];
+      disconnectUtteranceNodes(stale);
+    }
+
+    const utteranceNodes = [];
+    const trackNode = (node) => {
+      if (node) utteranceNodes.push(node);
+      return node;
+    };
+
+    const source = trackNode(ctx.createBufferSource());
     source.buffer = audioBuffer;
     source.playbackRate.value = Number(voiceOpts.playbackRate) || 1.0;
 
     // Master Compressor + Real-Time Amplitude Analyser for 3D character syllable sync
-    const compressor = ctx.createDynamicsCompressor();
+    const compressor = trackNode(ctx.createDynamicsCompressor());
     compressor.threshold.value = -16;
     compressor.knee.value = 18;
     compressor.ratio.value = 4.2;
     compressor.attack.value = 0.005;
     compressor.release.value = 0.12;
 
-    if (!botAnalyser || botAnalyser.context !== ctx) {
+    // Create persistent botAnalyser + ONE persistent botMasterOut GainNode per AudioContext
+    // (prevents cumulative N× fan-out clipping & node leak across utterances)
+    if (!botAnalyser || botAnalyser.context !== ctx || !botMasterOut || botMasterOut.context !== ctx) {
+      try { botAnalyser?.disconnect(); } catch {}
+      try { botMasterOut?.disconnect(); } catch {}
       botAnalyser = ctx.createAnalyser();
       botAnalyser.fftSize = 256;
       botAnalyser.smoothingTimeConstant = 0.72;
       botAudioData = new Uint8Array(botAnalyser.fftSize);
+      botMasterOut = ctx.createGain();
+      botAnalyser.connect(botMasterOut);
+      botMasterOut.connect(ctx.destination);
     }
 
-    const masterOut = ctx.createGain();
-    masterOut.gain.value = isRobotDsp ? 1.06 : 1.04;
-
+    botMasterOut.gain.value = isRobotDsp ? 1.06 : 1.04;
     compressor.connect(botAnalyser);
-    botAnalyser.connect(masterOut);
-    masterOut.connect(ctx.destination);
 
     let modOsc = null;
 
     if (isRobotDsp) {
       // ── Spectra Bot: Silky, Crystal-Clear JARVIS-Style Male Android DSP Rack ──
-      const hpFilter = ctx.createBiquadFilter();
+      const hpFilter = trackNode(ctx.createBiquadFilter());
       hpFilter.type = "highpass";
       hpFilter.frequency.value = 82;
 
-      const chestWarmth = ctx.createBiquadFilter();
+      const chestWarmth = trackNode(ctx.createBiquadFilter());
       chestWarmth.type = "lowshelf";
       chestWarmth.frequency.value = 152;
       chestWarmth.gain.value = 2.6;
 
-      const commsClarity = ctx.createBiquadFilter();
+      const commsClarity = trackNode(ctx.createBiquadFilter());
       commsClarity.type = "peaking";
       commsClarity.frequency.value = 2500;
       commsClarity.Q.value = 1.0;
@@ -270,21 +311,21 @@
       chestWarmth.connect(commsClarity);
 
       // Dry Natural Thai Male Voice (92% for crisp Thai tonal & English clarity)
-      const dryGain = ctx.createGain();
+      const dryGain = trackNode(ctx.createGain());
       dryGain.gain.value = 0.92;
       commsClarity.connect(dryGain);
       dryGain.connect(compressor);
 
       // Subtle Precision Metallic Sheen (12% — clean android timbre without muddy echo)
-      const combDelay = ctx.createDelay(0.05);
+      const combDelay = trackNode(ctx.createDelay(0.05));
       combDelay.delayTime.value = 0.0065;
-      const combBand = ctx.createBiquadFilter();
+      const combBand = trackNode(ctx.createBiquadFilter());
       combBand.type = "bandpass";
       combBand.frequency.value = 1750;
       combBand.Q.value = 0.8;
-      const combFeedback = ctx.createGain();
+      const combFeedback = trackNode(ctx.createGain());
       combFeedback.gain.value = 0.16;
-      const combOutGain = ctx.createGain();
+      const combOutGain = trackNode(ctx.createGain());
       combOutGain.gain.value = 0.12;
 
       commsClarity.connect(combDelay);
@@ -295,16 +336,16 @@
       combOutGain.connect(compressor);
 
       // Ultra-Subtle Mechanical Shimmer (1.8% — keeps vowels silky smooth)
-      const modTap = ctx.createBiquadFilter();
+      const modTap = trackNode(ctx.createBiquadFilter());
       modTap.type = "bandpass";
       modTap.frequency.value = 1350;
       modTap.Q.value = 1.1;
-      const modGain = ctx.createGain();
+      const modGain = trackNode(ctx.createGain());
       modGain.gain.value = 0.0;
-      modOsc = ctx.createOscillator();
+      modOsc = trackNode(ctx.createOscillator());
       modOsc.type = "sine";
       modOsc.frequency.value = 54;
-      const modDepth = ctx.createGain();
+      const modDepth = trackNode(ctx.createGain());
       modDepth.gain.value = 0.018;
 
       commsClarity.connect(modTap);
@@ -314,12 +355,12 @@
       modGain.connect(compressor);
 
       // Gentle Lab Room Presence (5%)
-      const roomDelay = ctx.createDelay(0.1);
+      const roomDelay = trackNode(ctx.createDelay(0.1));
       roomDelay.delayTime.value = 0.026;
-      const roomLP = ctx.createBiquadFilter();
+      const roomLP = trackNode(ctx.createBiquadFilter());
       roomLP.type = "lowpass";
       roomLP.frequency.value = 2300;
-      const roomGain = ctx.createGain();
+      const roomGain = trackNode(ctx.createGain());
       roomGain.gain.value = 0.05;
 
       commsClarity.connect(roomDelay);
@@ -328,16 +369,16 @@
       roomGain.connect(compressor);
     } else {
       // ── Human Dr. Scientists: Crisp Natural Studio Voice + Subtle Lab Room Presence (ZERO robotic buzz) ──
-      const hpFilter = ctx.createBiquadFilter();
+      const hpFilter = trackNode(ctx.createBiquadFilter());
       hpFilter.type = "highpass";
       hpFilter.frequency.value = 78;
 
-      const warmShelf = ctx.createBiquadFilter();
+      const warmShelf = trackNode(ctx.createBiquadFilter());
       warmShelf.type = "lowshelf";
       warmShelf.frequency.value = 180;
       warmShelf.gain.value = voiceOpts.gender === "female" ? 1.2 : 2.2;
 
-      const vocalPresence = ctx.createBiquadFilter();
+      const vocalPresence = trackNode(ctx.createBiquadFilter());
       vocalPresence.type = "peaking";
       vocalPresence.frequency.value = 2600;
       vocalPresence.Q.value = 1.0;
@@ -347,18 +388,18 @@
       hpFilter.connect(warmShelf);
       warmShelf.connect(vocalPresence);
 
-      const dryHuman = ctx.createGain();
+      const dryHuman = trackNode(ctx.createGain());
       dryHuman.gain.value = 0.94;
       vocalPresence.connect(dryHuman);
       dryHuman.connect(compressor);
 
       // Ultra-subtle lab studio ambience (6%)
-      const labEcho = ctx.createDelay(0.08);
+      const labEcho = trackNode(ctx.createDelay(0.08));
       labEcho.delayTime.value = 0.026;
-      const labEchoLP = ctx.createBiquadFilter();
+      const labEchoLP = trackNode(ctx.createBiquadFilter());
       labEchoLP.type = "lowpass";
       labEchoLP.frequency.value = 2400;
-      const labEchoGain = ctx.createGain();
+      const labEchoGain = trackNode(ctx.createGain());
       labEchoGain.gain.value = 0.06;
 
       vocalPresence.connect(labEcho);
@@ -369,6 +410,7 @@
 
     activeBotSource = source;
     activeBotOsc = modOsc;
+    activeUtteranceNodes = utteranceNodes;
     companionIsSpeaking = true;
     speakingMsgIndex = msgIndex;
     speakingTargetId = targetKey;
@@ -381,6 +423,10 @@
         } catch {
           // Ignore stop error
         }
+      }
+      disconnectUtteranceNodes(utteranceNodes);
+      if (activeUtteranceNodes === utteranceNodes) {
+        activeUtteranceNodes = [];
       }
       if (activeBotSource === source) {
         activeBotSource = null;
@@ -465,7 +511,7 @@
       dsp = "robot",
       targetId = "bot"
     } = options;
-    if (!forcePlay && !soundEnabled) return;
+    if (isDestroyed || (!forcePlay && !soundEnabled)) return;
     const rawTrimmed = String(rawText || "").trim();
     const fallbackSpoken = cleanTextForSpeech(rawTrimmed);
     if (!rawTrimmed || !fallbackSpoken) return;
@@ -491,25 +537,30 @@
         const controller = new AbortController();
         activeBotTtsAbort = controller;
         const timeoutId = setTimeout(() => controller.abort(), 18000);
-        const res = await fetch("/api/qa/bot-tts", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            text: rawTrimmed,
-            targetId,
-            geminiVoice,
-            voiceStyle,
-            voice,
-            gender,
-            rate,
-            pitch
-          }),
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        if (activeBotTtsAbort === controller) {
-          activeBotTtsAbort = null;
+        let res;
+        try {
+          res = await fetch("/api/qa/bot-tts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text: rawTrimmed,
+              targetId,
+              geminiVoice,
+              voiceStyle,
+              voice,
+              gender,
+              rate,
+              pitch
+            }),
+            signal: controller.signal
+          });
+        } finally {
+          clearTimeout(timeoutId);
+          if (activeBotTtsAbort === controller) {
+            activeBotTtsAbort = null;
+          }
         }
+        if (isDestroyed || myToken !== botSpeakToken) return;
         if (!res.ok) {
           throw new Error(`TTS HTTP ${res.status}`);
         }
@@ -523,21 +574,21 @@
         botAudioCache.set(cacheKey, cachedEntry);
       }
 
-      if (myToken !== botSpeakToken) return;
+      if (isDestroyed || myToken !== botSpeakToken) return;
       if (ctx.state === "suspended") {
         await ctx.resume();
       }
-      if (myToken !== botSpeakToken) return;
+      if (isDestroyed || myToken !== botSpeakToken) return;
 
       const decoded = await ctx.decodeAudioData(cachedEntry.buf.slice(0));
-      if (myToken !== botSpeakToken) return;
+      if (isDestroyed || myToken !== botSpeakToken) return;
       // Preserve natural studio pitch/tempo on Gemini voices; keep custom playbackRate for Edge/gTTS fallback
       const effectiveVoiceOpts = cachedEntry.engine.startsWith("gemini")
         ? { ...voiceOpts, playbackRate: 1.0 }
         : voiceOpts;
       playDecodedVoiceBuffer(ctx, decoded, myToken, msgIndex, effectiveVoiceOpts);
     } catch {
-      if (myToken !== botSpeakToken) return;
+      if (isDestroyed || myToken !== botSpeakToken) return;
       speakFallbackBrowserTts(fallbackSpoken, myToken, msgIndex, voiceOpts);
     }
   }
@@ -629,6 +680,7 @@
   const DEFAULT_BOT_THREAD = [
     {
       role: "assistant",
+      isGreeting: true,
       text: "สวัสดีครับ! ผม **Spectra Bot** 🤖 ผู้ช่วยประจำห้องแล็บ 3D Spectra QA ครับ ชวนคุยเรื่องทั่วไปอย่างถามเวลา กินข้าวยัง เล่าเรื่องเล่นๆ หรือให้ช่วยวางแผน QA และตรวจสถานะห้องแล็บ บอกผมได้เลยนะครับ!",
       time: formatBotTime()
     }
@@ -648,7 +700,7 @@
       `สวัสดีครับ ผม **${ag?.doctorName || ag?.name}** ผู้เชี่ยวชาญด้าน ${ag?.roleDesc || "QA"} ยินดีให้คำปรึกษาครับ`;
     chatThreads = {
       ...chatThreads,
-      [targetKey]: [{ role: "assistant", text: greet, time: formatBotTime() }]
+      [targetKey]: [{ role: "assistant", isGreeting: true, text: greet, time: formatBotTime() }]
     };
     return chatThreads[targetKey];
   }
@@ -755,7 +807,39 @@
     profileCardAgentId = null;
   }
 
+  function abortCompanionRequest(targetKey = null) {
+    if (targetKey) {
+      companionReqSeq[targetKey] = (companionReqSeq[targetKey] || 0) + 1;
+      const ctrl = activeCompanionAborts[targetKey];
+      if (ctrl) {
+        try { ctrl.abort(); } catch {}
+        delete activeCompanionAborts[targetKey];
+      }
+      if (thinkingByTarget[targetKey]) {
+        thinkingByTarget = { ...thinkingByTarget, [targetKey]: false };
+      }
+      return;
+    }
+    for (const [key, ctrl] of Object.entries(activeCompanionAborts)) {
+      companionReqSeq[key] = (companionReqSeq[key] || 0) + 1;
+      try { ctrl.abort(); } catch {}
+    }
+    activeCompanionAborts = {};
+    thinkingByTarget = {};
+  }
+
+  function clearWalkAutoCloseTimer() {
+    if (walkAutoCloseTimer) {
+      clearTimeout(walkAutoCloseTimer);
+      walkAutoCloseTimer = null;
+    }
+  }
+
   async function openCompanionChat() {
+    clearWalkAutoCloseTimer();
+    if (activeChatTarget && activeChatTarget !== "bot") {
+      abortCompanionRequest(activeChatTarget);
+    }
     profileCardAgentId = null;
     selectedAgentId = null;
     setStationBubbleFn?.(null, "");
@@ -779,6 +863,10 @@
 
   async function openAgentChat(agent) {
     if (!agent) return;
+    clearWalkAutoCloseTimer();
+    if (activeChatTarget && activeChatTarget !== agent.id) {
+      abortCompanionRequest(activeChatTarget);
+    }
     profileCardAgentId = null;
     if (activeChatTarget === "bot") {
       resumeCompanionWalkFn?.();
@@ -806,9 +894,11 @@
   }
 
   function closeActiveChat(shouldResetCam = true) {
+    clearWalkAutoCloseTimer();
     if (!activeChatTarget) return;
     const wasBot = activeChatTarget === "bot";
     const prevId = activeChatTarget;
+    abortCompanionRequest(prevId);
     activeChatTarget = null;
     stopBotSpeech();
 
@@ -899,11 +989,12 @@
 
   async function sendCompanionMessage(overrideText = null) {
     const targetKey = activeChatTarget;
-    if (!targetKey) return;
+    if (isDestroyed || !targetKey) return;
     const rawText = overrideText !== null ? overrideText : companionChatInput;
     const text = String(rawText || "").trim();
-    if (!text || companionIsThinking) return;
+    if (!text || thinkingByTarget[targetKey]) return;
 
+    clearWalkAutoCloseTimer();
     const isBot = targetKey === "bot";
     const targetAg = isBot ? null : (agents || []).find((a) => a.id === targetKey);
 
@@ -921,7 +1012,7 @@
       chatThreads = { ...chatThreads, [targetKey]: nextThread };
       companionSpeakUntilMs = performance.now() + 2200;
       showCompanionSpeech("ได้ครับ! ไปเดินตรวจแล็บต่อก่อนนะ 🚶‍♂️✨", 3600);
-      if (soundEnabled) {
+      if (soundEnabled && !isDestroyed) {
         ensureAudioContext();
         playBotSfx("walk");
         speakBotText("ได้เลยครับ ผมขอเดินลาดตระเวนตรวจแล็บต่อก่อนนะครับ", {
@@ -930,8 +1021,10 @@
         });
       }
       await scrollCompanionChat();
-      setTimeout(() => {
-        if (activeChatTarget === "bot") {
+      clearWalkAutoCloseTimer();
+      walkAutoCloseTimer = setTimeout(() => {
+        walkAutoCloseTimer = null;
+        if (!isDestroyed && activeChatTarget === "bot") {
           activeChatTarget = null;
           resumeCompanionWalkFn?.();
           resetCameraFn?.();
@@ -944,80 +1037,132 @@
       handleSimulateAll();
     }
 
-    companionIsThinking = true;
-    if (soundEnabled) {
+    const myReqId = (companionReqSeq[targetKey] = (companionReqSeq[targetKey] || 0) + 1);
+    const prevCtrl = activeCompanionAborts[targetKey];
+    if (prevCtrl) {
+      try { prevCtrl.abort(); } catch {}
+    }
+    const controller = new AbortController();
+    activeCompanionAborts[targetKey] = controller;
+    thinkingByTarget = { ...thinkingByTarget, [targetKey]: true };
+
+    if (soundEnabled && !isDestroyed) {
       ensureAudioContext();
       playBotSfx("think");
     }
-    if (isBot) {
-      showCompanionSpeech("กำลังวิเคราะห์ข้อมูลสักครู่นะครับ... ⚡", 0);
-    } else if (targetAg) {
-      const thinkMsg = targetAg.gender === "female" ? "กำลังวิเคราะห์ให้สักครู่นะคะ..." : "กำลังวิเคราะห์ให้สักครู่นะครับ...";
-      showStationSpeech(targetAg.id, thinkMsg, 0);
+    if (activeChatTarget === targetKey) {
+      if (isBot) {
+        showCompanionSpeech("กำลังวิเคราะห์ข้อมูลสักครู่นะครับ... ⚡", 0);
+      } else if (targetAg) {
+        const thinkMsg = targetAg.gender === "female" ? "กำลังวิเคราะห์ให้สักครู่นะคะ..." : "กำลังวิเคราะห์ให้สักครู่นะครับ...";
+        showStationSpeech(targetAg.id, thinkMsg, 0);
+      }
     }
 
     let replyText = "";
+    let fallbackNotice = "";
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 14000);
+
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 14000);
       const activeNames = (agents || [])
         .filter((a) => (activeAgentIds || []).includes(a.id))
         .map((a) => `${a.doctorName} (${a.name})`);
 
-      const historyPayload = updatedUserThread.slice(-8).map((m) => ({
-        role: m.role,
-        content: m.text
-      }));
+      const historyPayload = updatedUserThread
+        .filter((m) => !m.isGreeting && !m.fallbackNotice)
+        .slice(-8)
+        .map((m) => ({
+          role: m.role,
+          content: m.text
+        }));
 
-      const personaPayload = isBot
-        ? {
-            is_bot: true,
-            name: "Spectra Bot",
-            role: "หุ่นยนต์ผู้ช่วยประจำห้องแล็บสามมิติ Spectra QA",
-            appearance: "หุ่นยนต์ผู้ช่วยสีเหลืองตาเรืองแสงสีฟ้า ขี้เล่น ฉลาด อบอุ่น และคุยเรื่องทั่วไปได้ทุกเรื่อง",
-            gender: "male",
-            active_agents: activeNames.join(", ")
-          }
-        : {
-            is_bot: false,
-            name: targetAg?.doctorName || targetAg?.name || "ดร. นักวิทยาศาสตร์",
-            role: targetAg?.name || "QA Specialist",
-            appearance: `${targetAg?.appearance || ""} ความเชี่ยวชาญ: ${(targetAg?.expertise || []).join(", ")}`.trim(),
-            gender: targetAg?.gender || "male",
-            active_agents: activeNames.join(", ")
-          };
+      // Send allowlisted `persona_id` + minimal safe identity fields (server resolves canonical persona)
+      const personaId = isBot ? "bot" : targetKey;
+      const personaPayload = {
+        id: personaId,
+        is_bot: isBot,
+        name: isBot ? "Spectra Bot" : (targetAg?.doctorName || targetAg?.name || ""),
+        gender: isBot ? "male" : (targetAg?.gender || "male"),
+        active_agents: activeNames.join(", ")
+      };
 
       const res = await fetch("/api/qa/companion-chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: historyPayload, persona: personaPayload }),
+        body: JSON.stringify({
+          messages: historyPayload,
+          persona_id: personaId,
+          active_agents: activeNames,
+          persona: personaPayload
+        }),
         signal: controller.signal
       });
-      clearTimeout(timeoutId);
 
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.response && String(data.response).trim()) {
-          replyText = String(data.response).trim();
+      if (isDestroyed || companionReqSeq[targetKey] !== myReqId) return;
+
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      const data = contentType.includes("application/json")
+        ? await res.json().catch(() => null)
+        : null;
+
+      if (isDestroyed || companionReqSeq[targetKey] !== myReqId) return;
+
+      if (res.ok && data?.response && String(data.response).trim()) {
+        replyText = String(data.response).trim();
+        if (data.fallback || data.success === false) {
+          fallbackNotice = data.error || "ระบบตอบกลับในโหมดสำรองชั่วคราว";
         }
+      } else if (data?.fallback && data?.response && String(data.response).trim()) {
+        replyText = String(data.response).trim();
+        fallbackNotice = data.error || `AI ไม่พร้อมใช้งานชั่วคราว (HTTP ${res.status})`;
+      } else {
+        fallbackNotice = data?.error || `ไม่สามารถเชื่อมต่อบริการ AI ได้ (HTTP ${res.status}) — แสดงคำตอบสำรอง`;
       }
-    } catch {
-      // Fall back gracefully to rich in-character Thai response
+    } catch (err) {
+      if (isDestroyed || companionReqSeq[targetKey] !== myReqId) return;
+      if (err?.name === "AbortError" && !timedOut) return;
+      fallbackNotice = timedOut
+        ? "หมดเวลาการเชื่อมต่อ AI — แสดงคำตอบสำรอง"
+        : "เชื่อมต่อบริการ AI ไม่สำเร็จ — แสดงคำตอบสำรอง";
+    } finally {
+      clearTimeout(timeoutId);
+      if (activeCompanionAborts[targetKey] === controller) {
+        delete activeCompanionAborts[targetKey];
+      }
+      if (!isDestroyed && companionReqSeq[targetKey] === myReqId) {
+        thinkingByTarget = { ...thinkingByTarget, [targetKey]: false };
+      }
     }
+
+    if (isDestroyed || companionReqSeq[targetKey] !== myReqId) return;
 
     if (!replyText) {
       replyText = buildCharacterFallbackReply(targetKey, text);
     }
 
-    companionIsThinking = false;
-    companionSpeakUntilMs = performance.now() + 3400;
     const latestThread = chatThreads[targetKey] || updatedUserThread;
     const replyIndex = latestThread.length;
     chatThreads = {
       ...chatThreads,
-      [targetKey]: [...latestThread, { role: "assistant", text: replyText, time: formatBotTime() }]
+      [targetKey]: [
+        ...latestThread,
+        {
+          role: "assistant",
+          text: replyText,
+          time: formatBotTime(),
+          fallbackNotice
+        }
+      ]
     };
 
+    // Only update bubbles, audio, and scroll if this character is still the active chat target
+    if (isDestroyed || activeChatTarget !== targetKey) return;
+
+    companionSpeakUntilMs = performance.now() + 3400;
     const cleanSnippet = replyText.replace(/\*\*/g, "").replace(/\n+/g, " ").trim();
     const bubbleSnippet = cleanSnippet.length > 74 ? `${cleanSnippet.slice(0, 74)}...` : cleanSnippet;
     if (isBot) {
@@ -1053,6 +1198,8 @@
     if (!agent) return;
     profileCardAgentId = null;
     if (activeChatTarget && activeChatTarget !== agent.id) {
+      clearWalkAutoCloseTimer();
+      abortCompanionRequest(activeChatTarget);
       if (activeChatTarget === "bot") {
         resumeCompanionWalkFn?.();
         setCompanionBubbleFn?.("");
@@ -1084,14 +1231,19 @@
   }
 
   function handleKeydown(e) {
+    if (e.defaultPrevented) return;
     if (e.key === "Escape") {
       if (profileCardAgentId) {
+        e.preventDefault();
         closeProfileCard();
       } else if (activeChatTarget) {
+        e.preventDefault();
         closeActiveChat(true);
       } else if (isFullscreen) {
+        e.preventDefault();
         isFullscreen = false;
       } else if (selectedAgentId) {
+        e.preventDefault();
         handleResetView();
       }
     }
@@ -1154,6 +1306,33 @@
       let height = Math.max(280, rootEl.clientHeight || 500);
       let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
+      const glbAbortController = new AbortController();
+
+      function disposeObject3D(root) {
+        if (!root) return;
+        root.traverse((obj) => {
+          if (obj.geometry) obj.geometry.dispose();
+          if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const mat of mats) {
+              for (const val of Object.values(mat)) {
+                if (val && typeof val === "object" && "isTexture" in val && val.isTexture) {
+                  val.dispose();
+                }
+              }
+              if (mat.uniforms) {
+                for (const u of Object.values(mat.uniforms)) {
+                  if (u?.value && typeof u.value === "object" && "isTexture" in u.value && u.value.isTexture) {
+                    u.value.dispose();
+                  }
+                }
+              }
+              mat.dispose();
+            }
+          }
+        });
+      }
+
       // 1. WebGLRenderer + CSS2DRenderer
       const renderer = new THREE.WebGLRenderer({
         canvas: canvasEl,
@@ -1165,6 +1344,16 @@
       renderer.setSize(width, height, false);
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.25;
+
+      const onWebglContextLost = (ev) => {
+        ev.preventDefault();
+        webglError = "การเชื่อมต่อกราฟิก 3D (WebGL) ถูกขัดจังหวะ กำลังพยายามกู้คืน...";
+      };
+      const onWebglContextRestored = () => {
+        webglError = "";
+      };
+      renderer.domElement.addEventListener("webglcontextlost", onWebglContextLost, false);
+      renderer.domElement.addEventListener("webglcontextrestored", onWebglContextRestored, false);
 
       const labelRenderer = new CSS2DRenderer();
       labelRenderer.setSize(width, height);
@@ -4404,9 +4593,11 @@
       }
 
       async function loadAgentAvatar(agent, anchorGroup, fallbackObj) {
-        const modelUrl = `/models/agents/${agent.id}.glb`;
+        // Only fetch optional GLB avatar when explicitly configured on agent.modelUrl (avoids 8 wasted 404 requests per mount)
+        const modelUrl = agent?.modelUrl;
+        if (!modelUrl || typeof modelUrl !== "string") return;
         try {
-          const res = await fetch(modelUrl, { method: "GET" });
+          const res = await fetch(modelUrl, { method: "GET", signal: glbAbortController.signal });
           const ctype = (res.headers.get("content-type") || "").toLowerCase();
           // Skip Vite index.html SPA fallback gracefully
           if (!res.ok || ctype.includes("text/html")) return;
@@ -4417,7 +4608,10 @@
             buf,
             "/models/agents/",
             (gltf) => {
-              if (disposed) return;
+              if (disposed) {
+                disposeObject3D(gltf?.scene);
+                return;
+              }
               const model = gltf.scene;
               // Normalize height to ~1.72m and ground on station pad
               const box = new THREE.Box3().setFromObject(model);
@@ -4444,7 +4638,7 @@
             }
           );
         } catch {
-          // Network/missing asset -> retain Hologram Scientist Avatar fallback silently
+          // Network/missing/aborted asset -> retain Hologram Scientist Avatar fallback silently
         }
       }
 
@@ -5101,12 +5295,18 @@
         labelBtn.className = "lab3d-station-badge";
         labelBtn.style.setProperty("--st-color", agent.color || "#38bdf8");
         labelBtn.title = `คลิกเพื่อโฟกัส ${agent.doctorName || agent.name} (${agent.name})`;
-        labelBtn.innerHTML = `
-          <span class="lab3d-dot"></span>
-          <span class="lab3d-doc-name">${agent.doctorShort || agent.shortName}</span>
-          <span class="lab3d-role-sub">${agent.shortName}</span>
-          <span class="lab3d-state">ACTIVE</span>
-        `;
+        const dotEl = document.createElement("span");
+        dotEl.className = "lab3d-dot";
+        const docNameEl = document.createElement("span");
+        docNameEl.className = "lab3d-doc-name";
+        docNameEl.textContent = agent.doctorShort || agent.shortName || "";
+        const roleSubEl = document.createElement("span");
+        roleSubEl.className = "lab3d-role-sub";
+        roleSubEl.textContent = agent.shortName || "";
+        const stateEl = document.createElement("span");
+        stateEl.className = "lab3d-state";
+        stateEl.textContent = "ACTIVE";
+        labelBtn.append(dotEl, docNameEl, roleSubEl, stateEl);
         labelBtn.addEventListener("pointerdown", (ev) => {
           ev.stopPropagation();
         });
@@ -5272,11 +5472,15 @@
       companionBadgeBtn.type = "button";
       companionBadgeBtn.className = "lab3d-bot-badge";
       companionBadgeBtn.title = "คลิกเพื่อพูดคุยกับ Spectra Bot";
-      companionBadgeBtn.innerHTML = `
-        <span class="lab3d-bot-dot"></span>
-        <span class="lab3d-bot-name">Spectra Bot</span>
-        <span class="lab3d-bot-cta">คุยกัน</span>
-      `;
+      const botDotEl = document.createElement("span");
+      botDotEl.className = "lab3d-bot-dot";
+      const botNameEl = document.createElement("span");
+      botNameEl.className = "lab3d-bot-name";
+      botNameEl.textContent = "Spectra Bot";
+      const botCtaEl = document.createElement("span");
+      botCtaEl.className = "lab3d-bot-cta";
+      botCtaEl.textContent = "คุยกัน";
+      companionBadgeBtn.append(botDotEl, botNameEl, botCtaEl);
       companionBadgeBtn.addEventListener("pointerdown", (ev) => {
         ev.stopPropagation();
       });
@@ -5311,7 +5515,10 @@
 
       async function loadCompanionRobotGLB() {
         try {
-          const res = await fetch("/models/pixellabs-companion.glb", { method: "GET" });
+          const res = await fetch("/models/pixellabs-companion.glb", {
+            method: "GET",
+            signal: glbAbortController.signal
+          });
           const ctype = (res.headers.get("content-type") || "").toLowerCase();
           if (!res.ok || ctype.includes("text/html")) return;
           const buf = await res.arrayBuffer();
@@ -5321,7 +5528,10 @@
             buf,
             "/models/",
             (gltf) => {
-              if (disposed) return;
+              if (disposed) {
+                disposeObject3D(gltf?.scene);
+                return;
+              }
               const botScene = gltf.scene;
               botScene.updateMatrixWorld(true);
 
@@ -5917,12 +6127,15 @@
 
       disposeSceneFn = () => {
         if (rafId) cancelAnimationFrame(rafId);
+        glbAbortController.abort();
         resizeObserver.disconnect();
         document.removeEventListener("visibilitychange", onVisibilityChange);
         mq.removeEventListener?.("change", onMqChange);
         controls.removeEventListener("start", onControlsStart);
         renderer.domElement.removeEventListener("pointerdown", onPointerDown);
         renderer.domElement.removeEventListener("pointerup", onPointerUp);
+        renderer.domElement.removeEventListener("webglcontextlost", onWebglContextLost);
+        renderer.domElement.removeEventListener("webglcontextrestored", onWebglContextRestored);
 
         for (const rec of stationRecords) {
           rec.labelWrap.remove();
@@ -5932,27 +6145,7 @@
           labelRenderer.domElement.parentNode.removeChild(labelRenderer.domElement);
         }
 
-        scene.traverse((obj) => {
-          if (obj.geometry) obj.geometry.dispose();
-          if (obj.material) {
-            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-            for (const mat of mats) {
-              for (const val of Object.values(mat)) {
-                if (val && typeof val === "object" && "isTexture" in val && val.isTexture) {
-                  val.dispose();
-                }
-              }
-              if (mat.uniforms) {
-                for (const u of Object.values(mat.uniforms)) {
-                  if (u?.value && typeof u.value === "object" && "isTexture" in u.value && u.value.isTexture) {
-                    u.value.dispose();
-                  }
-                }
-              }
-              mat.dispose();
-            }
-          }
-        });
+        disposeObject3D(scene);
 
         envRT.dispose();
         controls.dispose();
@@ -5974,12 +6167,26 @@
   });
 
   onDestroy(() => {
-    if (companionSpeechTimer) clearTimeout(companionSpeechTimer);
-    if (stationSpeechTimer) clearTimeout(stationSpeechTimer);
+    isDestroyed = true;
+    clearWalkAutoCloseTimer();
+    abortCompanionRequest(null);
+    if (companionSpeechTimer) {
+      clearTimeout(companionSpeechTimer);
+      companionSpeechTimer = null;
+    }
+    if (stationSpeechTimer) {
+      clearTimeout(stationSpeechTimer);
+      stationSpeechTimer = null;
+    }
     stopBotSpeech();
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.removeEventListener?.("voiceschanged", pickBestBotVoice);
     }
+    try { botAnalyser?.disconnect(); } catch {}
+    try { botMasterOut?.disconnect(); } catch {}
+    botAnalyser = null;
+    botMasterOut = null;
+    botAudioData = null;
     if (audioCtx) {
       audioCtx.close?.().catch(() => {});
       audioCtx = null;
@@ -6156,13 +6363,15 @@
         >
           ⚡ สั่งงาน Agent
         </button>
-        <button
-          type="button"
-          class="btn-focus-module"
-          on:click={handleCardOpenModule}
-        >
-          เปิดโมดูล ↗
-        </button>
+        {#if isMenuAllowedForUser(selectedAgent.view, $authAllowedMenus, $authRole)}
+          <button
+            type="button"
+            class="btn-focus-module"
+            on:click={handleCardOpenModule}
+          >
+            เปิดโมดูล ↗
+          </button>
+        {/if}
       </div>
     </div>
   {/if}
@@ -6387,6 +6596,9 @@
           <div class="companion-msg" class:is-user={msg.role === "user"}>
             <div class="companion-msg-bubble">
               {@html renderBotMarkdown(msg.text)}
+              {#if msg.fallbackNotice}
+                <div class="companion-fallback-note" role="status">⚠️ {msg.fallbackNotice}</div>
+              {/if}
             </div>
             <div class="companion-msg-meta">
               <span class="companion-msg-time">{msg.time}</span>
@@ -6775,11 +6987,6 @@
     font-size: 11.5px;
     line-height: 1.4;
     color: #94a3b8;
-  }
-
-  .focus-actions {
-    display: flex;
-    gap: 8px;
   }
 
   .btn-focus-dispatch {
@@ -7186,6 +7393,17 @@
     50% {
       height: 10px;
     }
+  }
+
+  .companion-fallback-note {
+    margin-top: 6px;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.36);
+    color: #fde68a;
+    font-size: 10px;
+    line-height: 1.35;
   }
 
   .companion-msg-meta {
