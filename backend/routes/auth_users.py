@@ -42,6 +42,7 @@ from core.auth import (
     record_user_audit,
     revoke_token_jti,
     revoke_user_sessions,
+    sanitize_allowed_menus_for_role,
     token_required,
 )
 from ocr_engine import VERSION
@@ -98,7 +99,7 @@ def login():
             user_id = str(user[0])
             user_role = user[4] or 'user'
             default_menus = DEFAULT_ADMIN_MENUS if user_role == 'admin' else DEFAULT_USER_MENUS
-            allowed_menus = parse_permissions_json(user[7], default_menus)
+            allowed_menus = parse_permissions_json(user[7], default_menus, role=user_role)
             allowed_projects = parse_permissions_json(user[8], ["all"])
             must_change_password = bool(user[9])
             
@@ -222,7 +223,7 @@ def get_users():
                 'last_login_at': row[7].isoformat() if row[7] else None,
                 'created_at': row[8].isoformat() if row[8] else None,
                 'avatar_path': row[9],
-                'allowed_menus': parse_permissions_json(row[10], default_menus),
+                'allowed_menus': parse_permissions_json(row[10], default_menus, role=u_role),
                 'allowed_projects': parse_permissions_json(row[11], ["all"]),
                 'phone': row[12] or '',
                 'department': row[13] or '',
@@ -297,7 +298,13 @@ def create_user():
         default_menus = DEFAULT_ADMIN_MENUS if role == 'admin' else DEFAULT_USER_MENUS
         allowed_menus = data.get('allowed_menus')
         if allowed_menus is None:
-            allowed_menus = default_menus
+            allowed_menus = list(default_menus)
+        elif isinstance(allowed_menus, list):
+            allowed_menus = sanitize_allowed_menus_for_role(allowed_menus, role)
+        else:
+            cursor.close()
+            conn.close()
+            return jsonify({'error': 'allowed_menus must be a list'}), 400
         allowed_menus_str = json.dumps(allowed_menus, ensure_ascii=False)
 
         allowed_projects = data.get('allowed_projects')
@@ -328,7 +335,7 @@ def create_user():
                 'is_active': new_user[5],
                 'created_at': new_user[6].isoformat() if new_user[6] else None,
                 'avatar_path': new_user[7],
-                'allowed_menus': parse_permissions_json(new_user[8], default_menus),
+                'allowed_menus': parse_permissions_json(new_user[8], default_menus, role=new_user[4]),
                 'allowed_projects': parse_permissions_json(new_user[9], ["all"]),
                 'phone': new_user[10] or '',
                 'department': new_user[11] or '',
@@ -390,7 +397,7 @@ def get_user_detail(user_id):
                 'linkedin_url': row[9] or '',
                 'line_id': row[10] or '',
                 'department': row[11] or '',
-                'allowed_menus': parse_permissions_json(row[12], default_menus),
+                'allowed_menus': parse_permissions_json(row[12], default_menus, role=u_role),
                 'allowed_projects': parse_permissions_json(row[13], ["all"])
             }
         })
@@ -445,15 +452,17 @@ def update_user(user_id):
                 conn.close()
                 return jsonify({'error': 'รหัสผ่านปัจจุบันไม่ถูกต้อง'}), 400
         
-        # Prevent self-demotion, self-deactivation, and removing the last active admin
-        if is_admin and (('role' in data) or ('is_active' in data)):
-            cursor.execute("SELECT role, is_active FROM users WHERE user_id = %s;", (user_id,))
+        target_existing_role = None
+        target_existing_menus = None
+        if is_admin and (('role' in data) or ('is_active' in data) or ('allowed_menus' in data)):
+            cursor.execute("SELECT role, is_active, allowed_menus FROM users WHERE user_id = %s;", (user_id,))
             target_row = cursor.fetchone()
             if not target_row:
                 cursor.close()
                 conn.close()
                 return jsonify({'error': 'User not found'}), 404
-            curr_role, curr_active = target_row[0], bool(target_row[1])
+            curr_role, curr_active, target_existing_menus = target_row[0], bool(target_row[1]), target_row[2]
+            target_existing_role = curr_role
             next_role = data['role'] if 'role' in data else curr_role
             next_active = bool(data['is_active']) if 'is_active' in data else curr_active
 
@@ -522,9 +531,27 @@ def update_user(user_id):
         if 'github_username' in data:
             update_fields.append("github_username = %s")
             params.append(str(data['github_username'] or '').strip().lstrip('@'))
+        effective_role_for_menus = data['role'] if (is_admin and 'role' in data) else (target_existing_role or 'user')
         if is_admin and 'allowed_menus' in data:
+            raw_menus_in = data['allowed_menus']
+            if isinstance(raw_menus_in, list):
+                sanitized_menus = sanitize_allowed_menus_for_role(raw_menus_in, effective_role_for_menus)
+                menus_json = json.dumps(sanitized_menus, ensure_ascii=False)
+            else:
+                parsed_m = parse_permissions_json(
+                    raw_menus_in,
+                    DEFAULT_ADMIN_MENUS if effective_role_for_menus == 'admin' else DEFAULT_USER_MENUS,
+                    role=effective_role_for_menus,
+                )
+                menus_json = json.dumps(parsed_m, ensure_ascii=False)
             update_fields.append("allowed_menus = %s")
-            params.append(json.dumps(data['allowed_menus'], ensure_ascii=False) if isinstance(data['allowed_menus'], list) else data['allowed_menus'])
+            params.append(menus_json)
+            should_revoke = True
+        elif is_admin and 'role' in data and effective_role_for_menus == 'admin':
+            # Strict Admin separation: promoting a user to admin must immediately strip master_agent
+            stripped_menus = parse_permissions_json(target_existing_menus, DEFAULT_ADMIN_MENUS, role='admin')
+            update_fields.append("allowed_menus = %s")
+            params.append(json.dumps(stripped_menus, ensure_ascii=False))
             should_revoke = True
         if is_admin and 'allowed_projects' in data:
             update_fields.append("allowed_projects = %s")
@@ -607,7 +634,7 @@ def update_user(user_id):
                 'linkedin_url': updated_user[9],
                 'line_id': updated_user[10],
                 'department': updated_user[11],
-                'allowed_menus': parse_permissions_json(updated_user[12], default_menus),
+                'allowed_menus': parse_permissions_json(updated_user[12], default_menus, role=u_role),
                 'allowed_projects': parse_permissions_json(updated_user[13], ["all"]),
                 'must_change_password': bool(updated_user[14]),
                 'monthly_token_quota': int(updated_user[15] or 0),
@@ -749,7 +776,7 @@ def change_own_password():
             'user_id': str(row[0]),
             'user': row[1],
             'role': u_role,
-            'allowed_menus': parse_permissions_json(row[3], default_menus),
+            'allowed_menus': parse_permissions_json(row[3], default_menus, role=u_role),
             'allowed_projects': parse_permissions_json(row[4], ['all']),
             'must_change_password': False,
             'iat': now_ts,
@@ -1049,6 +1076,8 @@ def create_permission_template():
     allowed_menus = data.get('allowed_menus')
     if not isinstance(allowed_menus, list):
         return jsonify({'error': 'allowed_menus must be a list'}), 400
+    if target_role == 'admin':
+        allowed_menus = sanitize_allowed_menus_for_role(allowed_menus, 'admin')
     allowed_projects = data.get('allowed_projects')
     if not isinstance(allowed_projects, list):
         allowed_projects = ['all']
@@ -1232,9 +1261,13 @@ def bulk_update_users():
                 if not isinstance(new_menus, list):
                     continue
                 if urole == 'admin':
-                    # Keep admin governance menus when applying a QA preset to admins
+                    # Keep admin governance menus when applying a QA preset to admins,
+                    # and strictly strip master_agent from admin accounts.
                     admin_only = [m for m in curr_menus if m in DEFAULT_ADMIN_MENUS] or list(DEFAULT_ADMIN_MENUS)
-                    final_menus = list(dict.fromkeys([*admin_only, *new_menus]))
+                    final_menus = sanitize_allowed_menus_for_role(
+                        list(dict.fromkeys([*admin_only, *new_menus])),
+                        'admin',
+                    )
                 else:
                     final_menus = [m for m in new_menus if m in DEFAULT_USER_MENUS]
                 cur.execute("UPDATE users SET allowed_menus = %s WHERE user_id = %s;", (json.dumps(final_menus, ensure_ascii=False), uid))

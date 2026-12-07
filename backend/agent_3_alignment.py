@@ -32,18 +32,29 @@ def run_alignment_analysis(project_id: str, web_state_file: str = None):
     """
     try:
         # 1. Get Requirements from DB
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT req_code, title, description, steps, expected_results, ui_elements
-            FROM structured_requirements
-            WHERE project_id = %s::uuid
-            ORDER BY req_code ASC
-        """, (project_id,))
-
-        reqs = cursor.fetchall()
-        cursor.close()
-        conn.close()
+        conn = None
+        cursor = None
+        try:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT req_code, title, description, steps, expected_results, ui_elements
+                FROM structured_requirements
+                WHERE project_id = %s::uuid
+                ORDER BY req_code ASC
+            """, (project_id,))
+            reqs = cursor.fetchall()
+        finally:
+            if cursor:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
         if not reqs:
             return False, "ไม่พบ Structured Requirements ในโครงการนี้ กรุณาสกัด Requirement ใน Phase 1 ก่อน"
@@ -59,12 +70,19 @@ def run_alignment_analysis(project_id: str, web_state_file: str = None):
                 "ui_elements": req[5]
             })
 
-        # 2. Optional Live Web State (if user already ran Playwright MCP)
+        # 2. Optional Live Web State (strictly confined to WEB_STATES_DIR to prevent LFI)
         web_state = None
-        has_live_web = bool(web_state_file and os.path.exists(web_state_file))
-        if has_live_web:
-            with open(web_state_file, 'r', encoding='utf-8') as f:
-                web_state = json.load(f)
+        has_live_web = False
+        if web_state_file:
+            from agent_playwright_automation import resolve_web_state_file
+            resolved_ws = resolve_web_state_file(web_state_file, must_exist=True)
+            if resolved_ws is not None:
+                with open(resolved_ws, 'r', encoding='utf-8') as f:
+                    web_state = json.load(f)
+                ws_pid = str(web_state.get("project_id") or "").strip()
+                if ws_pid and ws_pid.lower() != str(project_id).strip().lower():
+                    return False, "web_state_file does not belong to the requested project"
+                has_live_web = True
 
         # 3. Optional: Fetch QA Analysis Diagram / Flow Data if available
         diagram_context = ""
@@ -160,6 +178,8 @@ def run_alignment_analysis(project_id: str, web_state_file: str = None):
             analysis_result["analysis_mode"] = mode_label
         return True, analysis_result
 
+    except ValueError as ve:
+        return False, str(ve)
     except Exception as e:
         logger.error(f"Error in Agent 3 Alignment: {e}", exc_info=True)
-        return False, str(e)
+        return False, "เกิดข้อผิดพลาดระหว่างการวิเคราะห์ Alignment"

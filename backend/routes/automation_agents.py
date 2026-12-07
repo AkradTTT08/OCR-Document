@@ -1,70 +1,206 @@
 """Multi-agent automation endpoints: ecosystem status, Playwright/MCP web exploration, test generation/execution, master agent, and workflows."""
+import base64
 import hashlib
+import inspect
 import io
 import json
 import logging
 import os
 import re
-import tempfile
 import threading
 import time
 import uuid
 import wave
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-import requests
-from flask import Blueprint, Response, jsonify, request, send_file, send_from_directory
-from flask_cors import cross_origin
-from werkzeug.utils import secure_filename
+from flask import Blueprint, Response, jsonify, request, send_file
+
+from core.auth import (
+    check_project_access,
+    get_authorized_project_ids,
+    get_request_user_payload,
+    is_valid_uuid,
+    menu_required,
+    project_access_required,
+)
+from core.config import BASE_DIR
 
 logger = logging.getLogger(__name__)
 bp = Blueprint('automation_agents', __name__)
 
-from core.config import BASE_DIR, UPLOAD_FOLDER
+_MAX_CHAT_MESSAGES = 30
+_MAX_CHAT_MESSAGE_CHARS = 16_000
+_MAX_WORKFLOW_NODES = 25
+_MAX_WORKFLOW_EDGES = 100
+_MIN_WORKFLOW_LOOPS = 1
+_MAX_WORKFLOW_LOOPS = 5
+
+
+def _get_json_dict() -> Tuple[Optional[Dict[str, Any]], Optional[Tuple[Any, int]]]:
+    """Safely parse request JSON and guarantee it is a dict (HTTP 400 on malformed/non-object)."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return None, (jsonify({'error': 'Request body must be a valid JSON object'}), 400)
+    return data, None
+
+
+def _validate_chat_messages(
+    raw_messages: Any,
+    *,
+    max_messages: int = _MAX_CHAT_MESSAGES,
+    max_chars: int = _MAX_CHAT_MESSAGE_CHARS,
+) -> Tuple[Optional[List[Dict[str, str]]], Optional[str]]:
+    """Validate and normalize chat messages list for Master Agent / Companion Chat."""
+    if not isinstance(raw_messages, list) or len(raw_messages) == 0:
+        return None, 'messages must be a non-empty list'
+    if len(raw_messages) > max_messages:
+        raw_messages = raw_messages[-max_messages:]
+
+    cleaned: List[Dict[str, str]] = []
+    has_user_text = False
+    for idx, item in enumerate(raw_messages):
+        if not isinstance(item, dict):
+            return None, f'messages[{idx}] must be an object'
+        role = str(item.get('role') or '').strip().lower()
+        if role not in ('user', 'assistant', 'model', 'system'):
+            return None, f'messages[{idx}].role is invalid'
+        content = item.get('content')
+        if not isinstance(content, str):
+            return None, f'messages[{idx}].content must be a string'
+        trimmed = content.strip()
+        if len(trimmed) > max_chars:
+            trimmed = trimmed[:max_chars]
+        if role == 'user' and trimmed:
+            has_user_text = True
+        cleaned.append({'role': 'assistant' if role == 'model' else role, 'content': trimmed})
+
+    if not has_user_text:
+        return None, 'At least one non-empty user message is required'
+    return cleaned, None
+
+
+def _build_user_context(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Build normalized user authorization context passed to MasterAgent.run()."""
+    p = payload or {}
+    return {
+        'user_id': p.get('user_id'),
+        'username': p.get('user'),
+        'role': p.get('role'),
+        'allowed_projects': list(p.get('allowed_projects') or []) if isinstance(p.get('allowed_projects'), list) else [],
+        'allowed_menus': list(p.get('allowed_menus') or []) if isinstance(p.get('allowed_menus'), list) else [],
+    }
+
+
+def _extract_project_id_from_test_filename(filename: str) -> Optional[str]:
+    """Extract leading project UUID folder from '<project_uuid>/<file>.spec.ts' if present."""
+    if not isinstance(filename, str):
+        return None
+    parts = filename.replace('\\', '/').strip('/').split('/')
+    if len(parts) >= 2 and is_valid_uuid(parts[0]):
+        return parts[0]
+    return None
+
+
+def _validate_workflow_graph_limits(nodes: Any, edges: Any) -> Optional[str]:
+    """Validate workflow DAG structure, node/edge caps, and bounded debate max_loops (1..5)."""
+    if not isinstance(nodes, list) or not isinstance(edges, list):
+        return 'Workflow nodes and edges must be lists'
+    if len(nodes) > _MAX_WORKFLOW_NODES:
+        return f'Workflow exceeds maximum allowed node count ({_MAX_WORKFLOW_NODES})'
+    if len(edges) > _MAX_WORKFLOW_EDGES:
+        return f'Workflow exceeds maximum allowed edge count ({_MAX_WORKFLOW_EDGES})'
+
+    for idx, node in enumerate(nodes):
+        if not isinstance(node, dict):
+            return f'nodes[{idx}] must be an object'
+        node_id = node.get('id')
+        if not isinstance(node_id, str) or not node_id.strip():
+            return f'nodes[{idx}].id must be a non-empty string'
+        node_data = node.get('data')
+        if node_data is not None and not isinstance(node_data, dict):
+            return f'nodes[{idx}].data must be an object'
+        if isinstance(node_data, dict) and 'max_loops' in node_data and node_data['max_loops'] is not None:
+            try:
+                ml = int(node_data['max_loops'])
+            except (TypeError, ValueError):
+                return f'nodes[{idx}].data.max_loops must be an integer'
+            if ml < _MIN_WORKFLOW_LOOPS or ml > _MAX_WORKFLOW_LOOPS:
+                return f'nodes[{idx}].data.max_loops must be between {_MIN_WORKFLOW_LOOPS} and {_MAX_WORKFLOW_LOOPS}'
+
+    for idx, edge in enumerate(edges):
+        if not isinstance(edge, dict):
+            return f'edges[{idx}] must be an object'
+        if not isinstance(edge.get('source'), str) or not isinstance(edge.get('target'), str):
+            return f'edges[{idx}] must include string source and target'
+    return None
+
+
+def _extract_workflow_project_ids(nodes: List[Dict[str, Any]], top_project_id: Any = None) -> List[str]:
+    """Collect all distinct non-empty project_id references across workflow payload and nodes."""
+    pids: List[str] = []
+    seen = set()
+    candidates = [top_project_id]
+    for node in nodes:
+        if isinstance(node, dict):
+            ndata = node.get('data')
+            if isinstance(ndata, dict):
+                candidates.append(ndata.get('project_id'))
+    for c in candidates:
+        if c is None:
+            continue
+        s = str(c).strip()
+        if s and s.lower() not in seen:
+            seen.add(s.lower())
+            pids.append(s)
+    return pids
+
 
 @bp.route('/api/agent/ecosystem-status', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def get_agent_ecosystem_status():
     project_id = request.args.get('project_id')
-    if not project_id:
-        return jsonify({'error': 'Missing project_id'}), 400
     try:
         from agent_playwright_automation import get_cross_agent_ecosystem_status
         status = get_cross_agent_ecosystem_status(project_id)
         return jsonify({'success': True, 'ecosystem': status})
     except Exception as e:
         logger.error(f"Error getting ecosystem status: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to load automation ecosystem status'}), 500
 
 
 @bp.route('/api/agent/automation-strategy', methods=['GET', 'POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def handle_automation_strategy():
     try:
         from agent_playwright_automation import get_saved_automation_strategy, analyze_requirement_automation_strategy
         if request.method == 'GET':
             project_id = request.args.get('project_id')
-            if not project_id:
-                return jsonify({'error': 'Missing project_id'}), 400
             saved = get_saved_automation_strategy(project_id)
             return jsonify({'success': True, 'strategy': saved})
 
-        data = request.get_json() or {}
+        data, err = _get_json_dict()
+        if err:
+            return err
         project_id = data.get('project_id')
-        custom_focus = data.get('custom_focus', '')
-        if not project_id:
-            return jsonify({'error': 'Missing project_id'}), 400
+        custom_focus = str(data.get('custom_focus') or '')[:4000]
 
         ok, result = analyze_requirement_automation_strategy(project_id, custom_focus=custom_focus)
         if ok:
             return jsonify({'success': True, 'strategy': result})
-        return jsonify({'error': result}), 500
+        return jsonify({'error': 'Failed to analyze automation strategy'}), 500
     except Exception as e:
         logger.error(f"Error in automation strategy endpoint: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to process automation strategy'}), 500
 
 
 @bp.route('/api/agent/project-testcases', methods=['GET', 'POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def handle_project_testcases():
     try:
         from agent_playwright_automation import get_or_extract_project_test_cases
@@ -72,96 +208,106 @@ def handle_project_testcases():
             project_id = request.args.get('project_id')
             force = request.args.get('force_refresh', 'false').lower() == 'true'
         else:
-            data = request.get_json() or {}
+            data, err = _get_json_dict()
+            if err:
+                return err
             project_id = data.get('project_id')
             force = bool(data.get('force_refresh', True))
-
-        if not project_id:
-            return jsonify({'error': 'Missing project_id'}), 400
 
         ok, result = get_or_extract_project_test_cases(project_id, force_refresh=force)
         if ok:
             return jsonify({'success': True, **result})
-        return jsonify({'error': result}), 500
+        return jsonify({'error': 'Failed to load project test cases'}), 500
     except Exception as e:
         logger.error(f"Error in project testcases endpoint: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to process project test cases'}), 500
 
 
 @bp.route('/api/agent/project-testcases/<tc_id>', methods=['PUT', 'DELETE'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def handle_single_project_testcase(tc_id):
     try:
         from agent_playwright_automation import update_project_test_case, delete_project_test_case
         if request.method == 'DELETE':
-            project_id = request.args.get('project_id') or (request.get_json(silent=True) or {}).get('project_id')
-            if not project_id:
-                return jsonify({'error': 'Missing project_id'}), 400
+            body = request.get_json(silent=True)
+            project_id = request.args.get('project_id') or (body.get('project_id') if isinstance(body, dict) else None)
             ok, res = delete_project_test_case(project_id, tc_id)
             if ok:
+                if isinstance(res, dict) and res.get('deleted') is False:
+                    return jsonify({'success': False, 'error': 'Test case not found', **res}), 404
                 return jsonify({'success': True, **res})
-            return jsonify({'error': res}), 400
+            return jsonify({'error': 'Failed to delete test case'}), 400
 
-        data = request.get_json(silent=True) or {}
+        data, err = _get_json_dict()
+        if err:
+            return err
         project_id = data.get('project_id')
-        if not project_id:
-            return jsonify({'error': 'Missing project_id'}), 400
         ok, res = update_project_test_case(project_id, tc_id, data)
         if ok:
             return jsonify({'success': True, **res})
-        return jsonify({'error': res}), 400
+        return jsonify({'error': 'Failed to update test case'}), 400
     except Exception as e:
         logger.error(f"Error updating/deleting testcase {tc_id}: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to update or delete test case'}), 500
 
 
 @bp.route('/api/agent/project-testcases/synthesize-data', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def handle_synthesize_smart_test_data():
     try:
         from agent_playwright_automation import synthesize_smart_test_data
-        data = request.get_json(silent=True) or {}
+        data, err = _get_json_dict()
+        if err:
+            return err
         project_id = data.get('project_id')
-        if not project_id:
-            return jsonify({'error': 'Missing project_id'}), 400
 
         ok, res = synthesize_smart_test_data(
             project_id=project_id,
-            web_elements=data.get('web_elements') or [],
-            target_url=data.get('target_url') or '',
-            custom_context=data.get('custom_context') or ''
+            web_elements=data.get('web_elements') if isinstance(data.get('web_elements'), list) else [],
+            target_url=str(data.get('target_url') or '')[:2048],
+            custom_context=str(data.get('custom_context') or '')[:4000],
         )
         if ok:
             return jsonify({'success': True, **res})
-        return jsonify({'error': res}), 400
+        return jsonify({'error': 'Failed to synthesize test data'}), 400
     except Exception as e:
         logger.error(f"Error synthesizing smart test data: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to synthesize smart test data'}), 500
 
 
 @bp.route('/api/agent/project-testcases/import', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def handle_import_testcases_dataset():
     try:
         from agent_playwright_automation import import_test_cases_dataset
-        data = request.get_json(silent=True) or {}
+        data, err = _get_json_dict()
+        if err:
+            return err
         project_id = data.get('project_id')
-        rows = data.get('rows') or []
+        rows = data.get('rows')
+        if not isinstance(rows, list):
+            return jsonify({'error': 'rows must be a list'}), 400
         replace_existing = bool(data.get('replace_existing', False))
-        if not project_id:
-            return jsonify({'error': 'Missing project_id'}), 400
 
         ok, res = import_test_cases_dataset(project_id, rows, replace_existing=replace_existing)
         if ok:
             return jsonify({'success': True, **res})
-        return jsonify({'error': res}), 400
+        return jsonify({'error': 'Failed to import test cases dataset'}), 400
     except Exception as e:
         logger.error(f"Error importing testcases dataset: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to import test cases dataset'}), 500
 
 
 @bp.route('/api/agent/autonomous-pipeline', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def handle_autonomous_qa_pipeline():
     """
     One-Click Autonomous Flow & Script Pipeline:
-    1. Explores live website via Playwright MCP (if url provided) & extracts DOM fields + locators
+    1. Explores live website via Playwright MCP (if url provided & SSRF-validated)
     2. Extracts/Refreshes System Test Cases & synthesizes realistic field-aware Test Data
     3. Runs Flow & Gap Alignment Analysis
     4. Generates Data-Driven Playwright TypeScript (.spec.ts) POM Suite
@@ -172,19 +318,27 @@ def handle_autonomous_qa_pipeline():
             synthesize_smart_test_data,
             playwright_mcp_interactive_play,
             generate_accurate_playwright_scripts,
+            validate_navigation_url,
         )
         from agent_3_alignment import run_alignment_analysis
 
-        data = request.get_json(silent=True) or {}
+        data, err = _get_json_dict()
+        if err:
+            return err
         project_id = data.get('project_id')
-        url = (data.get('url') or '').strip()
-        username = data.get('username', '')
-        password = data.get('password', '')
-        play_instructions = data.get('play_instructions', '')
-        browser_type = data.get('browser_type', 'chromium')
+        url = str(data.get('url') or '').strip()
+        username = str(data.get('username') or '')
+        password = str(data.get('password') or '')
+        play_instructions = str(data.get('play_instructions') or '')[:4000]
+        browser_type = str(data.get('browser_type') or 'chromium').strip().lower()
+        if browser_type not in ('chromium', 'firefox', 'webkit'):
+            browser_type = 'chromium'
 
-        if not project_id:
-            return jsonify({'error': 'กรุณาเลือกโครงการก่อนเริ่มทำงานอัตโนมัติ'}), 400
+        if url:
+            try:
+                url = validate_navigation_url(url)
+            except ValueError as url_err:
+                return jsonify({'error': str(url_err)}), 400
 
         # Step 1: Ensure Test Cases exist & synthesize initial Test Data
         ok_tc, tc_bundle = get_or_extract_project_test_cases(project_id, force_refresh=False)
@@ -232,14 +386,14 @@ def handle_autonomous_qa_pipeline():
         ok_gen, script_res = generate_accurate_playwright_scripts(
             project_id=project_id,
             mode=gen_mode,
-            selected_test_cases=[t for t in test_cases if t.get('selected', True)],
+            selected_test_cases=[t for t in test_cases if isinstance(t, dict) and t.get('selected', True)],
             web_state_file=web_state_file,
             recorded_actions=(web_state or {}).get('recorded_actions') or [],
             gap_analysis_data=alignment_report or {},
             target_url=url or 'http://localhost:5173',
         )
         if not ok_gen:
-            return jsonify({'error': script_res}), 500
+            return jsonify({'error': 'Failed to generate Playwright test scripts'}), 500
 
         return jsonify({
             'success': True,
@@ -251,120 +405,126 @@ def handle_autonomous_qa_pipeline():
         })
     except Exception as e:
         logger.error(f"Error in autonomous pipeline: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Autonomous QA pipeline execution failed'}), 500
 
 
-@bp.route('/api/agent/mcp-play-web', methods=['POST'])
-def mcp_play_web():
-    data = request.get_json() or {}
-    url = data.get('url')
+def _handle_mcp_play_web_impl(*, deprecated: bool = False):
+    data, err = _get_json_dict()
+    if err:
+        return err
+    raw_url = data.get('url')
     project_id = data.get('project_id')
-    username = data.get('username', '')
-    password = data.get('password', '')
-    play_instructions = data.get('play_instructions', '')
-    selected_test_cases = data.get('selected_test_cases', [])
-    browser_type = data.get('browser_type', 'chromium')
+    username = str(data.get('username') or '')
+    password = str(data.get('password') or '')
+    play_instructions = str(data.get('play_instructions') or '')[:4000]
+    selected_test_cases = data.get('selected_test_cases') if isinstance(data.get('selected_test_cases'), list) else []
+    browser_type = str(data.get('browser_type') or 'chromium').strip().lower()
+    if browser_type not in ('chromium', 'firefox', 'webkit'):
+        browser_type = 'chromium'
 
-    if not url:
+    if not raw_url or not isinstance(raw_url, str) or not raw_url.strip():
         return jsonify({'error': 'กรุณาระบุ Target URL'}), 400
 
     try:
-        from agent_playwright_automation import playwright_mcp_interactive_play
+        from agent_playwright_automation import playwright_mcp_interactive_play, validate_navigation_url
+        try:
+            safe_url = validate_navigation_url(raw_url)
+        except ValueError as url_err:
+            return jsonify({'error': str(url_err)}), 400
+
         success, result = playwright_mcp_interactive_play(
             project_id=project_id,
-            url=url,
+            url=safe_url,
             username=username,
             password=password,
             play_instructions=play_instructions,
             selected_test_cases=selected_test_cases,
-            browser_type=browser_type
+            browser_type=browser_type,
         )
-        if success:
-            return jsonify({
+        if success and isinstance(result, dict):
+            resp = jsonify({
                 'success': True,
                 'web_state': result['web_state'],
-                'file_saved': result['file_saved']
+                'file_saved': result['file_saved'],
             })
-        else:
-            return jsonify({'error': result}), 500
+            if deprecated:
+                resp.headers['Deprecation'] = 'true'
+                resp.headers['Link'] = '</api/agent/mcp-play-web>; rel="successor-version"'
+            return resp
+        return jsonify({'error': 'Web exploration failed'}), 500
     except Exception as e:
         logger.error(f"Error in Playwright MCP web play: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Playwright web exploration failed'}), 500
+
+
+@bp.route('/api/agent/mcp-play-web', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=False, validate_uuid=True)
+def mcp_play_web():
+    return _handle_mcp_play_web_impl(deprecated=False)
 
 
 @bp.route('/api/agent/explore', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=False, validate_uuid=True)
 def explore_web():
-    data = request.json or {}
-    url = data.get('url')
-    project_id = data.get('project_id')
-    username = data.get('username', '')
-    password = data.get('password', '')
-    play_instructions = data.get('play_instructions', '')
-    selected_test_cases = data.get('selected_test_cases', [])
-    browser_type = data.get('browser_type', 'chromium')
-    
-    if not url:
-        return jsonify({'error': 'Missing URL'}), 400
-        
-    try:
-        from agent_playwright_automation import playwright_mcp_interactive_play
-        success, result = playwright_mcp_interactive_play(
-            project_id=project_id,
-            url=url,
-            username=username,
-            password=password,
-            play_instructions=play_instructions,
-            selected_test_cases=selected_test_cases,
-            browser_type=browser_type
-        )
-        if success:
-            return jsonify({'success': True, 'web_state': result['web_state'], 'file_saved': result['file_saved']})
-        else:
-            return jsonify({'error': result}), 500
-            
-    except Exception as e:
-        logger.error(f"Error in web exploration: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+    """Deprecated alias for /api/agent/mcp-play-web."""
+    return _handle_mcp_play_web_impl(deprecated=True)
 
 
 @bp.route('/api/agent/align', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def align_requirements_and_web():
-    data = request.json or {}
+    data, err = _get_json_dict()
+    if err:
+        return err
     project_id = data.get('project_id')
     web_state_file = data.get('web_state_file')
-    
-    if not project_id:
-        return jsonify({'error': 'Missing project_id'}), 400
-        
+
+    if web_state_file is not None and web_state_file != '':
+        from agent_playwright_automation import resolve_web_state_file
+        try:
+            resolve_web_state_file(web_state_file, must_exist=False)
+        except ValueError as ws_err:
+            return jsonify({'error': str(ws_err)}), 400
+
     try:
         from agent_3_alignment import run_alignment_analysis
         success, result = run_alignment_analysis(project_id, web_state_file)
-        
         if success:
             return jsonify({'success': True, 'alignment_report': result})
-        else:
-            return jsonify({'error': result}), 500
-            
+        return jsonify({'error': result if isinstance(result, str) else 'Alignment analysis failed'}), 400
     except Exception as e:
         logger.error(f"Error in alignment analysis: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Alignment analysis failed'}), 500
 
 
 @bp.route('/api/agent/generate-test', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def generate_test_script():
-    data = request.json or {}
+    data, err = _get_json_dict()
+    if err:
+        return err
     project_id = data.get('project_id')
-    mode = data.get('mode', 'hybrid')
-    selected_test_cases = data.get('selected_test_cases', [])
-    selected_req_codes = data.get('selected_req_codes', [])
+    mode = str(data.get('mode') or 'hybrid').strip().lower()
+    if mode not in ('testcase', 'web_play', 'hybrid'):
+        mode = 'hybrid'
+    selected_test_cases = data.get('selected_test_cases') if isinstance(data.get('selected_test_cases'), list) else []
+    selected_req_codes = data.get('selected_req_codes') if isinstance(data.get('selected_req_codes'), list) else []
     web_state_file = data.get('web_state_file')
-    recorded_actions = data.get('recorded_actions', [])
-    gap_analysis_data = data.get('gap_analysis', {})
-    target_url = data.get('target_url', '')
-    
-    if not project_id:
-        return jsonify({'error': 'Missing project_id'}), 400
-        
+    recorded_actions = data.get('recorded_actions') if isinstance(data.get('recorded_actions'), list) else []
+    gap_analysis_data = data.get('gap_analysis') if isinstance(data.get('gap_analysis'), dict) else {}
+    target_url = str(data.get('target_url') or '').strip()[:2048]
+
+    if web_state_file is not None and web_state_file != '':
+        from agent_playwright_automation import resolve_web_state_file
+        try:
+            resolve_web_state_file(web_state_file, must_exist=False)
+        except ValueError as ws_err:
+            return jsonify({'error': str(ws_err)}), 400
+
     try:
         from agent_playwright_automation import generate_accurate_playwright_scripts
         success, result = generate_accurate_playwright_scripts(
@@ -375,54 +535,84 @@ def generate_test_script():
             web_state_file=web_state_file,
             recorded_actions=recorded_actions,
             gap_analysis_data=gap_analysis_data,
-            target_url=target_url
+            target_url=target_url,
         )
-        
         if success:
             return jsonify({'success': True, 'test_script': result})
-        else:
-            return jsonify({'error': result}), 500
-            
+        return jsonify({'error': 'Test script generation failed'}), 500
     except Exception as e:
         logger.error(f"Error in test generation: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Test script generation failed'}), 500
 
 
 @bp.route('/api/agent/save-test-code', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=False, validate_uuid=True)
 def save_test_code():
-    data = request.get_json() or {}
+    data, err = _get_json_dict()
+    if err:
+        return err
     filename = data.get('file_name')
     code = data.get('code', '')
-    if not filename:
+    if not filename or not isinstance(filename, str):
         return jsonify({'error': 'Missing file_name'}), 400
+    if not isinstance(code, str):
+        return jsonify({'error': 'code must be a string'}), 400
+
+    # Enforce project-level authorization on '<project_uuid>/<file>.spec.ts' paths too
+    inferred_pid = _extract_project_id_from_test_filename(filename)
+    if inferred_pid:
+        pid_err = check_project_access(inferred_pid, validate_uuid=True)
+        if pid_err is not None:
+            return pid_err
+
     try:
         from agent_5_test_runner import save_playwright_test_code
         ok, msg = save_playwright_test_code(filename, code)
         if ok:
             return jsonify({'success': True, 'message': msg})
-        return jsonify({'error': msg}), 500
+        return jsonify({'success': False, 'error': msg}), 400
     except Exception as e:
         logger.error(f"Error saving test code: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to save test code'}), 500
 
 
 @bp.route('/api/agent/run-test', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=False, validate_uuid=True)
 def run_test():
-    data = request.json or {}
+    data, err = _get_json_dict()
+    if err:
+        return err
     filename = data.get('file_name')
     project_id = data.get('project_id')
     code = data.get('code', '')
-    selected_test_cases = data.get('selected_test_cases', [])
-    recorded_actions = data.get('recorded_actions', [])
+    selected_test_cases = data.get('selected_test_cases') if isinstance(data.get('selected_test_cases'), list) else []
+    recorded_actions = data.get('recorded_actions') if isinstance(data.get('recorded_actions'), list) else []
     evaluate_accuracy = bool(data.get('evaluate_accuracy', True))
-    
-    if not filename:
+
+    if not filename or not isinstance(filename, str):
         return jsonify({'error': 'Missing file_name'}), 400
-        
+    if not isinstance(code, str):
+        return jsonify({'error': 'code must be a string'}), 400
+
+    inferred_pid = _extract_project_id_from_test_filename(filename)
+    if inferred_pid:
+        pid_err = check_project_access(inferred_pid, validate_uuid=True)
+        if pid_err is not None:
+            return pid_err
+
     try:
-        from agent_5_test_runner import run_playwright_test, save_playwright_test_code
+        from agent_5_test_runner import _resolve_test_file, run_playwright_test, save_playwright_test_code
+        try:
+            _resolve_test_file(filename)
+        except ValueError as path_err:
+            return jsonify({'success': False, 'error': str(path_err)}), 400
+
         if code and code.strip():
-            save_playwright_test_code(filename, code)
+            ok_save, save_msg = save_playwright_test_code(filename, code)
+            if not ok_save:
+                return jsonify({'success': False, 'error': save_msg}), 400
 
         success, output = run_playwright_test(filename)
 
@@ -437,37 +627,37 @@ def run_test():
                     test_output=output,
                     run_passed=success,
                     selected_test_cases=selected_test_cases,
-                    recorded_actions=recorded_actions
+                    recorded_actions=recorded_actions,
                 )
                 if ok_acc:
                     accuracy_report = acc_res
             except Exception as acc_err:
                 logger.warning(f"Accuracy evaluation note: {acc_err}")
-        
+
         return jsonify({
             'success': success,
             'output': output,
-            'accuracy_report': accuracy_report
+            'accuracy_report': accuracy_report,
         })
-            
     except Exception as e:
         logger.error(f"Error executing test: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to execute Playwright test'}), 500
 
 
 @bp.route('/api/agent/evaluate-automation-accuracy', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def evaluate_automation_accuracy():
-    data = request.get_json() or {}
+    data, err = _get_json_dict()
+    if err:
+        return err
     project_id = data.get('project_id')
-    filename = data.get('file_name', 'suite.spec.ts')
-    code = data.get('code', '')
-    test_output = data.get('test_output', '')
+    filename = str(data.get('file_name') or 'suite.spec.ts')[:255]
+    code = str(data.get('code') or '')[:200_000]
+    test_output = str(data.get('test_output') or '')[:50_000]
     run_passed = data.get('run_passed')
-    selected_test_cases = data.get('selected_test_cases', [])
-    recorded_actions = data.get('recorded_actions', [])
-
-    if not project_id:
-        return jsonify({'error': 'Missing project_id'}), 400
+    selected_test_cases = data.get('selected_test_cases') if isinstance(data.get('selected_test_cases'), list) else []
+    recorded_actions = data.get('recorded_actions') if isinstance(data.get('recorded_actions'), list) else []
 
     try:
         from agent_playwright_automation import evaluate_automation_business_and_flow_accuracy
@@ -478,137 +668,186 @@ def evaluate_automation_accuracy():
             test_output=test_output,
             run_passed=run_passed,
             selected_test_cases=selected_test_cases,
-            recorded_actions=recorded_actions
+            recorded_actions=recorded_actions,
         )
         if ok:
             return jsonify({'success': True, 'accuracy_report': report})
-        return jsonify({'error': report}), 500
+        return jsonify({'error': 'Failed to evaluate automation accuracy'}), 500
     except Exception as e:
         logger.error(f"Error evaluating automation accuracy: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to evaluate automation accuracy'}), 500
 
 
 @bp.route('/api/agent/map_test_card', methods=['POST'])
+@menu_required('qa_automate', 'qa_board', 'qa_analysis_diagram')
+@project_access_required(required=True, validate_uuid=True)
 def map_test_card():
     """
     Auto-maps a Trello card or sitemap screen to Target URL, matched Test Cases, and suggested Test Steps.
     """
-    data = request.json or {}
+    data, err = _get_json_dict()
+    if err:
+        return err
     project_id = data.get('project_id')
-    card_data = data.get('card_data') or {}
-    
-    if not project_id:
-        return jsonify({'error': 'project_id is required'}), 400
-        
+    card_data = data.get('card_data') if isinstance(data.get('card_data'), dict) else {}
+
     try:
         from agent_card_tester import resolve_card_test_mapping
         result = resolve_card_test_mapping(project_id, card_data)
         return jsonify(result)
     except Exception as e:
         logger.error(f"Error mapping test card: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to map test card'}), 500
 
 
 @bp.route('/api/agent/execute_test_card', methods=['POST'])
+@menu_required('qa_automate', 'qa_board', 'qa_analysis_diagram')
+@project_access_required(required=True, validate_uuid=True)
 def execute_test_card():
     """
     Executes customized Playwright browser test run and AI Gap analysis with verified test cases.
     """
-    data = request.json or {}
+    data, err = _get_json_dict()
+    if err:
+        return err
     project_id = data.get('project_id')
-    
-    if not project_id:
-        return jsonify({'error': 'project_id is required'}), 400
-        
+    raw_target_url = data.get('target_url')
+    if raw_target_url:
+        from agent_playwright_automation import validate_navigation_url
+        try:
+            validate_navigation_url(raw_target_url)
+        except ValueError as url_err:
+            return jsonify({'error': str(url_err)}), 400
+
     try:
         from agent_card_tester import execute_customized_test_run
         result = execute_customized_test_run(project_id, data)
+        if isinstance(result, dict) and result.get('success') is False:
+            return jsonify(result), 400
         return jsonify(result)
     except Exception as e:
         logger.error(f"Error executing test card: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to execute test card'}), 500
 
 
 @bp.route('/api/agent/test_runs', methods=['GET'])
+@menu_required('qa_automate', 'qa_board', 'qa_analysis_diagram')
+@project_access_required(required=True, validate_uuid=True)
 def get_test_runs():
     """
     Returns historical test runs for a project.
     """
     project_id = request.args.get('project_id')
-    limit = int(request.args.get('limit', 50))
-    
-    if not project_id:
-        return jsonify({'error': 'project_id is required'}), 400
-        
+    raw_limit = request.args.get('limit', '50')
+    try:
+        limit = int(raw_limit)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'limit must be an integer'}), 400
+    if limit < 1:
+        return jsonify({'error': 'limit must be >= 1'}), 400
+    limit = min(limit, 200)
+
     try:
         from agent_card_tester import get_project_test_runs
         runs = get_project_test_runs(project_id, limit)
         return jsonify({'success': True, 'test_runs': runs})
     except Exception as e:
         logger.error(f"Error getting test runs: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to load test runs'}), 500
 
 
 @bp.route('/api/agent/heal-test', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=False, validate_uuid=True)
 def heal_test():
-    data = request.json
+    data, err = _get_json_dict()
+    if err:
+        return err
     filename = data.get('file_name')
     test_output = data.get('test_output')
     original_code = data.get('original_code')
-    
-    if not filename or not test_output or not original_code:
+
+    if not isinstance(filename, str) or not filename.strip() or not isinstance(test_output, str) or not test_output.strip() or not isinstance(original_code, str) or not original_code.strip():
         return jsonify({'error': 'Missing required fields for self-healing'}), 400
-        
+
+    inferred_pid = _extract_project_id_from_test_filename(filename)
+    if inferred_pid:
+        pid_err = check_project_access(inferred_pid, validate_uuid=True)
+        if pid_err is not None:
+            return pid_err
+
     try:
-        from agent_5_test_runner import run_self_healing
+        from agent_5_test_runner import _resolve_test_file, run_self_healing
+        try:
+            _resolve_test_file(filename)
+        except ValueError as path_err:
+            return jsonify({'error': str(path_err)}), 400
+
         success, result = run_self_healing(filename, test_output, original_code)
-        
         if success:
             return jsonify({'success': True, 'healing_result': result})
-        else:
-            return jsonify({'error': result}), 500
-            
+        return jsonify({'error': 'Self-healing analysis failed'}), 500
     except Exception as e:
         logger.error(f"Error in self-healing: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Self-healing analysis failed'}), 500
 
 
 @bp.route('/api/agent/download-tests/<project_id>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
 def download_test_scripts(project_id):
     """
     Downloads all generated test scripts for a project as a ZIP file.
+    Strictly validates project_id as UUID and confines lookups inside PLAYWRIGHT_TESTS_DIR.
     """
-    import zipfile
-    import io
-    
+    if not is_valid_uuid(project_id):
+        return jsonify({'error': 'Invalid project_id format (UUID required)'}), 400
+    canonical_pid = str(uuid.UUID(project_id.strip()))
+
     try:
-        project_tests_dir = os.path.join(os.getcwd(), "tests", project_id)
-        if not os.path.exists(project_tests_dir):
+        from agent_5_test_runner import PLAYWRIGHT_TESTS_DIR
+        base_real = os.path.realpath(PLAYWRIGHT_TESTS_DIR)
+        project_tests_dir = os.path.realpath(os.path.join(base_real, canonical_pid))
+        if os.path.commonpath([base_real, project_tests_dir]) != base_real or project_tests_dir == base_real:
+            return jsonify({'error': 'Invalid project test directory'}), 400
+        if not os.path.isdir(project_tests_dir):
             return jsonify({'error': 'No test scripts found for this project.'}), 404
-            
+
         memory_file = io.BytesIO()
+        added_count = 0
         with zipfile.ZipFile(memory_file, 'w', zipfile.ZIP_DEFLATED) as zf:
-            for root, dirs, files in os.walk(project_tests_dir):
+            for root, _, files in os.walk(project_tests_dir):
                 for file in files:
                     if file.endswith('.ts'):
                         file_path = os.path.join(root, file)
-                        # Archive path relative to project dir
-                        archive_path = os.path.relpath(file_path, project_tests_dir)
-                        zf.write(file_path, archive_path)
-        
+                        if os.path.islink(file_path):
+                            continue
+                        real_file = os.path.realpath(file_path)
+                        if os.path.commonpath([project_tests_dir, real_file]) != project_tests_dir:
+                            continue
+                        archive_path = os.path.relpath(real_file, project_tests_dir)
+                        zf.write(real_file, archive_path)
+                        added_count += 1
+
+        if added_count == 0:
+            return jsonify({'error': 'No test scripts found for this project.'}), 404
+
         memory_file.seek(0)
         return send_file(
             memory_file,
-            download_name=f"test_automation_{project_id}.zip",
+            download_name=f"test_automation_{canonical_pid}.zip",
             as_attachment=True,
-            mimetype='application/zip'
+            mimetype='application/zip',
         )
     except Exception as e:
         logger.error(f"Error downloading tests: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to package test scripts'}), 500
 
 
 _BOT_TTS_CACHE: Dict[str, Tuple[bytes, str, str, str]] = {}
+_BOT_TTS_CACHE_BYTES = 0
+_BOT_TTS_CACHE_MAX_ITEMS = 120
+_BOT_TTS_CACHE_MAX_BYTES = 32 * 1024 * 1024  # 32 MB RAM cap per worker
 _BOT_TTS_LOCK = threading.Lock()
 _GEMINI_TTS_COOLDOWN_UNTIL = 0.0
 _TTS_DISK_CACHE_DIR = Path(BASE_DIR) / "cache" / "tts_cache"
@@ -633,6 +872,69 @@ _GEMINI_VOICE_DEFAULTS = {
     "security": ("Alnilam", "น้ำเสียงชายวัย 45 ปี ทุ้มหนักแน่น เด็ดขาด เข้มแข็ง น่าเชื่อถือแบบผู้พิทักษ์ความปลอดภัยระบบ"),
     "board_card": ("Kore", "น้ำเสียงผู้หญิงวัย 46 ปี สุขุม ฉะฉาน เป็นระเบียบ มั่นคง น่าเชื่อถือแบบผู้บริหารควบคุมภารกิจ"),
 }
+
+# Server-side allowlist for TTS voice styles (blocks prompt injection & cache-busting via freeform voiceStyle)
+_GEMINI_TTS_STYLE_PRESETS: Dict[str, str] = {
+    "default": _GEMINI_VOICE_DEFAULTS["bot"][1],
+    "friendly": "น้ำเสียงสุภาพ เป็นกันเอง อบอุ่น ชัดถ้อยชัดคำ จังหวะเป็นธรรมชาติ",
+    "professional": "น้ำเสียงมืออาชีพ สุขุม มั่นคง น่าเชื่อถือ พูดชัดเจน",
+    "calm": "น้ำเสียงนุ่มนวล ใจเย็น ฟังสบาย จังหวะเนิบช้าชัดเจน",
+    "energetic": "น้ำเสียงกระฉับกระเฉง สดใส ตื่นตัว และมีพลัง",
+    "authoritative": "น้ำเสียงทุ้มหนักแน่น เด็ดขาด มั่นใจ น่าเชื่อถือ",
+    **{k: v[1] for k, v in _GEMINI_VOICE_DEFAULTS.items()},
+}
+
+_GEMINI_TTS_ALLOWED_STYLE_TEXTS = {
+    v.strip(): k for k, v in _GEMINI_TTS_STYLE_PRESETS.items()
+}
+
+
+def _resolve_tts_voice_style(requested_style: Any, base_target: str) -> Tuple[str, str]:
+    """
+    Map client voiceStyle strictly onto server-side preset allowlist.
+    Returns (preset_id, safe_style_prompt_text). Never returns raw client text!
+    """
+    fallback_preset = base_target if base_target in _GEMINI_VOICE_DEFAULTS else "bot"
+    fallback_text = _GEMINI_VOICE_DEFAULTS[fallback_preset][1]
+
+    if not isinstance(requested_style, str):
+        return fallback_preset, fallback_text
+
+    cleaned = requested_style.strip()
+    if not cleaned:
+        return fallback_preset, fallback_text
+
+    low = cleaned.lower()
+    if low in _GEMINI_TTS_STYLE_PRESETS:
+        return low, _GEMINI_TTS_STYLE_PRESETS[low]
+
+    matched_preset = _GEMINI_TTS_ALLOWED_STYLE_TEXTS.get(cleaned)
+    if matched_preset:
+        return matched_preset, _GEMINI_TTS_STYLE_PRESETS[matched_preset]
+
+    return fallback_preset, fallback_text
+
+
+def _put_tts_mem_cache(key: str, entry: Tuple[bytes, str, str, str]) -> None:
+    """Insert an audio clip into _BOT_TTS_CACHE while enforcing item and byte caps."""
+    global _BOT_TTS_CACHE_BYTES
+    audio_len = len(entry[0] or b"")
+    if audio_len > _BOT_TTS_CACHE_MAX_BYTES:
+        return
+    with _BOT_TTS_LOCK:
+        old = _BOT_TTS_CACHE.pop(key, None)
+        if old is not None:
+            _BOT_TTS_CACHE_BYTES = max(0, _BOT_TTS_CACHE_BYTES - len(old[0] or b""))
+        while _BOT_TTS_CACHE and (
+            len(_BOT_TTS_CACHE) >= _BOT_TTS_CACHE_MAX_ITEMS
+            or (_BOT_TTS_CACHE_BYTES + audio_len) > _BOT_TTS_CACHE_MAX_BYTES
+        ):
+            oldest_key = next(iter(_BOT_TTS_CACHE))
+            removed = _BOT_TTS_CACHE.pop(oldest_key, None)
+            if removed is not None:
+                _BOT_TTS_CACHE_BYTES = max(0, _BOT_TTS_CACHE_BYTES - len(removed[0] or b""))
+        _BOT_TTS_CACHE[key] = entry
+        _BOT_TTS_CACHE_BYTES += audio_len
 
 
 _TTS_PHONETIC_MAP = [
@@ -764,19 +1066,16 @@ def _format_thai_time_match(match: re.Match) -> str:
 
 def _clean_bot_tts_text(raw: str) -> str:
     txt = str(raw or "")
-    # Remove code fences, URLs, and markdown wrappers cleanly
     txt = re.sub(r"```[\s\S]*?```", " ", txt)
     txt = re.sub(r"`([^`]+)`", r" \1 ", txt)
     txt = re.sub(r"\*\*([^*]+)\*\*", r"\1", txt)
     txt = re.sub(r"\[([^\]]+)\]", r" \1 ", txt)
     txt = re.sub(r"https?://\S+", " ", txt)
 
-    # Convert line breaks & numbered/bullet lists into smooth spoken breathing pauses
     txt = re.sub(r"(?m)^\s*[-*•▪►▸●]\s*", ", ", txt)
     txt = re.sub(r"(?m)^\s*\d+[\.\)]\s+", ", ", txt)
     txt = re.sub(r"\n+", ", ", txt)
 
-    # Natural spoken Thai formats for titles, clock times, connectors & percentages
     txt = re.sub(r"ดร\.\s*", "ดอกเตอร์ ", txt)
     txt = re.sub(r"\b(\d{1,2})[:\.](\d{2})\s*น\.?", _format_thai_time_match, txt)
     txt = re.sub(r"\b(\d{1,2}):(\d{2})\b", _format_thai_time_match, txt)
@@ -786,27 +1085,15 @@ def _clean_bot_tts_text(raw: str) -> str:
     txt = re.sub(r"\s*[—–|:]\s*", ", ", txt)
     txt = re.sub(r"\.\.\.+|…", ", ", txt)
 
-    # Apply natural Thai phonetic pronunciation map so mixed Thai-English flows effortlessly
     for pattern, repl in _TTS_PHONETIC_MAP:
         txt = re.sub(pattern, repl, txt, flags=re.IGNORECASE)
 
-    # Replace remaining word slashes cleanly
     txt = re.sub(r"(?<=[\u0E00-\u0E7Fa-zA-Z])\s*/\s*(?=[\u0E00-\u0E7Fa-zA-Z])", " หรือ ", txt)
-
-    # Smooth sentence pauses after ! / ? when followed by another clause
     txt = re.sub(r"[!！?？]+\s+(?=[^\s])", ", ", txt)
-
-    # Strip emojis & noisy punctuation while keeping commas for smooth breathing pauses
     txt = re.sub(r"[^\u0E00-\u0E7Fa-zA-Z0-9\s,!?]", " ", txt)
-
-    # Ensure crisp spacing between any remaining Thai <-> English transitions
     txt = re.sub(r"(?<=[\u0E00-\u0E7F])(?=[A-Za-z])", " ", txt)
     txt = re.sub(r"(?<=[A-Za-z])(?=[\u0E00-\u0E7F])", " ", txt)
-
-    # Insert gentle natural breath pause after polite Thai sentence endings followed by a new clause
     txt = re.sub(r"(นะครับ|นะคะ|ครับผม|ครับ|ค่ะ)\s+(?=[^\s,!?\.\d])", r"\1, ", txt)
-
-    # Collapse redundant commas & whitespace
     txt = re.sub(r"\s*,\s*(?:,\s*)+", ", ", txt)
     txt = re.sub(r"\s*,\s*", ", ", txt)
     txt = re.sub(r"^\s*[,!?]+\s*", "", txt)
@@ -815,21 +1102,75 @@ def _clean_bot_tts_text(raw: str) -> str:
 
 
 @bp.route('/api/qa/companion-chat', methods=['POST'])
+@menu_required('master_agent')
 def api_qa_companion_chat():
-    """Natural conversational chat for 3D Spectra Bot & the 8 Dr. Scientists (everyday chat + QA help + live clock)."""
-    try:
-        data = request.get_json(silent=True) or {}
-        messages = data.get('messages') or []
-        persona = data.get('persona') or {}
-        if not messages:
-            return jsonify({'error': 'messages field is required'}), 400
+    """Natural conversational chat for 3D Spectra Bot & the 8 Dr. Scientists (strictly excluded from Admin role)."""
+    data, err = _get_json_dict()
+    if err:
+        return err
 
+    messages, msg_err = _validate_chat_messages(data.get('messages'))
+    if msg_err:
+        return jsonify({'error': msg_err}), 400
+
+    persona_raw = data.get('persona')
+    if persona_raw is not None and not isinstance(persona_raw, dict):
+        return jsonify({'error': 'persona must be an object'}), 400
+    persona = persona_raw if isinstance(persona_raw, dict) else {}
+
+    raw_persona_id = data.get('persona_id')
+    if not raw_persona_id:
+        raw_persona_id = persona.get('id') or persona.get('targetId') or persona.get('persona_id') or persona.get('name')
+    persona_id = str(raw_persona_id).strip()[:80] if raw_persona_id is not None and str(raw_persona_id).strip() else None
+
+    active_agents = data.get('active_agents')
+    if active_agents is None:
+        active_agents = persona.get('active_agents')
+    if isinstance(active_agents, list):
+        active_agents = [str(a).strip()[:64] for a in active_agents[:16] if str(a).strip()]
+    elif isinstance(active_agents, str):
+        active_agents = active_agents.strip()[:300]
+    else:
+        active_agents = None
+
+    try:
         from orchestrator.master_agent import MasterAgent
-        response_text = MasterAgent.run_companion(messages, persona)
-        return jsonify({'success': True, 'response': response_text})
+        run_fn = MasterAgent.run_companion
+        sig = inspect.signature(run_fn)
+        params = sig.parameters
+        if 'persona_id' in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            result = run_fn(
+                messages,
+                persona=persona,
+                persona_id=persona_id,
+                active_agents=active_agents,
+            )
+        else:
+            result = run_fn(messages, persona)
+
+        if isinstance(result, dict):
+            ok = bool(result.get('success', True))
+            resp_body: Dict[str, Any] = {
+                'success': ok,
+                'response': str(result.get('response') or ''),
+                'persona_id': result.get('persona_id') or persona_id,
+                'fallback': bool(result.get('fallback', not ok)),
+            }
+            if not ok:
+                resp_body['fallback'] = True
+                resp_body['error'] = str(result.get('error') or 'Companion chat service temporarily unavailable')
+                return jsonify(resp_body), 503
+            return jsonify(resp_body), 200
+
+        return jsonify({
+            'success': True,
+            'response': str(result or ''),
+            'persona_id': persona_id,
+            'fallback': False,
+        }), 200
     except Exception as e:
         logger.error(f"Error in api_qa_companion_chat: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'success': False, 'error': 'Companion chat request failed', 'fallback': True}), 500
 
 
 def _clean_gemini_tts_text(raw: str) -> str:
@@ -841,12 +1182,10 @@ def _clean_gemini_tts_text(raw: str) -> str:
     txt = re.sub(r"\[([^\]]+)\]", r" \1 ", txt)
     txt = re.sub(r"https?://\S+", " ", txt)
 
-    # Convert lists and newlines into clean pauses
     txt = re.sub(r"(?m)^\s*[-*•▪►▸●]\s*", ", ", txt)
     txt = re.sub(r"(?m)^\s*\d+[\.\)]\s+", ", ", txt)
     txt = re.sub(r"\n+", ", ", txt)
 
-    # Natural spoken Thai formats for titles, clock times, years & symbols
     txt = re.sub(r"ดร\.\s*", "ดอกเตอร์ ", txt)
     txt = re.sub(r"\b(\d{1,2})[:\.](\d{2})\s*น\.?", _format_thai_time_match, txt)
     txt = re.sub(r"\b(\d{1,2}):(\d{2})\b", _format_thai_time_match, txt)
@@ -859,7 +1198,6 @@ def _clean_gemini_tts_text(raw: str) -> str:
     txt = re.sub(r"\s*[—–|:]\s*", ", ", txt)
     txt = re.sub(r"\.\.\.+|…", ", ", txt)
 
-    # Strip emojis & noisy punctuation while keeping commas, periods, ? and !
     txt = re.sub(r"[^\u0E00-\u0E7Fa-zA-Z0-9\s,\.!\?-]", " ", txt)
     txt = re.sub(r"(นะครับ|นะคะ|ครับผม|ครับ|ค่ะ)\s+(?=[^\s,!?\.\d])", r"\1, ", txt)
     txt = re.sub(r"\s*,\s*(?:,\s*)+", ", ", txt)
@@ -895,28 +1233,47 @@ def _read_tts_disk_cache(key_str: str) -> bytes:
 
 
 def _write_tts_disk_cache(key_str: str, wav_bytes: bytes) -> None:
+    """Atomically write WAV bytes to disk cache via temp file + os.replace, with TOCTOU-safe eviction."""
+    tmp_path: Optional[Path] = None
     try:
         _TTS_DISK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         path = _tts_disk_cache_path(key_str)
-        path.write_bytes(wav_bytes)
-        # Keep persistent cache bounded to 200 most recent clips
-        files = list(_TTS_DISK_CACHE_DIR.glob("*.wav"))
-        if len(files) > 200:
-            files.sort(key=lambda p: p.stat().st_mtime)
-            for stale in files[:-180]:
+        tmp_path = _TTS_DISK_CACHE_DIR / f".{path.stem}.{uuid.uuid4().hex[:8]}.tmp"
+        tmp_path.write_bytes(wav_bytes)
+        os.replace(str(tmp_path), str(path))
+        tmp_path = None
+
+        # Keep persistent cache bounded to 200 most recent clips (TOCTOU-safe stat)
+        stamped: List[Tuple[float, Path]] = []
+        for p in _TTS_DISK_CACHE_DIR.glob("*.wav"):
+            try:
+                stamped.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        if len(stamped) > 200:
+            stamped.sort(key=lambda item: item[0])
+            for _, stale in stamped[:-180]:
                 try:
-                    stale.unlink()
-                except Exception:
+                    stale.unlink(missing_ok=True)
+                except OSError:
                     pass
     except Exception as cache_err:
         logger.debug(f"TTS disk cache write skipped: {cache_err}")
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _synthesize_gemini_tts(text: str, voice_name: str, style_hint: str) -> Tuple[bytes, str]:
     """Synthesize multi-speaker Thai/English voice using Gemini 2.5 Flash Preview TTS."""
     global _GEMINI_TTS_COOLDOWN_UNTIL
     now = time.time()
-    if now < _GEMINI_TTS_COOLDOWN_UNTIL:
+    with _BOT_TTS_LOCK:
+        cooldown_until = _GEMINI_TTS_COOLDOWN_UNTIL
+    if now < cooldown_until:
         raise RuntimeError("Gemini TTS in brief rate-limit cooldown")
 
     from ocr_engine import get_all_api_keys, _get_gemini_client
@@ -935,28 +1292,38 @@ def _synthesize_gemini_tts(text: str, voice_name: str, style_hint: str) -> Tuple
 
     last_err = None
     all_rate_limited = True
-    for key_idx in range(len(keys)):
+    deadline = time.time() + 14.0  # Stay within frontend's 18s AbortController timeout
+    max_attempts = min(len(keys), 2)
+
+    for key_idx in range(max_attempts):
+        remaining = deadline - time.time()
+        if remaining <= 1.0:
+            break
+        per_call_sec = min(12.0, remaining)
         try:
             client = _get_gemini_client(key_idx)
 
-            def _call_api():
+            def _call_api(timeout_ms: int = int(per_call_sec * 1000)):
+                cfg_kwargs: Dict[str, Any] = {
+                    'response_modalities': ["AUDIO"],
+                    'speech_config': types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                                voice_name=voice_name
+                            )
+                        )
+                    ),
+                }
+                if hasattr(types, 'HttpOptions'):
+                    cfg_kwargs['http_options'] = types.HttpOptions(timeout=timeout_ms)
                 return client.models.generate_content(
                     model=tts_model,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_modalities=["AUDIO"],
-                        speech_config=types.SpeechConfig(
-                            voice_config=types.VoiceConfig(
-                                prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                    voice_name=voice_name
-                                )
-                            )
-                        ),
-                    ),
+                    config=types.GenerateContentConfig(**cfg_kwargs),
                 )
 
             future = _TTS_EXECUTOR.submit(_call_api)
-            response = future.result(timeout=15.0)
+            response = future.result(timeout=per_call_sec + 1.0)
 
             candidates = getattr(response, 'candidates', None) or []
             audio_part = None
@@ -982,7 +1349,6 @@ def _synthesize_gemini_tts(text: str, voice_name: str, style_hint: str) -> Tuple
 
             raw_audio = audio_part.data
             if isinstance(raw_audio, str):
-                import base64
                 raw_audio = base64.b64decode(raw_audio)
             mime_raw = str(getattr(audio_part, 'mime_type', '') or '').lower()
 
@@ -1008,15 +1374,20 @@ def _synthesize_gemini_tts(text: str, voice_name: str, style_hint: str) -> Tuple
             logger.warning(f"Gemini TTS error on key #{key_idx} ({voice_name}): {err}")
 
     if all_rate_limited and last_err is not None:
-        _GEMINI_TTS_COOLDOWN_UNTIL = time.time() + 20.0
+        with _BOT_TTS_LOCK:
+            _GEMINI_TTS_COOLDOWN_UNTIL = time.time() + 20.0
     raise RuntimeError(f"Gemini TTS failed: {last_err}")
 
 
 @bp.route('/api/qa/bot-tts', methods=['POST'])
+@menu_required('master_agent')
 def api_qa_bot_tts():
     """Synthesize distinct multi-character Thai/English voices via Gemini 2.5 Flash TTS with RAM+Disk cache and Edge/gTTS fallback."""
+    data, err = _get_json_dict()
+    if err:
+        return err
+
     try:
-        data = request.get_json(silent=True) or {}
         raw_text = str(data.get('text', '') or '')
         gemini_text = _clean_gemini_tts_text(raw_text)
         fallback_cleaned = _clean_bot_tts_text(raw_text)
@@ -1025,7 +1396,7 @@ def api_qa_bot_tts():
 
         target_id = str(data.get('targetId') or 'bot').strip().lower()
         base_target = target_id.replace('profile:', '', 1)
-        default_gem_voice, default_style = _GEMINI_VOICE_DEFAULTS.get(
+        default_gem_voice, _ = _GEMINI_VOICE_DEFAULTS.get(
             base_target, _GEMINI_VOICE_DEFAULTS['bot']
         )
 
@@ -1035,7 +1406,8 @@ def api_qa_bot_tts():
             if requested_gem_voice in _GEMINI_TTS_ALLOWED_VOICES
             else default_gem_voice
         )
-        voice_style = str(data.get('voiceStyle') or default_style).strip()[:240]
+        # Strict server-side preset allowlist (never inject arbitrary client voiceStyle text!)
+        style_preset_id, voice_style = _resolve_tts_voice_style(data.get('voiceStyle'), base_target)
 
         gender = str(data.get('gender') or '').strip().lower()
         voice = str(data.get('voice') or 'th-TH-NiwatNeural').strip()
@@ -1050,7 +1422,7 @@ def api_qa_bot_tts():
         if not re.match(r'^[+-]?\d{1,3}Hz$', pitch):
             pitch = '-6Hz'
 
-        gemini_cache_key = f"G25|{gemini_voice}|{voice_style}|{gemini_text}"
+        gemini_cache_key = f"G25|{gemini_voice}|{style_preset_id}|{gemini_text}"
 
         # 1. Check In-Memory Cache (Instant < 2ms)
         with _BOT_TTS_LOCK:
@@ -1071,10 +1443,7 @@ def api_qa_bot_tts():
         # 2. Check Persistent Disk Cache for Gemini Studio WAV (< 5ms across restarts)
         disk_hit = _read_tts_disk_cache(gemini_cache_key)
         if disk_hit:
-            with _BOT_TTS_LOCK:
-                if len(_BOT_TTS_CACHE) >= 120:
-                    _BOT_TTS_CACHE.pop(next(iter(_BOT_TTS_CACHE)), None)
-                _BOT_TTS_CACHE[gemini_cache_key] = (disk_hit, 'audio/wav', 'gemini-2.5-flash-preview-tts', gemini_voice)
+            _put_tts_mem_cache(gemini_cache_key, (disk_hit, 'audio/wav', 'gemini-2.5-flash-preview-tts', gemini_voice))
             return Response(
                 disk_hit,
                 mimetype='audio/wav',
@@ -1090,15 +1459,10 @@ def api_qa_bot_tts():
         try:
             audio_bytes, audio_mime = _synthesize_gemini_tts(gemini_text, gemini_voice, voice_style)
             if audio_bytes:
-                with _BOT_TTS_LOCK:
-                    if len(_BOT_TTS_CACHE) >= 120:
-                        _BOT_TTS_CACHE.pop(next(iter(_BOT_TTS_CACHE)), None)
-                    _BOT_TTS_CACHE[gemini_cache_key] = (
-                        audio_bytes,
-                        audio_mime,
-                        'gemini-2.5-flash-preview-tts',
-                        gemini_voice,
-                    )
+                _put_tts_mem_cache(
+                    gemini_cache_key,
+                    (audio_bytes, audio_mime, 'gemini-2.5-flash-preview-tts', gemini_voice),
+                )
                 if audio_mime == 'audio/wav':
                     _write_tts_disk_cache(gemini_cache_key, audio_bytes)
                 return Response(
@@ -1138,7 +1502,7 @@ def api_qa_bot_tts():
         def _synth_gtts() -> bytes:
             from gtts import gTTS
             buf = io.BytesIO()
-            gTTS(fallback_cleaned, lang='th').write_to_fp(buf)
+            gTTS(fallback_cleaned, lang='th', timeout=8).write_to_fp(buf)
             return buf.getvalue()
 
         def _synth_edge(target_voice: str) -> bytes:
@@ -1179,10 +1543,7 @@ def api_qa_bot_tts():
         if not audio_bytes:
             return jsonify({'error': 'TTS synthesis returned empty audio'}), 502
 
-        with _BOT_TTS_LOCK:
-            if len(_BOT_TTS_CACHE) >= 120:
-                _BOT_TTS_CACHE.pop(next(iter(_BOT_TTS_CACHE)), None)
-            _BOT_TTS_CACHE[fallback_key] = (audio_bytes, 'audio/mpeg', engine_used, voice_used)
+        _put_tts_mem_cache(fallback_key, (audio_bytes, 'audio/mpeg', engine_used, voice_used))
 
         return Response(
             audio_bytes,
@@ -1196,133 +1557,413 @@ def api_qa_bot_tts():
         )
     except Exception as e:
         logger.error(f"Error in api_qa_bot_tts: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'TTS synthesis failed'}), 500
 
 
 @bp.route('/api/qa/master', methods=['POST'])
+@menu_required('master_agent')
 def api_qa_master():
+    """
+    Master Agent orchestration endpoint (strictly excluded from Admin role).
+    Accepts { messages, project_id?, target_agents?, dispatch_mode?, input_source? }
+    and returns structured Tool/KB/Sub-Agent dispatch metadata.
+    """
+    data, err = _get_json_dict()
+    if err:
+        return err
+
+    messages, msg_err = _validate_chat_messages(data.get('messages'))
+    if msg_err:
+        return jsonify({'error': msg_err}), 400
+
+    payload = get_request_user_payload() or {}
+    project_id = data.get('project_id')
+    if project_id is not None:
+        project_id = str(project_id).strip() or None
+    if project_id:
+        pid_err = check_project_access(project_id, payload=payload)
+        if pid_err is not None:
+            return pid_err
+
+    raw_target_agents = data.get('target_agents')
+    target_agents: Optional[List[str]] = None
+    if raw_target_agents is not None:
+        if not isinstance(raw_target_agents, list):
+            return jsonify({'error': 'target_agents must be a list of agent identifiers'}), 400
+        target_agents = [str(a).strip()[:64] for a in raw_target_agents[:12] if str(a).strip()]
+
+    dispatch_mode = str(data.get('dispatch_mode') or 'auto').strip().lower()
+    if dispatch_mode not in ('auto', 'manual'):
+        return jsonify({'error': "dispatch_mode must be 'auto' or 'manual'"}), 400
+
+    input_source = str(data.get('input_source') or 'chat').strip()[:64] or 'chat'
+    user_context = _build_user_context(payload)
+
     try:
-        data = request.get_json()
-        if not data or 'messages' not in data:
-            return jsonify({'error': 'messages field is required'}), 400
-        
-        messages = data['messages']
         from orchestrator.master_agent import MasterAgent
-        response_text = MasterAgent.run(messages)
-        
-        return jsonify({'success': True, 'response': response_text})
+        run_fn = MasterAgent.run
+        sig = inspect.signature(run_fn)
+        params = sig.parameters
+        if 'project_id' in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            result = run_fn(
+                messages,
+                project_id=project_id,
+                target_agents=target_agents,
+                dispatch_mode=dispatch_mode,
+                input_source=input_source,
+                user_context=user_context,
+            )
+        else:
+            result = run_fn(messages)
+
+        if isinstance(result, dict):
+            ok = bool(result.get('success', True))
+            dispatched = result.get('dispatched_agents') if isinstance(result.get('dispatched_agents'), list) else []
+            tools_used = result.get('tools_used') if isinstance(result.get('tools_used'), list) else []
+            kb_sources = result.get('kb_sources') if isinstance(result.get('kb_sources'), list) else []
+            resp_body: Dict[str, Any] = {
+                'success': ok,
+                'response': str(result.get('response') or ''),
+                'dispatched_agents': dispatched,
+                'tools_used': tools_used,
+                'kb_sources': kb_sources,
+                'fallback': bool(result.get('fallback', not ok)),
+            }
+            if not ok:
+                resp_body['fallback'] = True
+                resp_body['error'] = str(result.get('error') or 'Master Agent upstream service unavailable')
+                return jsonify(resp_body), 503
+            return jsonify(resp_body), 200
+
+        return jsonify({
+            'success': True,
+            'response': str(result or ''),
+            'dispatched_agents': [],
+            'tools_used': [],
+            'kb_sources': [],
+            'fallback': False,
+        }), 200
     except Exception as e:
         logger.error(f"Error in api_qa_master: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({
+            'success': False,
+            'response': '',
+            'dispatched_agents': [],
+            'tools_used': [],
+            'kb_sources': [],
+            'fallback': True,
+            'error': 'Master Agent request failed',
+        }), 500
 
 
 @bp.route('/api/workflow/execute', methods=['POST'])
+@menu_required('workflow_builder')
 def api_workflow_execute():
+    data, err = _get_json_dict()
+    if err:
+        return err
+    if 'nodes' not in data or 'edges' not in data:
+        return jsonify({'error': 'Invalid workflow graph'}), 400
+
+    nodes = data['nodes']
+    edges = data['edges']
+    graph_err = _validate_workflow_graph_limits(nodes, edges)
+    if graph_err:
+        return jsonify({'error': graph_err}), 400
+
+    payload = get_request_user_payload() or {}
+    for pid in _extract_workflow_project_ids(nodes, data.get('project_id')):
+        pid_err = check_project_access(pid, payload=payload)
+        if pid_err is not None:
+            return pid_err
+
     try:
-        data = request.get_json()
-        if not data or 'nodes' not in data or 'edges' not in data:
-            return jsonify({'error': 'Invalid workflow graph'}), 400
-        
         from orchestrator.workflow_engine import run_workflow
-        result = run_workflow(data['nodes'], data['edges'])
-        
-        return jsonify({'success': True, 'result': result})
+        result = run_workflow(nodes, edges)
+
+        if isinstance(result, dict):
+            wf_success = result.get('success')
+            wf_status = str(result.get('status') or '').strip().lower()
+            if wf_success is False or wf_status in ('failed', 'error', 'invalid'):
+                wf_error = str(result.get('error') or 'Workflow execution failed')
+                is_validation_err = (
+                    wf_status == 'invalid'
+                    or 'cycle' in wf_error.lower()
+                    or 'invalid' in wf_error.lower()
+                )
+                status_code = 422 if is_validation_err else 500
+                return jsonify({
+                    'success': False,
+                    'error': wf_error,
+                    'result': result,
+                }), status_code
+
+        return jsonify({'success': True, 'result': result}), 200
+    except ValueError as ve:
+        return jsonify({'success': False, 'error': str(ve)}), 422
     except Exception as e:
         logger.error(f"Error in workflow execute: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'success': False, 'error': 'Workflow execution failed'}), 500
 
 
 _WORKFLOWS_TABLE_ENSURED = False
+_WORKFLOWS_TABLE_LOCK = threading.Lock()
 
 
 def _ensure_workflows_table(cursor, conn):
     global _WORKFLOWS_TABLE_ENSURED
     if _WORKFLOWS_TABLE_ENSURED:
         return
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS workflows (
-            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-            name VARCHAR(255) NOT NULL,
-            description TEXT,
-            nodes JSONB NOT NULL DEFAULT '[]'::jsonb,
-            edges JSONB NOT NULL DEFAULT '[]'::jsonb,
-            project_id VARCHAR(255),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );
-        ALTER TABLE workflows ADD COLUMN IF NOT EXISTS project_id VARCHAR(255);
-    """)
-    conn.commit()
-    _WORKFLOWS_TABLE_ENSURED = True
+    with _WORKFLOWS_TABLE_LOCK:
+        if _WORKFLOWS_TABLE_ENSURED:
+            return
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS workflows (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                name VARCHAR(255) NOT NULL,
+                description TEXT,
+                nodes JSONB NOT NULL DEFAULT '[]'::jsonb,
+                edges JSONB NOT NULL DEFAULT '[]'::jsonb,
+                project_id VARCHAR(255),
+                created_by VARCHAR(120),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            ALTER TABLE workflows ADD COLUMN IF NOT EXISTS project_id VARCHAR(255);
+            ALTER TABLE workflows ADD COLUMN IF NOT EXISTS created_by VARCHAR(120);
+        """)
+        conn.commit()
+        _WORKFLOWS_TABLE_ENSURED = True
 
 
 @bp.route('/api/workflows', methods=['GET', 'POST'])
+@menu_required('workflow_builder')
 def api_workflows():
+    payload = get_request_user_payload() or {}
+    auth_projects = get_authorized_project_ids(payload)
+
+    if request.method == 'GET':
+        project_id = (request.args.get('project_id') or '').strip()
+        if project_id:
+            pid_err = check_project_access(project_id, payload=payload)
+            if pid_err is not None:
+                return pid_err
+        elif auth_projects is not None and len(auth_projects) == 0:
+            return jsonify({'success': True, 'workflows': []}), 200
+
+    post_data: Optional[Dict[str, Any]] = None
+    if request.method == 'POST':
+        post_data, err = _get_json_dict()
+        if err:
+            return err
+        nodes = post_data.get('nodes', [])
+        edges = post_data.get('edges', [])
+        graph_err = _validate_workflow_graph_limits(nodes, edges)
+        if graph_err:
+            return jsonify({'error': graph_err}), 400
+        wf_project_id = str(post_data.get('project_id') or '').strip() or None
+        if wf_project_id:
+            pid_err = check_project_access(wf_project_id, payload=payload)
+            if pid_err is not None:
+                return pid_err
+        elif auth_projects is not None:
+            return jsonify({'error': 'project_id is required for project-scoped users'}), 400
+        for ref_pid in _extract_workflow_project_ids(nodes, wf_project_id):
+            pid_err = check_project_access(ref_pid, payload=payload)
+            if pid_err is not None:
+                return pid_err
+
     from db_ingestion import get_db_connection
-    conn = get_db_connection()
-    if not conn:
-        return jsonify({'error': 'Database connection failed'}), 500
+    conn = None
+    cursor = None
     try:
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({'error': 'Database connection failed'}), 500
         cursor = conn.cursor()
         _ensure_workflows_table(cursor, conn)
+
         if request.method == 'GET':
-            project_id = request.args.get('project_id')
+            project_id = (request.args.get('project_id') or '').strip()
             if project_id:
-                cursor.execute("SELECT id, name, description, nodes, edges, updated_at FROM workflows WHERE project_id = %s ORDER BY updated_at DESC", (project_id,))
+                cursor.execute(
+                    "SELECT id, name, description, nodes, edges, project_id, updated_at "
+                    "FROM workflows WHERE project_id = %s ORDER BY updated_at DESC",
+                    (project_id,),
+                )
+            elif auth_projects is None:
+                cursor.execute(
+                    "SELECT id, name, description, nodes, edges, project_id, updated_at "
+                    "FROM workflows ORDER BY updated_at DESC"
+                )
             else:
-                cursor.execute("SELECT id, name, description, nodes, edges, updated_at FROM workflows ORDER BY updated_at DESC")
-            workflows = [{"id": str(r[0]), "name": r[1], "description": r[2], "nodes": r[3], "edges": r[4], "updated_at": r[5].isoformat() if r[5] else None} for r in cursor.fetchall()]
+                cursor.execute(
+                    "SELECT id, name, description, nodes, edges, project_id, updated_at "
+                    "FROM workflows WHERE project_id = ANY(%s) ORDER BY updated_at DESC",
+                    (auth_projects,),
+                )
+            workflows = [
+                {
+                    "id": str(r[0]),
+                    "name": r[1],
+                    "description": r[2],
+                    "nodes": r[3],
+                    "edges": r[4],
+                    "project_id": r[5],
+                    "updated_at": r[6].isoformat() if r[6] else None,
+                }
+                for r in cursor.fetchall()
+            ]
             return jsonify({'success': True, 'workflows': workflows})
-        elif request.method == 'POST':
-            d = request.get_json()
-            cursor.execute(
-                "INSERT INTO workflows (name, description, nodes, edges, project_id) VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                (d.get('name', 'Untitled'), d.get('description', ''), json.dumps(d.get('nodes', [])), json.dumps(d.get('edges', [])), d.get('project_id'))
-            )
-            wf_id = cursor.fetchone()[0]
-            conn.commit()
-            return jsonify({'success': True, 'id': str(wf_id)})
+
+        # POST
+        assert post_data is not None
+        wf_name = str(post_data.get('name') or 'Untitled').strip()[:255] or 'Untitled'
+        wf_desc = str(post_data.get('description') or '')
+        wf_nodes = post_data.get('nodes', [])
+        wf_edges = post_data.get('edges', [])
+        wf_project_id = str(post_data.get('project_id') or '').strip() or None
+        created_by = str(payload.get('user') or '')[:120]
+
+        cursor.execute(
+            "INSERT INTO workflows (name, description, nodes, edges, project_id, created_by) "
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (wf_name, wf_desc, json.dumps(wf_nodes), json.dumps(wf_edges), wf_project_id, created_by),
+        )
+        wf_id = cursor.fetchone()[0]
+        conn.commit()
+        return jsonify({'success': True, 'id': str(wf_id)}), 201
     except Exception as e:
         logger.error(f"Error in api_workflows: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        return jsonify({'error': 'Failed to process workflows request'}), 500
     finally:
-        try:
-            cursor.close()
-            conn.close()
-        except: pass
+        if cursor:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 @bp.route('/api/workflows/<wf_id>', methods=['PUT', 'DELETE'])
+@menu_required('workflow_builder')
 def api_workflows_detail(wf_id):
+    if not is_valid_uuid(wf_id):
+        return jsonify({'error': 'Invalid workflow ID format (UUID required)'}), 400
+
+    payload = get_request_user_payload() or {}
+    auth_projects = get_authorized_project_ids(payload)
+    current_user = str(payload.get('user') or '').strip().lower()
+
+    put_data: Optional[Dict[str, Any]] = None
+    if request.method == 'PUT':
+        put_data, err = _get_json_dict()
+        if err:
+            return err
+
     from db_ingestion import get_db_connection
-    conn = get_db_connection()
-    if not conn:
-        return jsonify({'error': 'Database connection failed'}), 500
+    conn = None
+    cursor = None
     try:
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({'error': 'Database connection failed'}), 500
         cursor = conn.cursor()
         _ensure_workflows_table(cursor, conn)
+
+        cursor.execute(
+            "SELECT id, name, description, nodes, edges, project_id, COALESCE(created_by, '') "
+            "FROM workflows WHERE id = %s",
+            (wf_id,),
+        )
+        existing = cursor.fetchone()
+        if not existing:
+            return jsonify({'error': 'Workflow not found'}), 404
+
+        _, ex_name, ex_desc, ex_nodes, ex_edges, ex_project_id, ex_created_by = existing
+
+        # Enforce workflow project/owner authorization before allowing PUT or DELETE
+        if ex_project_id:
+            pid_err = check_project_access(ex_project_id, payload=payload)
+            if pid_err is not None:
+                return pid_err
+        elif auth_projects is not None:
+            if not current_user or str(ex_created_by or '').strip().lower() != current_user:
+                return jsonify({'error': 'Forbidden: You do not have access to this workflow'}), 403
+
         if request.method == 'PUT':
-            d = request.get_json()
+            assert put_data is not None
+            next_name = str(put_data['name']).strip()[:255] if 'name' in put_data and put_data['name'] is not None else ex_name
+            next_desc = str(put_data['description']) if 'description' in put_data and put_data['description'] is not None else ex_desc
+            next_nodes = put_data['nodes'] if 'nodes' in put_data else (ex_nodes if isinstance(ex_nodes, list) else [])
+            next_edges = put_data['edges'] if 'edges' in put_data else (ex_edges if isinstance(ex_edges, list) else [])
+            next_project_id = (
+                (str(put_data['project_id']).strip() or None)
+                if 'project_id' in put_data
+                else ex_project_id
+            )
+
+            graph_err = _validate_workflow_graph_limits(next_nodes, next_edges)
+            if graph_err:
+                return jsonify({'error': graph_err}), 400
+
+            if next_project_id and next_project_id != ex_project_id:
+                pid_err = check_project_access(next_project_id, payload=payload)
+                if pid_err is not None:
+                    return pid_err
+            for ref_pid in _extract_workflow_project_ids(next_nodes, next_project_id):
+                pid_err = check_project_access(ref_pid, payload=payload)
+                if pid_err is not None:
+                    return pid_err
+
             cursor.execute(
-                "UPDATE workflows SET name = %s, description = %s, nodes = %s, edges = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s RETURNING id",
-                (d.get('name', 'Untitled'), d.get('description', ''), json.dumps(d.get('nodes', [])), json.dumps(d.get('edges', [])), wf_id)
+                "UPDATE workflows SET name = %s, description = %s, nodes = %s, edges = %s, project_id = %s, "
+                "updated_at = CURRENT_TIMESTAMP WHERE id = %s RETURNING id",
+                (
+                    next_name or 'Untitled',
+                    next_desc or '',
+                    json.dumps(next_nodes),
+                    json.dumps(next_edges),
+                    next_project_id,
+                    wf_id,
+                ),
             )
             if cursor.rowcount == 0:
                 return jsonify({'error': 'Workflow not found'}), 404
             conn.commit()
             return jsonify({'success': True, 'id': wf_id})
-        elif request.method == 'DELETE':
-            cursor.execute("DELETE FROM workflows WHERE id = %s", (wf_id,))
-            if cursor.rowcount == 0:
-                return jsonify({'error': 'Workflow not found'}), 404
-            conn.commit()
-            return jsonify({'success': True})
+
+        # DELETE
+        cursor.execute("DELETE FROM workflows WHERE id = %s", (wf_id,))
+        if cursor.rowcount == 0:
+            return jsonify({'error': 'Workflow not found'}), 404
+        conn.commit()
+        return jsonify({'success': True})
     except Exception as e:
         logger.error(f"Error in api_workflows_detail: {e}", exc_info=True)
-        return jsonify({'error': str(e)}), 500
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        return jsonify({'error': 'Failed to update or delete workflow'}), 500
     finally:
-        try:
-            cursor.close()
-            conn.close()
-        except: pass
-
+        if cursor:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass

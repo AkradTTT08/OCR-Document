@@ -70,8 +70,13 @@ services:
       - GMAIL_APP_PASSWORD=${GMAIL_APP_PASSWORD}
       - FLASK_ENV=production
       - FLASK_DEBUG=0
-      - SECRET_KEY=${SECRET_KEY:-spectra_production_secret_key_change_me}
-      - JWT_SECRET=${JWT_SECRET:-${SECRET_KEY:-spectra_production_secret_key_change_me}}
+      # Provide strong random 32+ char SECRET_KEY & JWT_SECRET in .env for production.
+      # Known placeholders (*_change_me) are rejected by backend/core/auth.py; empty values
+      # auto-generate a persistent random secret in /app/uploads/.jwt_secret (or set
+      # SPECTRA_STRICT_JWT_SECRET=true to fail fast when unset).
+      - SECRET_KEY=${SECRET_KEY:-}
+      - JWT_SECRET=${JWT_SECRET:-${SECRET_KEY:-}}
+      - SPECTRA_TRUST_PROXY_COUNT=${SPECTRA_TRUST_PROXY_COUNT:-1}
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
       - ZAP_API_URL=${ZAP_API_URL:-http://owasp_zap:8090}
       - ZAP_API_KEY=${ZAP_API_KEY:-spectra_zap_internal_key}
