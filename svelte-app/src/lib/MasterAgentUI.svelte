@@ -2,10 +2,42 @@
   import { createEventDispatcher, onMount, onDestroy, afterUpdate } from "svelte";
   import { fade, slide } from "svelte/transition";
   import { toast } from "./toastStore.js";
+  import { selectedProjectStore } from "./qaHistoryStore.js";
+  import { authAllowedMenus, authRole, isMenuAllowedForUser } from "./authStore.js";
   import OrchestrationLab3D from "./OrchestrationLab3D.svelte";
   import { SPECTRUM_AGENTS } from "./qaAgentsCatalog.js";
 
   const dispatch = createEventDispatcher();
+
+  // Normalize backend sub-agent IDs (`qa_consult`, `qa_doc_create`, etc.) onto catalog IDs (`consult`, `doc_creation`, ...)
+  const AGENT_ID_ALIASES = {
+    qa_analysis_diagram: "diagram",
+    qa_diagram: "diagram",
+    diagram: "diagram",
+    qa_doc_create: "doc_creation",
+    qa_doc_creation: "doc_creation",
+    doc_creation: "doc_creation",
+    qa_consult: "consult",
+    consult: "consult",
+    qa_performance: "performance",
+    performance: "performance",
+    qa_automate: "automation",
+    qa_automation: "automation",
+    automation: "automation",
+    qa_research: "research",
+    research: "research",
+    qa_security: "security",
+    qa_security_scan: "security",
+    security: "security",
+    qa_board: "board_card",
+    qa_board_card: "board_card",
+    board_card: "board_card"
+  };
+
+  function resolveSpectrumAgentId(rawId) {
+    const key = String(rawId || "").trim().toLowerCase();
+    return AGENT_ID_ALIASES[key] || null;
+  }
 
   // Input Conduit Types (White Beam Source)
   const INPUT_SOURCES = [
@@ -14,22 +46,50 @@
     { id: "user_story", label: "User Story", icon: "🎯", desc: "Acceptance Criteria / Sprint Task" }
   ];
 
+  const MAX_HISTORY_TURNS = 20;
+  const MASTER_REQUEST_TIMEOUT_MS = 90000;
+
   let selectedInputSource = "requirement";
   let routingMode = "auto"; // 'auto' | 'manual'
   let manualSelectedAgents = SPECTRUM_AGENTS.map(a => a.id);
 
-  // Active Beam & Refraction Animation State
+  // Active Beam & Real Backend Telemetry State
   let activeAgentIds = SPECTRUM_AGENTS.map(a => a.id);
   let isWhiteCommandFiring = false;
-  let isSpectrumRefracting = false;
   let activeCommandSummary = "PRISM STANDBY • READY FOR WHITE BEAM INPUT";
-  let totalDispatchedCount = SPECTRUM_AGENTS.length;
+  let totalDispatchedCount = 0;
+  let totalToolsExecuted = 0;
+  let lastKbSourcesCount = 0;
+  let orchestratorStatus = "standby"; // 'standby' | 'dispatching' | 'online' | 'degraded' | 'error'
   let beamPulseNonce = 0;
   let pulseTimer = null;
+  let copyResetTimer = null;
+  let activeRequestController = null;
+  let activeRequestTimeout = null;
+  let requestSeq = 0;
+  let isDestroyed = false;
   let labFocusRequest = null;
   let labFocusNonce = 0;
   let soundEnabled = true;
   const SOUND_STORAGE_KEY = "spectra_master_agent_sound";
+
+  $: activeProjectId = $selectedProjectStore?.id || $selectedProjectStore?.project_id || null;
+  $: activeProjectLabel = $selectedProjectStore
+    ? ($selectedProjectStore.project_code
+        ? `${$selectedProjectStore.project_code}${($selectedProjectStore.name || $selectedProjectStore.project_name) ? ` — ${$selectedProjectStore.name || $selectedProjectStore.project_name}` : ""}`
+        : ($selectedProjectStore.name || $selectedProjectStore.project_name || "Project"))
+    : "";
+
+  $: orchestratorStatusLabel =
+    isLoading || orchestratorStatus === "dispatching"
+      ? "DISPATCHING • ORCHESTRATING"
+      : orchestratorStatus === "online"
+        ? "VERIFIED • TOOLS & KB SYNCED"
+        : orchestratorStatus === "degraded"
+          ? "DEGRADED • FALLBACK MODE"
+          : orchestratorStatus === "error"
+            ? "DISPATCH ERROR • RETRY"
+            : "STANDBY • READY TO DISPATCH";
 
   function toggleMasterSound() {
     soundEnabled = !soundEnabled;
@@ -48,6 +108,7 @@
 
   const INITIAL_WELCOME = {
     role: "assistant",
+    isWelcome: true,
     content: "ยินดีต้อนรับสู่ **Spectra QA — Prism Core Orchestration** 💎\n\nศูนย์กลางปริซึมอัจฉริยะพร้อมทีมนักวิทยาศาสตร์ QA ผู้เชี่ยวชาญทั้ง 8 ท่าน (คลิกที่ชื่อเพื่อโฟกัส, กด **View** ดูนามบัตร+ฟังเสียงแนะนำตัว, หรือกด **คุยกับ ดร.** ได้โดยตรง):\n- 🟣 **ดร.วิศิษฏ์ ผังสถาปัตย์** (`Analysis Diagram`): วิเคราะห์ Flow & Sequence Diagram\n- 🩷 **ดร.อักษรา เอกสารพิสุทธิ์** (`Doc Creation`): สร้างเอกสาร SRS, Test Case & UAT\n- 🟠 **ดร.ปรีชา เกณฑ์ประจักษ์** (`QA Consult`): ตรวจเอกสารเทียบ KB & Exit Gate\n- 🔵 **ดร.เวคิน สมรรถนะเลิศ** (`QA Performance`): วางแผน Load Test & k6 SLA\n- 🟢 **ดร.จักรกฤษณ์ กลไกอัตโนมัติ** (`Test Automation`): สร้างสคริปต์ Playwright / API\n- 💠 **ดร.เมธาวี วิจัยพัฒน์** (`QA Research`): วิจัยมาตรฐาน QA & Best Practices\n- 🔷 **ดร.ภูผา ปราการนิรภัย** (`QA Security`): ตรวจช่องโหว่ OWASP Top 10 & Pen-Test\n- 🟣 **ดร.กฤตยา จัดสรรภารกิจ** (`QA Board Card`): บริหาร QA Board & Sprint Card\n\nพิมพ์คำสั่งทางช่อง Prompt ด้านขวา หรือคลิกที่สถานี/ชื่อนักวิทยาศาสตร์ในห้องแล็บ 3D ได้ทันทีครับ!",
     timestamp: getFormattedTime(),
     agents: SPECTRUM_AGENTS.map(a => a.id),
@@ -119,25 +180,30 @@
     return matched.length > 0 ? matched : SPECTRUM_AGENTS.map(a => a.id);
   }
 
-  // Live preview of which agents will be triggered as the user types
-  $: previewTargetAgents = currentInput.trim()
-    ? detectAgentsFromPrompt(currentInput)
-    : routingMode === "manual"
-      ? manualSelectedAgents
-      : activeAgentIds;
+  // Live preview of which agents will be triggered (active dispatch takes priority over idle draft preview)
+  $: previewTargetAgents =
+    isLoading || isWhiteCommandFiring
+      ? activeAgentIds
+      : currentInput.trim()
+        ? detectAgentsFromPrompt(currentInput)
+        : routingMode === "manual"
+          ? manualSelectedAgents
+          : activeAgentIds;
 
   function triggerPrismRefractionSequence(targetIds, labelText = "DISPATCHING WHITE COMMAND BEAM", durationMs = 4200) {
-    if (pulseTimer) clearTimeout(pulseTimer);
+    if (pulseTimer) {
+      clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
     activeAgentIds = targetIds && targetIds.length > 0 ? [...targetIds] : SPECTRUM_AGENTS.map(a => a.id);
     activeCommandSummary = labelText;
     isWhiteCommandFiring = true;
-    isSpectrumRefracting = true;
-    totalDispatchedCount += activeAgentIds.length;
     beamPulseNonce += 1;
 
     if (!isLoading && durationMs > 0) {
       pulseTimer = setTimeout(() => {
-        if (!isLoading) {
+        pulseTimer = null;
+        if (!isDestroyed && !isLoading) {
           isWhiteCommandFiring = false;
         }
       }, durationMs);
@@ -157,8 +223,14 @@
   }
 
   function handleAgentPillClick(agent) {
+    const willDeselectInManual =
+      routingMode === "manual" &&
+      manualSelectedAgents.includes(agent.id) &&
+      manualSelectedAgents.length > 1;
     handleStationClick(agent);
-    labFocusRequest = { id: agent.id, nonce: ++labFocusNonce };
+    if (!willDeselectInManual) {
+      labFocusRequest = { id: agent.id, nonce: ++labFocusNonce };
+    }
   }
 
   function handleStationClick(agent) {
@@ -191,6 +263,11 @@
   }
 
   function navigateToAgentModule(agent) {
+    if (!agent?.view) return;
+    if (!isMenuAllowedForUser(agent.view, $authAllowedMenus, $authRole)) {
+      toast(`บัญชีของคุณไม่มีสิทธิ์เข้าถึงเมนู ${agent.name}`, "warning");
+      return;
+    }
     dispatch("navigate", { view: agent.view });
   }
 
@@ -226,21 +303,63 @@
     sendMessage(qp.agents);
   }
 
+  function abortActiveRequest() {
+    if (activeRequestTimeout) {
+      clearTimeout(activeRequestTimeout);
+      activeRequestTimeout = null;
+    }
+    if (activeRequestController) {
+      try {
+        activeRequestController.abort();
+      } catch {
+        // Ignore abort cleanup error
+      }
+      activeRequestController = null;
+    }
+  }
+
+  function cancelActiveRequest() {
+    if (!isLoading) return;
+    requestSeq += 1;
+    abortActiveRequest();
+    if (pulseTimer) {
+      clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
+    isLoading = false;
+    isWhiteCommandFiring = false;
+    orchestratorStatus = "standby";
+    activeCommandSummary = "DISPATCH CANCELLED • PRISM STANDBY";
+    toast("ยกเลิกคำสั่งที่กำลังประมวลผลแล้ว", "info");
+  }
+
   function clearChat() {
+    requestSeq += 1;
+    abortActiveRequest();
+    if (pulseTimer) {
+      clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
+    isLoading = false;
     messages = [{ ...INITIAL_WELCOME, timestamp: getFormattedTime() }];
     activeAgentIds = SPECTRUM_AGENTS.map(a => a.id);
     isWhiteCommandFiring = false;
+    orchestratorStatus = "standby";
     activeCommandSummary = "PRISM STANDBY • READY FOR WHITE BEAM INPUT";
     toast("ล้างประวัติคอนโซลและรีเซ็ตสถานะ Prism Core เรียบร้อยแล้ว", "info");
   }
 
   async function copyToClipboard(text, index) {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(String(text || ""));
       copiedIndex = index;
       toast("คัดลอกข้อความลง Clipboard แล้ว", "success");
-      setTimeout(() => {
-        copiedIndex = null;
+      if (copyResetTimer) clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => {
+        copyResetTimer = null;
+        if (!isDestroyed) {
+          copiedIndex = null;
+        }
       }, 2000);
     } catch (err) {
       toast("ไม่สามารถคัดลอกข้อความได้", "error");
@@ -248,85 +367,197 @@
   }
 
   async function sendMessage(explicitAgentIds = null) {
-    if (!currentInput.trim() || isLoading) return;
+    if (!currentInput.trim() || isLoading || isDestroyed) return;
 
     const userMsgText = currentInput.trim();
-    const targetIds =
-      explicitAgentIds && explicitAgentIds.length > 0
-        ? explicitAgentIds
-        : detectAgentsFromPrompt(userMsgText);
-
-    const srcObj = INPUT_SOURCES.find(s => s.id === selectedInputSource) || INPUT_SOURCES[0];
-    const targetNames = SPECTRUM_AGENTS.filter(a => targetIds.includes(a.id)).map(a => a.name);
+    const capturedInputSource = selectedInputSource;
+    const srcObj = INPUT_SOURCES.find(s => s.id === capturedInputSource) || INPUT_SOURCES[0];
+    const hasExplicitSubset =
+      Array.isArray(explicitAgentIds) &&
+      explicitAgentIds.length > 0 &&
+      explicitAgentIds.length < SPECTRUM_AGENTS.length;
+    const effectiveDispatchMode =
+      routingMode === "manual" || hasExplicitSubset ? "manual" : "auto";
+    const targetAgentsPayload =
+      routingMode === "manual"
+        ? [...manualSelectedAgents]
+        : hasExplicitSubset
+          ? [...explicitAgentIds]
+          : [];
+    const visualTargetIds =
+      Array.isArray(explicitAgentIds) && explicitAgentIds.length > 0
+        ? [...explicitAgentIds]
+        : routingMode === "manual"
+          ? [...manualSelectedAgents]
+          : detectAgentsFromPrompt(userMsgText);
 
     // 1. Ignite White Command Beam + Refract to Target Spectrum Agents
-    if (pulseTimer) clearTimeout(pulseTimer);
-    activeAgentIds = [...targetIds];
+    if (pulseTimer) {
+      clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
+    abortActiveRequest();
+
+    const myReqId = ++requestSeq;
+    const controller = new AbortController();
+    activeRequestController = controller;
+    let timedOut = false;
+    activeRequestTimeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, MASTER_REQUEST_TIMEOUT_MS);
+
+    activeAgentIds = [...visualTargetIds];
     isWhiteCommandFiring = true;
-    isSpectrumRefracting = true;
+    orchestratorStatus = "dispatching";
     activeCommandSummary = `WHITE BEAM [${srcObj.label.toUpperCase()}]: "${userMsgText.slice(0, 46)}${userMsgText.length > 46 ? "..." : ""}"`;
-    totalDispatchedCount += targetIds.length;
     beamPulseNonce += 1;
 
     const userMsg = {
       role: "user",
       content: userMsgText,
       timestamp: getFormattedTime(),
-      inputSource: selectedInputSource,
-      agents: [...targetIds]
+      inputSource: capturedInputSource,
+      agents: [...visualTargetIds]
     };
     messages = [...messages, userMsg];
     currentInput = "";
     isLoading = true;
 
     try {
-      const apiMessages = messages.map((m, idx) => {
-        if (idx === messages.length - 1 && m.role === "user") {
-          return {
-            role: "user",
-            content: `[Input Source: ${srcObj.label}] [Target QA Agents: ${targetNames.join(", ")}]\n${m.content}`
-          };
-        }
-        return { role: m.role, content: m.content };
-      });
+      // Exclude INITIAL_WELCOME & error/fallback turns; cap history to last 20 messages
+      const sanitizedMessages = messages
+        .filter((m) => !m.isWelcome && !m.isError && (m.role === "user" || m.role === "assistant"))
+        .map((m) => ({
+          role: m.role,
+          content: String(m.content || "")
+        }))
+        .slice(-MAX_HISTORY_TURNS);
 
       const response = await fetch("/api/qa/master", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: apiMessages })
+        body: JSON.stringify({
+          messages: sanitizedMessages,
+          project_id: activeProjectId,
+          target_agents: targetAgentsPayload,
+          dispatch_mode: effectiveDispatchMode,
+          input_source: capturedInputSource
+        }),
+        signal: controller.signal
       });
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Failed to communicate with Prism Core Orchestrator");
+      if (isDestroyed || myReqId !== requestSeq) return;
+
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      let data = null;
+      let rawText = "";
+      if (contentType.includes("application/json")) {
+        data = await response.json().catch(() => null);
+      } else {
+        rawText = (await response.text().catch(() => "")).trim();
+      }
+
+      if (isDestroyed || myReqId !== requestSeq) return;
+
+      const serverErr =
+        data?.error ||
+        data?.detail ||
+        (rawText && !rawText.startsWith("<") ? rawText.slice(0, 200) : "") ||
+        `HTTP ${response.status}`;
+
+      if (!response.ok && !(data && data.fallback && data.response)) {
+        throw new Error(serverErr || "Failed to communicate with Prism Core Orchestrator");
+      }
+
+      const dispatchedRaw = Array.isArray(data?.dispatched_agents) ? data.dispatched_agents : [];
+      const toolsUsed = Array.isArray(data?.tools_used)
+        ? data.tools_used.filter((t) => typeof t === "string" && t.trim())
+        : [];
+      const kbSources = Array.isArray(data?.kb_sources) ? data.kb_sources : [];
+      const isFallback = Boolean(data?.fallback) || data?.success === false || !response.ok;
+
+      const resolvedCatalogIds = Array.from(
+        new Set(dispatchedRaw.map(resolveSpectrumAgentId).filter(Boolean))
+      );
+
+      // Drive 3D Lab highlights & telemetry from REAL backend execution metadata
+      if (resolvedCatalogIds.length > 0) {
+        activeAgentIds = resolvedCatalogIds;
+      }
+      totalDispatchedCount += dispatchedRaw.length;
+      totalToolsExecuted += toolsUsed.length;
+      lastKbSourcesCount = kbSources.length;
+
+      if (isFallback) {
+        orchestratorStatus = "degraded";
+        activeCommandSummary = `FALLBACK RESPONSE • ${serverErr}`;
+        toast(`Master Agent ทำงานในโหมดสำรอง: ${serverErr}`, "warning");
+      } else {
+        orchestratorStatus = "online";
+        const agentCountLabel = dispatchedRaw.length > 0 ? `${dispatchedRaw.length} SUB-AGENT(S)` : "CORE PLANNER";
+        const toolCountLabel = toolsUsed.length > 0 ? ` • ${toolsUsed.length} TOOL(S)` : "";
+        const kbLabel = kbSources.length > 0 ? ` • ${kbSources.length} KB` : "";
+        activeCommandSummary = `DISPATCH COMPLETE • ${agentCountLabel}${toolCountLabel}${kbLabel}`;
       }
 
       messages = [
         ...messages,
         {
           role: "assistant",
-          content: data.response || "ประมวลผลเสร็จสิ้น",
+          content: data?.response || "ประมวลผลเสร็จสิ้น",
           timestamp: getFormattedTime(),
-          agents: [...targetIds],
-          inputSource: selectedInputSource
+          agents: resolvedCatalogIds,
+          dispatchedAgents: dispatchedRaw,
+          toolsUsed,
+          kbSources,
+          isFallback,
+          isError: isFallback,
+          errorReason: isFallback ? serverErr : "",
+          inputSource: capturedInputSource
         }
       ];
     } catch (err) {
-      toast(`Error: ${err.message}`, "error");
+      if (isDestroyed || myReqId !== requestSeq) return;
+      if (err?.name === "AbortError" && !timedOut) return;
+
+      const errMsg = timedOut
+        ? "หมดเวลาการเชื่อมต่อกับ Prism Core Orchestrator (Timeout)"
+        : (err?.message || "Failed to communicate with Prism Core Orchestrator");
+      orchestratorStatus = "error";
+      activeCommandSummary = `DISPATCH ERROR • ${errMsg.slice(0, 56)}`;
+      toast(`Error: ${errMsg}`, "error");
       messages = [
         ...messages,
         {
           role: "assistant",
-          content: `เกิดข้อผิดพลาดในการเชื่อมต่อ: ${err.message}`,
+          isError: true,
+          isFallback: false,
+          errorReason: errMsg,
+          content: `เกิดข้อผิดพลาดในการเชื่อมต่อ: ${errMsg}`,
           timestamp: getFormattedTime(),
-          agents: [...targetIds],
-          inputSource: selectedInputSource
+          agents: [],
+          dispatchedAgents: [],
+          toolsUsed: [],
+          kbSources: [],
+          inputSource: capturedInputSource
         }
       ];
     } finally {
+      if (activeRequestTimeout) {
+        clearTimeout(activeRequestTimeout);
+        activeRequestTimeout = null;
+      }
+      if (activeRequestController === controller) {
+        activeRequestController = null;
+      }
+      if (isDestroyed || myReqId !== requestSeq) return;
       isLoading = false;
       pulseTimer = setTimeout(() => {
-        isWhiteCommandFiring = false;
+        pulseTimer = null;
+        if (!isDestroyed && !isLoading) {
+          isWhiteCommandFiring = false;
+        }
       }, 2800);
     }
   }
@@ -339,29 +570,104 @@
   }
 
   function getAgentById(id) {
-    return SPECTRUM_AGENTS.find(a => a.id === id);
+    const resolved = resolveSpectrumAgentId(id) || id;
+    return SPECTRUM_AGENTS.find(a => a.id === resolved);
   }
 
-  // Lightweight Markdown Helper for Rich AI Responses
+  function formatKbSourceLabel(src) {
+    if (!src) return "KB Document";
+    if (typeof src === "string") return src;
+    return src.title || src.filename || src.doc_name || src.doc_id || "KB Document";
+  }
+
+  function formatKbSourceTitle(src) {
+    if (!src || typeof src === "string") return String(src || "");
+    const parts = [];
+    if (src.title || src.filename) parts.push(src.title || src.filename);
+    if (src.doc_id) parts.push(`ID: ${src.doc_id}`);
+    if (src.category || src.doc_type) parts.push(`Type: ${src.category || src.doc_type}`);
+    return parts.join(" • ");
+  }
+
+  // Safe Markdown Renderer: coerces input, escapes HTML, preserves fenced/inline code, never merges disjoint lists
   function renderFormattedText(text) {
-    if (!text) return "";
-    let escaped = text
+    if (text === null || text === undefined) return "";
+    const str = String(text);
+    if (!str) return "";
+
+    const escaped = str
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
 
-    escaped = escaped.replace(/```([\s\S]*?)```/g, (match, p1) => {
-      return `<div class="code-block-wrapper"><div class="code-header"><span>SPECTRUM OUTPUT CODE</span></div><pre><code>${p1.trim()}</code></pre></div>`;
+    // 1. Protect fenced code blocks before inline/bold/list/newline transforms
+    const codeBlocks = [];
+    let processed = escaped.replace(/```([a-zA-Z0-9_+-]*)\r?\n?([\s\S]*?)```/g, (_, lang, code) => {
+      const langLabel = lang ? lang.toUpperCase() : "SPECTRUM OUTPUT CODE";
+      const cleanCode = String(code || "").replace(/^\r?\n|\r?\n$/g, "");
+      const token = `@@CODEBLOCK_${codeBlocks.length}@@`;
+      codeBlocks.push(
+        `<div class="code-block-wrapper"><div class="code-header"><span>${langLabel}</span></div><pre><code>${cleanCode}</code></pre></div>`
+      );
+      return token;
     });
 
-    escaped = escaped.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
-    escaped = escaped.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    escaped = escaped.replace(/^[\s]*[-*]\s+(.*)$/gm, '<li class="list-item">$1</li>');
-    escaped = escaped.replace(/(<li class="list-item">.*<\/li>)/s, '<ul class="custom-list">$1</ul>');
-    escaped = escaped.replace(/\n\n/g, "<br/><br/>");
-    escaped = escaped.replace(/\n/g, "<br/>");
+    // 2. Protect inline code before bold/list transforms
+    const inlineCodes = [];
+    processed = processed.replace(/`([^`\n]+)`/g, (_, code) => {
+      const token = `@@INLINECODE_${inlineCodes.length}@@`;
+      inlineCodes.push(`<code class="inline-code">${code}</code>`);
+      return token;
+    });
 
-    return escaped;
+    // 3. Bold formatting
+    processed = processed.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+
+    // 4. Wrap contiguous list lines into separate <ul> blocks
+    const lines = processed.split(/\r?\n/);
+    const outParts = [];
+    let inList = false;
+
+    for (const line of lines) {
+      const listMatch = line.match(/^\s*[-*]\s+(.*)$/);
+      if (listMatch) {
+        if (!inList) {
+          outParts.push('<ul class="custom-list">');
+          inList = true;
+        }
+        outParts.push(`<li class="list-item">${listMatch[1]}</li>`);
+      } else {
+        if (inList) {
+          outParts.push("</ul>");
+          inList = false;
+        }
+        outParts.push(line);
+      }
+    }
+    if (inList) {
+      outParts.push("</ul>");
+    }
+
+    let html = "";
+    const isBlockToken = (s) =>
+      s === '<ul class="custom-list">' ||
+      s === "</ul>" ||
+      s.startsWith('<li class="list-item">') ||
+      /^@@CODEBLOCK_\d+@@$/.test(s.trim());
+
+    for (let i = 0; i < outParts.length; i++) {
+      const part = outParts[i];
+      if (i > 0 && !isBlockToken(part) && !isBlockToken(outParts[i - 1])) {
+        html += "<br/>";
+      }
+      html += part;
+    }
+
+    // 5. Restore protected inline code and fenced code blocks verbatim
+    html = html.replace(/@@INLINECODE_(\d+)@@/g, (_, idx) => inlineCodes[Number(idx)] || "");
+    html = html.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => codeBlocks[Number(idx)] || "");
+
+    return html;
   }
 
   onMount(() => {
@@ -381,7 +687,17 @@
   });
 
   onDestroy(() => {
-    if (pulseTimer) clearTimeout(pulseTimer);
+    isDestroyed = true;
+    requestSeq += 1;
+    abortActiveRequest();
+    if (pulseTimer) {
+      clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
+    if (copyResetTimer) {
+      clearTimeout(copyResetTimer);
+      copyResetTimer = null;
+    }
   });
 </script>
 
@@ -405,7 +721,10 @@
           </span>
         </div>
         <p class="brand-sub">
-          Prism Core Orchestrator (ศูนย์กลางปริซึม): รับ Input เป็นลำแสงสีขาวบริสุทธิ์ หักเหกระจายออกเป็นสเปกตรัม {SPECTRUM_AGENTS.length} เฉดสีไปยัง Agent ผู้เชี่ยวชาญแบบ Real-time
+          Prism Core Orchestrator (ศูนย์กลางปริซึม): รับ Input เป็นลำแสงสีขาวบริสุทธิ์ ประสานงานเรียก Tools, Knowledge Base และ Sub-Agent ผู้เชี่ยวชาญทั้ง {SPECTRUM_AGENTS.length} สายงาน
+          {#if activeProjectLabel}
+            <span class="active-project-inline" title="โครงการที่เชื่อมโยงกับ Knowledge Base ของ Master Agent">• 📁 {activeProjectLabel}</span>
+          {/if}
         </p>
       </div>
     </div>
@@ -471,7 +790,7 @@
   <!-- ── MAIN 2-COLUMN WORKSPACE: PRISM STAGE (LEFT) + COMPACT PROMPT DOCK (RIGHT) ── -->
   <div class="orchestration-deck-grid">
     <!-- ═══════════════════════════════════════════════════════════════════
-         LEFT / CENTER STAGE: HOLOGRAPHIC PRISM CORE & 6 AGENT STATIONS
+         LEFT / CENTER STAGE: HOLOGRAPHIC PRISM CORE & 8 AGENT STATIONS
          ═══════════════════════════════════════════════════════════════════ -->
     <section class="prism-stage-card" aria-label="Prism Core Orchestration Visual Stage">
       <!-- Top Dual Angled Holographic Telemetry Monitors -->
@@ -507,16 +826,24 @@
           </div>
         </div>
 
-        <!-- Right Monitor: Exit Criteria & Orchestration Gate Matrix -->
+        <!-- Right Monitor: Live Orchestration Dispatch & Tool Telemetry Matrix -->
         <div class="hud-monitor right-monitor">
           <div class="hud-monitor-bar">
-            <span class="hud-title">ORCHESTRATION GATE &amp; EXIT CRITERIA MATRIX</span>
-            <span class="hud-tag gate-pass-tag">PASSED • MCP ONLINE</span>
+            <span class="hud-title">ORCHESTRATION DISPATCH &amp; TOOL TELEMETRY</span>
+            <span
+              class="hud-tag"
+              class:gate-pass-tag={orchestratorStatus === "online"}
+              class:gate-standby-tag={orchestratorStatus === "standby" || orchestratorStatus === "dispatching"}
+              class:gate-degraded-tag={orchestratorStatus === "degraded"}
+              class:gate-error-tag={orchestratorStatus === "error"}
+            >
+              {orchestratorStatusLabel}
+            </span>
           </div>
           <div class="hud-kpi-grid">
             <div class="hud-kpi-box">
-              <span class="kpi-val">100%</span>
-              <span class="kpi-lbl">Beam Coherence</span>
+              <span class="kpi-val">{totalToolsExecuted}<small class="kpi-sub">T</small> · {lastKbSourcesCount}<small class="kpi-sub">KB</small></span>
+              <span class="kpi-lbl">Tools / KB Cited</span>
             </div>
             <div class="hud-kpi-box green">
               <span class="kpi-val">{previewTargetAgents.length}/{SPECTRUM_AGENTS.length}</span>
@@ -524,7 +851,7 @@
             </div>
             <div class="hud-kpi-box cyan">
               <span class="kpi-val">{totalDispatchedCount}</span>
-              <span class="kpi-lbl">Dispatched</span>
+              <span class="kpi-lbl">Real Dispatches</span>
             </div>
             <div class="hud-kpi-box violet">
               <span class="kpi-val">{routingMode === "auto" ? "AUTO" : "MANUAL"}</span>
@@ -536,24 +863,22 @@
 
       <!-- ── CENTRAL 3D SCI-FI CIRCULAR LAB VIEWPORT ── -->
       <div class="prism-3d-lab-host">
-        {#key SPECTRUM_AGENTS.map(a => a.id).join(",")}
-          <OrchestrationLab3D
-            agents={SPECTRUM_AGENTS}
-            activeAgentIds={previewTargetAgents}
-            isFiring={isWhiteCommandFiring || isLoading}
-            {isLoading}
-            inputSourceLabel={INPUT_SOURCES.find(s => s.id === selectedInputSource)?.label || "Requirement"}
-            commandSummary={activeCommandSummary}
-            pulseNonce={beamPulseNonce}
-            focusRequest={labFocusRequest}
-            {soundEnabled}
-            on:toggleSound={toggleMasterSound}
-            on:selectAgent={(e) => handleStationClick(e.detail.agent)}
-            on:dispatchAgent={(e) => dispatchAgentPrompt(e.detail.agent)}
-            on:openModule={(e) => navigateToAgentModule(e.detail.agent)}
-            on:simulateAll={simulateFullSpectrumPulse}
-          />
-        {/key}
+        <OrchestrationLab3D
+          agents={SPECTRUM_AGENTS}
+          activeAgentIds={previewTargetAgents}
+          isFiring={isWhiteCommandFiring || isLoading}
+          {isLoading}
+          inputSourceLabel={INPUT_SOURCES.find(s => s.id === selectedInputSource)?.label || "Requirement"}
+          commandSummary={activeCommandSummary}
+          pulseNonce={beamPulseNonce}
+          focusRequest={labFocusRequest}
+          {soundEnabled}
+          on:toggleSound={toggleMasterSound}
+          on:selectAgent={(e) => handleStationClick(e.detail.agent)}
+          on:dispatchAgent={(e) => dispatchAgentPrompt(e.detail.agent)}
+          on:openModule={(e) => navigateToAgentModule(e.detail.agent)}
+          on:simulateAll={simulateFullSpectrumPulse}
+        />
       </div>
     </section>
 
@@ -647,12 +972,63 @@
               <span class="msg-time">{msg.timestamp || ""}</span>
             </div>
 
-            <div class="dock-msg-bubble {msg.role}">
+            <div class="dock-msg-bubble {msg.role}" class:is-degraded={msg.isFallback} class:is-error={msg.isError && !msg.isFallback}>
+              {#if msg.role === "assistant" && (msg.isFallback || msg.isError)}
+                <div class="msg-status-banner" class:is-error={msg.isError && !msg.isFallback} role="status">
+                  <span>{msg.isFallback ? "⚠️ โหมดสำรอง (Fallback / Degraded)" : "❌ เกิดข้อผิดพลาดในการสั่งงาน"}</span>
+                  {#if msg.errorReason}
+                    <span class="msg-status-reason">{msg.errorReason}</span>
+                  {/if}
+                </div>
+              {/if}
+
               <div class="markdown-preview">
                 {@html renderFormattedText(msg.content)}
               </div>
 
-              {#if msg.agents && msg.agents.length > 0}
+              {#if msg.role === "assistant" && !msg.isWelcome && ((msg.dispatchedAgents && msg.dispatchedAgents.length > 0) || (msg.toolsUsed && msg.toolsUsed.length > 0) || (msg.kbSources && msg.kbSources.length > 0))}
+                <div class="msg-execution-meta">
+                  {#if msg.dispatchedAgents && msg.dispatchedAgents.length > 0}
+                    <div class="meta-badge-row">
+                      <span class="meta-row-label">🚀 Sub-Agents</span>
+                      {#each msg.dispatchedAgents as rawAgId}
+                        {@const agObj = getAgentById(rawAgId)}
+                        {#if agObj}
+                          <span class="msg-ag-chip" style="--chip-color: {agObj.color};" title="{agObj.doctorName} ({rawAgId})">
+                            <span class="c-dot"></span>
+                            {agObj.shortName}
+                          </span>
+                        {:else}
+                          <span class="msg-ag-chip" style="--chip-color: #a855f7;">
+                            <span class="c-dot"></span>
+                            {rawAgId}
+                          </span>
+                        {/if}
+                      {/each}
+                    </div>
+                  {/if}
+
+                  {#if msg.toolsUsed && msg.toolsUsed.length > 0}
+                    <div class="meta-badge-row">
+                      <span class="meta-row-label">🛠️ Tools</span>
+                      {#each msg.toolsUsed as toolName}
+                        <span class="msg-tool-chip">{toolName}</span>
+                      {/each}
+                    </div>
+                  {/if}
+
+                  {#if msg.kbSources && msg.kbSources.length > 0}
+                    <div class="meta-badge-row">
+                      <span class="meta-row-label">📚 KB Sources</span>
+                      {#each msg.kbSources as kbSrc}
+                        <span class="msg-kb-chip" title={formatKbSourceTitle(kbSrc)}>
+                          {formatKbSourceLabel(kbSrc)}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {:else if msg.agents && msg.agents.length > 0}
                 <div class="msg-spectrum-tags">
                   {#each msg.agents as agId}
                     {@const agObj = getAgentById(agId)}
@@ -736,20 +1112,32 @@
             <span class="input-hint">
               ลำแสงคำสั่งสีขาว &rarr; หักเหสู่ <strong>{previewTargetAgents.length} Agent(s)</strong>
             </span>
-            <button
-              type="button"
-              class="btn-dispatch-beam"
-              class:active={!!currentInput.trim() && !isLoading}
-              on:click={() => sendMessage()}
-              disabled={isLoading || !currentInput.trim()}
-              title="ยิงลำแสงคำสั่งเข้าสู่ Prism Core (Enter)"
-            >
-              <span>ยิงลำแสงคำสั่ง</span>
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2">
-                <line x1="22" y1="2" x2="11" y2="13"></line>
-                <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-              </svg>
-            </button>
+            <div class="dock-input-actions">
+              {#if isLoading}
+                <button
+                  type="button"
+                  class="btn-cancel-beam"
+                  on:click={cancelActiveRequest}
+                  title="ยกเลิกคำสั่งที่กำลังประมวลผล"
+                >
+                  ⏹ ยกเลิก
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="btn-dispatch-beam"
+                class:active={!!currentInput.trim() && !isLoading}
+                on:click={() => sendMessage()}
+                disabled={isLoading || !currentInput.trim()}
+                title="ยิงลำแสงคำสั่งเข้าสู่ Prism Core (Enter)"
+              >
+                <span>ยิงลำแสงคำสั่ง</span>
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <line x1="22" y1="2" x2="11" y2="13"></line>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+                </svg>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -992,7 +1380,7 @@
   }
 
   /* ═══════════════════════════════════════════════════════════════════
-     LEFT / CENTER STAGE: PRISM CORE & 6 AGENT STATIONS
+     LEFT / CENTER STAGE: PRISM CORE & 8 AGENT STATIONS
      ═══════════════════════════════════════════════════════════════════ */
   .prism-stage-card {
     display: flex;
@@ -1078,6 +1466,32 @@
     background: rgba(16, 185, 129, 0.16);
     border: 1px solid rgba(16, 185, 129, 0.4);
     color: #34d399;
+  }
+  .gate-standby-tag {
+    background: rgba(99, 102, 241, 0.16);
+    border: 1px solid rgba(129, 140, 248, 0.42);
+    color: #c7d2fe;
+  }
+  .gate-degraded-tag {
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+  }
+  .gate-error-tag {
+    background: rgba(239, 68, 68, 0.18);
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    color: #fca5a5;
+  }
+  .active-project-inline {
+    color: #a5b4fc;
+    font-weight: 600;
+    margin-left: 4px;
+  }
+  .kpi-sub {
+    font-size: 9px;
+    font-weight: 700;
+    opacity: 0.78;
+    margin-left: 1px;
   }
 
   .hud-beam-readout {
@@ -1475,6 +1889,107 @@
     border-top-left-radius: 4px;
     border-color: rgba(168, 85, 247, 0.24);
     padding-right: 38px;
+  }
+  .dock-msg-bubble.is-degraded {
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+  .dock-msg-bubble.is-error {
+    border-color: rgba(239, 68, 68, 0.5);
+    background: rgba(45, 16, 24, 0.88);
+  }
+  .msg-status-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-bottom: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.38);
+    color: #fde68a;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .msg-status-banner.is-error {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(248, 113, 113, 0.42);
+    color: #fecaca;
+  }
+  .msg-status-reason {
+    font-size: 10px;
+    font-weight: 500;
+    opacity: 0.88;
+  }
+  .msg-execution-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .meta-badge-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .meta-row-label {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #94a3b8;
+    margin-right: 2px;
+    letter-spacing: 0.02em;
+  }
+  .msg-tool-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1.5px 6px;
+    border-radius: 5px;
+    background: rgba(6, 182, 212, 0.14);
+    border: 1px solid rgba(34, 211, 238, 0.35);
+    color: #67e8f9;
+    font-family: 'Fira Code', 'Courier New', monospace;
+    font-size: 9.5px;
+    font-weight: 600;
+  }
+  .msg-kb-chip {
+    display: inline-flex;
+    align-items: center;
+    max-width: 210px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1.5px 7px;
+    border-radius: 5px;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.36);
+    color: #6ee7b7;
+    font-size: 10px;
+    font-weight: 600;
+  }
+  .dock-input-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn-cancel-beam {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    background: rgba(239, 68, 68, 0.16);
+    color: #fca5a5;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .btn-cancel-beam:hover {
+    background: rgba(239, 68, 68, 0.28);
+    color: #ffffff;
   }
   .dock-msg-bubble.user {
     border-top-right-radius: 4px;

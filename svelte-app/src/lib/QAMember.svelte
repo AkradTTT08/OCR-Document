@@ -96,9 +96,20 @@
             id: 'admin_full',
             label: 'Admin + Full QA',
             roles: ['admin'],
-            menus: [...ADMIN_MENUS.map((m) => m.id), ...USER_MENUS.map((m) => m.id)]
+            menus: [
+                ...ADMIN_MENUS.map((m) => m.id),
+                ...USER_MENUS.filter((m) => m.id !== 'master_agent').map((m) => m.id)
+            ]
         }
     ];
+
+    /**
+     * Strict Admin separation: Admin accounts MUST NEVER be granted `master_agent`.
+     */
+    function sanitizeMenusForRole(menus, role) {
+        const list = Array.isArray(menus) ? Array.from(new Set(menus)) : [];
+        return role === 'admin' ? list.filter((id) => id !== 'master_agent') : list;
+    }
 
     const roleFilterOptions = [
         { value: 'all', label: 'ทุกระดับสิทธิ์ (All)' },
@@ -224,12 +235,13 @@
 
     function isPresetActive(preset) {
         if (!preset || !Array.isArray(formData.allowed_menus)) return false;
+        const effectivePresetMenus = sanitizeMenusForRole(preset.menus, formData.role);
         const current = new Set(formData.allowed_menus);
         if (formData.role === 'admin' && preset.id !== 'admin_full') {
-            const qaCurrent = formData.allowed_menus.filter(id => USER_MENUS.some(m => m.id === id));
-            return qaCurrent.length === preset.menus.length && preset.menus.every(id => current.has(id));
+            const qaCurrent = formData.allowed_menus.filter(id => USER_MENUS.some(m => m.id === id) && id !== 'master_agent');
+            return qaCurrent.length === effectivePresetMenus.length && effectivePresetMenus.every(id => current.has(id));
         }
-        return current.size === preset.menus.length && preset.menus.every(id => current.has(id));
+        return current.size === effectivePresetMenus.length && effectivePresetMenus.every(id => current.has(id));
     }
 
     $: passwordStrength = getPasswordStrength(formData.password);
@@ -365,7 +377,7 @@
                 body: JSON.stringify({
                     name: cleanName,
                     target_role: formData.role,
-                    allowed_menus: formData.allowed_menus,
+                    allowed_menus: sanitizeMenusForRole(formData.allowed_menus, formData.role),
                     allowed_projects: formData.allowed_projects
                 })
             });
@@ -407,9 +419,9 @@
         if (formData.role === 'admin' && tpl.target_role !== 'admin') {
             const adminIds = formData.allowed_menus.filter((id) => ADMIN_MENUS.some((m) => m.id === id));
             const baseAdmin = adminIds.length > 0 ? adminIds : ADMIN_MENUS.map((m) => m.id);
-            formData.allowed_menus = Array.from(new Set([...baseAdmin, ...(tpl.allowed_menus || [])]));
+            formData.allowed_menus = sanitizeMenusForRole([...baseAdmin, ...(tpl.allowed_menus || [])], 'admin');
         } else {
-            formData.allowed_menus = [...(tpl.allowed_menus || [])];
+            formData.allowed_menus = sanitizeMenusForRole([...(tpl.allowed_menus || [])], formData.role);
         }
         if (Array.isArray(tpl.allowed_projects) && tpl.allowed_projects.length > 0) {
             formData.allowed_projects = [...tpl.allowed_projects];
@@ -478,11 +490,17 @@
             body.action = 'apply_menus';
             const builtIn = QA_PERMISSION_PRESETS.find((p) => p.id === bulkModal.selectedPresetId);
             const custom = customTemplates.find((t) => `tpl_${t.template_id}` === bulkModal.selectedPresetId);
+            const selectedUsers = users.filter((u) => selectedUserIds.has(u.user_id));
+            const allTargetsAreAdmin = selectedUsers.length > 0 && selectedUsers.every((u) => u.role === 'admin');
             if (builtIn) {
-                body.allowed_menus = builtIn.menus;
+                body.allowed_menus = allTargetsAreAdmin
+                    ? sanitizeMenusForRole(builtIn.menus, 'admin')
+                    : [...builtIn.menus];
                 body.template_name = builtIn.label;
             } else if (custom) {
-                body.allowed_menus = custom.allowed_menus;
+                body.allowed_menus = allTargetsAreAdmin
+                    ? sanitizeMenusForRole(custom.allowed_menus, 'admin')
+                    : [...(custom.allowed_menus || [])];
                 body.template_name = custom.name;
             } else {
                 toast('กรุณาเลือกชุดสิทธิ์ที่ต้องการใช้งาน', 'warning');
@@ -1050,7 +1068,10 @@
             github_url: user.github_url || '',
             linkedin_url: user.linkedin_url || '',
             line_id: user.line_id || '',
-            allowed_menus: Array.isArray(user.allowed_menus) ? [...user.allowed_menus] : defaultMenus,
+            allowed_menus: sanitizeMenusForRole(
+                Array.isArray(user.allowed_menus) ? [...user.allowed_menus] : defaultMenus,
+                user.role || 'user'
+            ),
             allowed_projects: initialProjects,
             must_change_password: Boolean(user.must_change_password),
             monthly_token_quota: Number(user.monthly_token_quota || 0),
@@ -1106,16 +1127,20 @@
 
     // Permission helpers
     function toggleMenuPermission(menuId) {
+        if (formData.role === 'admin' && menuId === 'master_agent') {
+            toast('บัญชี Admin ไม่สามารถรับสิทธิ์เข้าถึงเมนู Master Agent ได้', 'warning');
+            return;
+        }
         if (formData.allowed_menus.includes(menuId)) {
             formData.allowed_menus = formData.allowed_menus.filter(id => id !== menuId);
         } else {
-            formData.allowed_menus = [...formData.allowed_menus, menuId];
+            formData.allowed_menus = sanitizeMenusForRole([...formData.allowed_menus, menuId], formData.role);
         }
     }
 
     function selectAllMenusForGroup(groupMenus) {
-        const merged = new Set([...formData.allowed_menus, ...groupMenus.map(m => m.id)]);
-        formData.allowed_menus = Array.from(merged);
+        const merged = [...formData.allowed_menus, ...groupMenus.map(m => m.id)];
+        formData.allowed_menus = sanitizeMenusForRole(merged, formData.role);
     }
 
     function clearMenusForGroup(groupMenus) {
@@ -1125,12 +1150,12 @@
 
     function applyPermissionPreset(preset) {
         if (formData.role === 'admin' && preset.id !== 'admin_full') {
-            // Keep current admin menus and apply the QA preset on top
+            // Keep current admin menus and apply the QA preset on top (excluding master_agent for Admin)
             const adminIds = formData.allowed_menus.filter(id => ADMIN_MENUS.some(m => m.id === id));
             const baseAdmin = adminIds.length > 0 ? adminIds : ADMIN_MENUS.map(m => m.id);
-            formData.allowed_menus = Array.from(new Set([...baseAdmin, ...preset.menus]));
+            formData.allowed_menus = sanitizeMenusForRole([...baseAdmin, ...preset.menus], 'admin');
         } else {
-            formData.allowed_menus = [...preset.menus];
+            formData.allowed_menus = sanitizeMenusForRole([...preset.menus], formData.role);
         }
         toast(`ใช้ชุดสิทธิ์ "${preset.label}" แล้ว`, 'info');
     }
@@ -1194,9 +1219,12 @@
         if (newRole === formData.role) return;
         formData.role = newRole;
         if (newRole === 'admin') {
-            // Additive: keep existing QA user menus and add admin default menus
-            formData.allowed_menus = Array.from(new Set([...ADMIN_MENUS.map(m => m.id), ...formData.allowed_menus]));
-            roleChangedNotice = 'เปลี่ยนเป็น Admin แล้ว — ระบบเพิ่มเมนูผู้ดูแลระบบให้โดยอัตโนมัติ (สามารถปรับเพิ่ม/ลดเมนูฝั่ง QA ได้ในแท็บกำหนดสิทธิ์)';
+            // Additive: keep existing QA user menus (EXCEPT master_agent) and add admin default menus
+            formData.allowed_menus = sanitizeMenusForRole(
+                [...ADMIN_MENUS.map(m => m.id), ...formData.allowed_menus],
+                'admin'
+            );
+            roleChangedNotice = 'เปลี่ยนเป็น Admin แล้ว — ระบบเพิ่มเมนูผู้ดูแลระบบให้โดยอัตโนมัติ (เมนู Master Agent ถูกแยกสิทธิ์ไว้เฉพาะ Standard User)';
         } else {
             // Strip admin-only menus when demoting to user
             const userIds = new Set(USER_MENUS.map(m => m.id));
@@ -1253,8 +1281,10 @@
         const issuedPassword = formData.password;
         const wasCreate = !isEditMode;
 
+        const sanitizedMenus = sanitizeMenusForRole(formData.allowed_menus, formData.role);
         const payload = {
             ...formData,
+            allowed_menus: sanitizedMenus,
             username: formData.username.trim(),
             email: formData.email.trim(),
             display_name: formData.display_name.trim()
@@ -1304,7 +1334,7 @@
                         data.user.display_name,
                         finalAvatarPath || '',
                         data.user.email,
-                        data.user.allowed_menus,
+                        sanitizeMenusForRole(data.user.allowed_menus, data.user.role),
                         data.user.allowed_projects
                     );
                 }
@@ -2352,15 +2382,29 @@
 
                     <div class="menu-permission-grid">
                         {#each USER_MENUS as menu}
-                            <label class="perm-card" class:active={formData.allowed_menus.includes(menu.id)}>
+                            {@const isRestrictedForAdmin = formData.role === 'admin' && menu.id === 'master_agent'}
+                            <label
+                                class="perm-card"
+                                class:active={!isRestrictedForAdmin && formData.allowed_menus.includes(menu.id)}
+                                class:disabled={isRestrictedForAdmin}
+                                title={isRestrictedForAdmin ? 'Admin ไม่สามารถเข้าถึงเมนู Master Agent ตามนโยบายการแยกสิทธิ์' : menu.desc}
+                            >
                                 <input
                                     type="checkbox"
-                                    checked={formData.allowed_menus.includes(menu.id)}
+                                    disabled={isRestrictedForAdmin}
+                                    checked={!isRestrictedForAdmin && formData.allowed_menus.includes(menu.id)}
                                     on:change={() => toggleMenuPermission(menu.id)}
                                 />
                                 <div class="perm-card-body">
-                                    <div class="perm-card-title">{menu.label}</div>
-                                    <div class="perm-card-desc">{menu.desc}</div>
+                                    <div class="perm-card-title">
+                                        {menu.label}
+                                        {#if isRestrictedForAdmin}
+                                            <span class="perm-locked-badge">เฉพาะ User</span>
+                                        {/if}
+                                    </div>
+                                    <div class="perm-card-desc">
+                                        {isRestrictedForAdmin ? 'สงวนสิทธิ์เฉพาะ Standard User — Admin ไม่สามารถเข้าถึง Master Agent' : menu.desc}
+                                    </div>
                                 </div>
                             </label>
                         {/each}
@@ -3997,9 +4041,13 @@
     }
     .perm-card:hover { background: var(--surface-card-hover); border-color: rgba(129, 140, 248, 0.35); }
     .perm-card.active { background: rgba(99, 102, 241, 0.14); border-color: rgba(129, 140, 248, 0.45); }
+    .perm-card.disabled { opacity: 0.52; cursor: not-allowed; background: rgba(15, 23, 42, 0.38); border-color: rgba(148, 163, 184, 0.18); }
+    .perm-card.disabled:hover { background: rgba(15, 23, 42, 0.38); border-color: rgba(148, 163, 184, 0.18); }
+    .perm-card.disabled input { cursor: not-allowed; }
     .perm-card input { margin-top: 3px; cursor: pointer; accent-color: var(--primary); }
     .perm-card-body { flex: 1; min-width: 0; }
-    .perm-card-title { font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 2px; }
+    .perm-card-title { font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .perm-locked-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(245, 158, 11, 0.4); color: #fbbf24; }
     .perm-card-desc { font-size: 11.5px; color: var(--text-dim); line-height: 1.35; }
 
     .project-access-options { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }

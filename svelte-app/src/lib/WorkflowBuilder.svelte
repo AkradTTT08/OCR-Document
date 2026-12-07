@@ -50,6 +50,7 @@
   // Chat logs from execution
   let chatLogs = [];
   let finalOutput = "";
+  let executionError = "";
   let isExecuting = false;
   let showChat = false;
   
@@ -256,6 +257,7 @@
   async function executeWorkflow() {
     isExecuting = true;
     showChat = true;
+    executionError = "";
     chatLogs = [{ speaker: '🔧 System', message: 'กำลังเตรียมรัน Pipeline...', type: 'system' }];
     finalOutput = "";
 
@@ -279,14 +281,60 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Execution failed');
-      
-      chatLogs = data.result.chat_logs || [];
-      finalOutput = data.result.final_output || "";
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      let data = null;
+      let rawText = '';
+      if (contentType.includes('application/json')) {
+        data = await res.json().catch(() => null);
+      } else {
+        rawText = (await res.text().catch(() => '')).trim();
+      }
+
+      const resultObj = data?.result && typeof data.result === 'object' ? data.result : (data || {});
+      const returnedLogs = Array.isArray(resultObj.chat_logs)
+        ? resultObj.chat_logs
+        : Array.isArray(resultObj.logs)
+          ? resultObj.logs
+          : Array.isArray(data?.chat_logs)
+            ? data.chat_logs
+            : [];
+      const statusStr = String(resultObj.status || '').toLowerCase();
+      const failed =
+        !res.ok ||
+        data?.success === false ||
+        resultObj.success === false ||
+        statusStr === 'failed' ||
+        statusStr === 'invalid' ||
+        statusStr === 'error';
+
+      if (failed) {
+        const errMsg =
+          data?.error ||
+          resultObj?.error ||
+          (rawText && !rawText.startsWith('<') ? rawText.slice(0, 200) : '') ||
+          `Execution failed (HTTP ${res.status})`;
+        executionError = errMsg;
+        finalOutput = resultObj.final_output || '';
+        const baseLogs = returnedLogs.length > 0 ? [...returnedLogs] : [...chatLogs];
+        const hasSameError = baseLogs.some(
+          (l) => l.type === 'error' && String(l.message || '').includes(errMsg)
+        );
+        chatLogs = hasSameError
+          ? baseLogs
+          : [...baseLogs, { speaker: '🔧 System', message: `❌ ERROR: ${errMsg}`, type: 'error' }];
+        toast(`รัน Workflow ไม่สำเร็จ: ${errMsg}`, 'error');
+        return;
+      }
+
+      chatLogs = returnedLogs;
+      finalOutput = resultObj.final_output || "";
+      toast('รัน Workflow เสร็จสิ้นแล้ว', 'success');
     } catch(e) {
-      chatLogs = [...chatLogs, { speaker: '🔧 System', message: `❌ ERROR: ${e.message}`, type: 'error' }];
+      const errMsg = e?.message || 'เกิดข้อผิดพลาดระหว่างรัน Workflow';
+      executionError = errMsg;
+      chatLogs = [...chatLogs, { speaker: '🔧 System', message: `❌ ERROR: ${errMsg}`, type: 'error' }];
+      toast(`รัน Workflow ไม่สำเร็จ: ${errMsg}`, 'error');
     } finally {
       isExecuting = false;
     }
@@ -313,8 +361,10 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      if (!res.ok) throw new Error('Save failed');
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) {
+        throw new Error(data?.error || `Save failed (HTTP ${res.status})`);
+      }
       if (data.id) {
         currentWorkflowId = data.id;
       }
@@ -479,7 +529,12 @@
             {/if}
           </div>
 
-          {#if finalOutput && !isExecuting}
+          {#if executionError && !isExecuting}
+            <div class="final-output-bar is-error" role="alert">
+              <span class="final-label">⚠️ รัน Pipeline ไม่สำเร็จ</span>
+              <span class="final-error-detail" title={executionError}>{executionError}</span>
+            </div>
+          {:else if finalOutput && !isExecuting}
             <div class="final-output-bar">
               <span class="final-label">🎯 ผลลัพธ์พร้อมแล้ว</span>
               <button type="button" class="copy-btn" on:click={copyFinalOutput}>📋 Copy</button>
@@ -887,7 +942,23 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
     background: #052e16;
+  }
+  .final-output-bar.is-error {
+    background: rgba(127, 29, 29, 0.34);
+    border-top-color: rgba(248, 113, 113, 0.35);
+  }
+  .final-output-bar.is-error .final-label {
+    color: #fca5a5;
+  }
+  .final-error-detail {
+    font-size: 11px;
+    color: #fecaca;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 195px;
   }
   .final-label { font-size: 12px; color: #4ade80; font-weight: 600; }
   .copy-btn {
