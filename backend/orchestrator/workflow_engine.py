@@ -58,8 +58,13 @@ def is_critic_pass(feedback: str) -> bool:
     return bool(_PASS_REGEX.match(feedback.strip()))
 
 
-def execute_agent(agent_type: str, input_data: str, params: Dict[str, Any]) -> str:
-    """Executes a specific QA workflow agent with the given input."""
+def execute_agent(
+    agent_type: str,
+    input_data: str,
+    params: Dict[str, Any],
+    user_context: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Executes a specific QA workflow agent with the given input and optional project authorization context."""
     logger.info(f"Executing agent: {agent_type}")
     safe_params = params if isinstance(params, dict) else {}
     text_input = "" if input_data is None else str(input_data)
@@ -74,11 +79,16 @@ def execute_agent(agent_type: str, input_data: str, params: Dict[str, Any]) -> s
 
     if agent_type == "qa_consult":
         from orchestrator.master_agent import qa_consult
+        concise_instruction = str(
+            safe_params.get("instruction")
+            or "กรุณาตรวจสอบและประเมินความถูกต้องของเนื้อหาที่แนบเทียบกับ Knowledge Base และมาตรฐานของโครงการ"
+        ).strip()
         return qa_consult(
             project_id=safe_params.get("project_id", ""),
-            instruction=text_input,
+            instruction=concise_instruction,
             original_text=text_input,
             doc_type=safe_params.get("doc_type", "general"),
+            user_context=user_context,
         )
 
     if agent_type == "qa_research":
@@ -87,11 +97,15 @@ def execute_agent(agent_type: str, input_data: str, params: Dict[str, Any]) -> s
             project_id=safe_params.get("project_id", ""),
             question=text_input,
             research_mode=safe_params.get("research_mode", "deep_research"),
+            user_context=user_context,
         )
 
     if agent_type == "qa_doc_create":
+        from orchestrator.master_agent import _is_project_authorized
+        project_id = str(safe_params.get("project_id", "") or "").strip()
+        if project_id and not _is_project_authorized(project_id, user_context):
+            raise PermissionError("Unauthorized project access in qa_doc_create")
         from agent_6_doc_creator import create_qa_document
-        project_id = safe_params.get("project_id", "")
         skill_id = safe_params.get("skill_id") or ""
         doc_type = safe_params.get("doc_type", "General Document")
         doc_name = safe_params.get("doc_name", "Generated Doc")
@@ -117,6 +131,7 @@ def execute_debate_loop(
     initial_input: str,
     params: Dict[str, Any],
     chat_logs: List[Dict[str, str]],
+    user_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Runs a bounded iterative debate between a generator and a critic."""
     safe_params = params if isinstance(params, dict) else {}
@@ -149,7 +164,7 @@ def execute_debate_loop(
 
         chat_logs.append(make_msg(gen_name, "⏳ กำลังสร้าง/แก้ไขเนื้อหา...", "info"))
         try:
-            current_content = execute_agent(generator, gen_input, safe_params)
+            current_content = execute_agent(generator, gen_input, safe_params, user_context=user_context)
         except Exception as e:
             logger.error(f"Debate generator '{generator}' failed on round {i + 1}: {e}", exc_info=True)
             chat_logs.append(make_msg(gen_name, f"❌ การสร้างเนื้อหาล้มเหลวในรอบที่ {i + 1}", "error"))
@@ -158,16 +173,22 @@ def execute_debate_loop(
         preview = current_content[:500] + ("..." if len(current_content) > 500 else "")
         chat_logs.append(make_msg(gen_name, preview, "speak"))
 
-        # 2. Critic phase
-        critic_input = (
-            "Please critically evaluate the following content. "
+        # 2. Critic phase (avoid duplicating draft into both original_text and instruction for qa_consult)
+        critic_directive = (
+            "Please critically evaluate the attached draft. "
             "If it fully meets requirements, reply with exactly 'PASS' and nothing else. "
-            f"Otherwise provide specific, actionable feedback for improvement.\n\n{current_content}"
+            "Otherwise provide specific, actionable feedback for improvement."
         )
+        if critic == "qa_consult":
+            critic_params = {**safe_params, "instruction": critic_directive}
+            critic_input = current_content
+        else:
+            critic_params = safe_params
+            critic_input = f"{critic_directive}\n\n{current_content}"
 
         chat_logs.append(make_msg(crit_name, "⏳ กำลังตรวจสอบและวิจารณ์...", "info"))
         try:
-            critic_feedback = execute_agent(critic, critic_input, safe_params)
+            critic_feedback = execute_agent(critic, critic_input, critic_params, user_context=user_context)
         except Exception as e:
             logger.error(f"Debate critic '{critic}' failed on round {i + 1}: {e}", exc_info=True)
             chat_logs.append(make_msg(crit_name, f"❌ การตรวจสอบล้มเหลวในรอบที่ {i + 1}", "error"))
@@ -271,7 +292,11 @@ def _validate_and_sort_dag(
     return topo_order, node_map, incoming_sources, None
 
 
-def run_workflow(nodes: List[Dict], edges: List[Dict]) -> Dict[str, Any]:
+def run_workflow(
+    nodes: List[Dict],
+    edges: List[Dict],
+    user_context: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
     Validates and executes a DAG of workflow nodes.
     Returns structured status dict with chat_logs (and `logs` alias), final_output, node_outputs,
@@ -323,7 +348,7 @@ def run_workflow(nodes: List[Dict], edges: List[Dict]) -> Dict[str, Any]:
                 agent_type = data.get("agent_type")
                 name = agent_name(agent_type)
                 chat_logs.append(make_msg(name, "⏳ กำลังทำงาน...", "info"))
-                result = execute_agent(agent_type, combined_input, data)
+                result = execute_agent(agent_type, combined_input, data, user_context=user_context)
                 outputs[current_id] = result
                 last_node_output = result
                 preview = result[:500] + ("..." if len(result) > 500 else "")
@@ -332,7 +357,14 @@ def run_workflow(nodes: List[Dict], edges: List[Dict]) -> Dict[str, Any]:
             elif node_type == "debate":
                 generator = data.get("generator")
                 critic = data.get("critic")
-                result = execute_debate_loop(generator, critic, combined_input, data, chat_logs)
+                result = execute_debate_loop(
+                    generator,
+                    critic,
+                    combined_input,
+                    data,
+                    chat_logs,
+                    user_context=user_context,
+                )
                 outputs[current_id] = result
                 last_node_output = result
 

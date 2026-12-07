@@ -770,8 +770,12 @@ class TestWorkflowEngine(unittest.TestCase):
             st.status = "completed"
             return st
 
+        captured_consult = {}
+
         def fake_consult(st: QAState):
-            st.report = f"CONSULT OK: {st.instruction}"
+            captured_consult["original_text"] = st.original_text
+            captured_consult["instruction"] = st.instruction
+            st.report = f"CONSULT OK: {st.original_text}"
             st.status = "completed"
             return st
 
@@ -811,6 +815,9 @@ class TestWorkflowEngine(unittest.TestCase):
 
         self.assertEqual(out_sec, "SEC OK")
         self.assertEqual(out_con, "CONSULT OK: audit SRS")
+        # Verify full document payload is NOT duplicated into both original_text and instruction
+        self.assertEqual(captured_consult["original_text"], "audit SRS")
+        self.assertNotEqual(captured_consult["instruction"], "audit SRS")
         self.assertEqual(out_res, "RESEARCH OK: find auth req")
         self.assertEqual(out_doc, "DOC CREATED WITH: Include 2FA edge cases")
         self.assertEqual(captured_doc_call["custom_prompt"], "Include 2FA edge cases")
@@ -883,10 +890,13 @@ class TestWorkflowEngine(unittest.TestCase):
 
         gen_inputs = []
 
-        def fake_exec(agent_type, input_data, params):
+        def fake_exec(agent_type, input_data, params, user_context=None):
             if agent_type == "qa_doc_create":
                 gen_inputs.append(input_data)
                 return f"Draft #{len(gen_inputs)}"
+            # Verify qa_consult critic gets concise directive in params['instruction'] and draft once in input_data
+            self.assertIn("PASS", params.get("instruction", ""))
+            self.assertNotIn("Please critically evaluate", input_data)
             # Return "PASSWORD weak" so loose startswith("PASS") would falsely stop on round 1!
             return "PASSWORD weak — please strengthen"
 
@@ -925,6 +935,78 @@ class TestWorkflowEngine(unittest.TestCase):
         self.assertEqual(res["status"], "failed")
         self.assertIsNotNone(res["error"])
         self.assertFalse(any("ทำงานเสร็จสิ้น" in m["message"] for m in res["chat_logs"]))
+
+    def test_workflow_forwards_user_context_and_blocks_unauthorized_project(self):
+        from orchestrator.workflow_engine import run_workflow
+
+        proj_a = "11111111-1111-1111-1111-111111111111"
+        proj_b = "22222222-2222-2222-2222-222222222222"
+        user_ctx = {"user_id": "u1", "role": "user", "allowed_projects": [proj_a]}
+
+        nodes = [
+            {"id": "in1", "type": "input", "data": {"text": "REQ-01"}},
+            {"id": "ag1", "type": "agent", "data": {"agent_type": "qa_consult", "project_id": proj_b}},
+        ]
+        edges = [{"source": "in1", "target": "ag1"}]
+
+        with patch("orchestrator.master_agent.run_qa_consult") as mock_consult:
+            res = run_workflow(nodes, edges, user_context=user_ctx)
+
+        self.assertFalse(res["success"])
+        self.assertEqual(res["status"], "failed")
+        self.assertEqual(mock_consult.call_count, 0)
+
+    def test_gemini_contents_alternation_coalesces_manual_mode_and_strips_leading_model(self):
+        from orchestrator.master_agent import MasterAgent
+        from orchestrator.state import QASecurityState
+
+        captured_run = {}
+        captured_comp = {}
+
+        def fake_sec(st: QASecurityState) -> QASecurityState:
+            st.report = "No vulnerabilities"
+            st.status = "completed"
+            return st
+
+        def fake_rotate_run(**kwargs):
+            captured_run["contents"] = kwargs["contents"]
+            return _make_fake_response(text="สรุปเรียบร้อย"), "gemini-2.5-flash"
+
+        def fake_rotate_comp(**kwargs):
+            captured_comp["contents"] = kwargs["contents"]
+            return _make_fake_response(text="สวัสดีครับ"), "gemini-2.5-flash"
+
+        msgs_with_leading_assistant_and_dup_user = [
+            {"role": "assistant", "content": "Welcome banner"},
+            {"role": "user", "content": "Part 1"},
+            {"role": "user", "content": "Part 2"},
+            {"role": "assistant", "content": "Reply 1"},
+            {"role": "user", "content": "SELECT * FROM t"},
+        ]
+
+        with patch("ocr_engine.get_all_api_keys", return_value=["k0"]), \
+             patch("orchestrator.master_agent.run_qa_security", side_effect=fake_sec), \
+             patch("orchestrator.master_agent.generate_content_with_rotation", side_effect=fake_rotate_run):
+            res = MasterAgent.run(
+                msgs_with_leading_assistant_and_dup_user,
+                target_agents=["security"],
+                dispatch_mode="manual",
+            )
+
+        self.assertTrue(res["success"])
+        roles = [c.role for c in captured_run["contents"]]
+        # Leading model stripped; consecutive user turns coalesced; manual sub-agent notes merged onto last user Content
+        self.assertEqual(roles, ["user", "model", "user"])
+        self.assertEqual(len(captured_run["contents"][0].parts), 2)
+        self.assertEqual(len(captured_run["contents"][-1].parts), 2)
+
+        with patch("ocr_engine.get_all_api_keys", return_value=["k0"]), \
+             patch("orchestrator.master_agent.generate_content_with_rotation", side_effect=fake_rotate_comp):
+            res_c = MasterAgent.run_companion(msgs_with_leading_assistant_and_dup_user, persona_id="bot")
+
+        self.assertTrue(res_c["success"])
+        comp_roles = [c.role for c in captured_comp["contents"]]
+        self.assertEqual(comp_roles, ["user", "model", "user"])
 
 
 if __name__ == "__main__":
