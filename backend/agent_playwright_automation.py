@@ -13,15 +13,252 @@ import re
 import json
 import uuid
 import time
+import socket
+import ipaddress
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
+from urllib.parse import urlparse
 
 from db_ingestion import get_db_connection
 from gemini_utils import call_gemini
 
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
+WEB_STATES_DIR = BASE_DIR / "uploads" / "cache" / "web_states"
+
+_WEB_STATE_FILENAME_RE = re.compile(r"^web_state_[0-9a-f]{8,32}\.json$")
+_EXPLICIT_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*):")
+
+_ALWAYS_BLOCKED_METADATA_HOSTS = frozenset({
+    "169.254.169.254",
+    "169.254.170.2",
+    "fd00:ec2::254",
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "instance-data",
+})
+
+_DOCKER_INTERNAL_HOSTS = frozenset({
+    "owasp_zap",
+    "spectra_owasp_zap",
+    "qa_agent_db",
+    "spectra_auth_db",
+    "mcp_server",
+    "spectra_mcp_server",
+    "spectra_backend",
+    "backend",
+    "postgres",
+    "redis",
+    "host.docker.internal",
+    "gateway.docker.internal",
+})
+
+
+def resolve_web_state_file(web_state_file: Optional[str], *, must_exist: bool = True) -> Optional[Path]:
+    """
+    Confine web_state_file strictly to opaque web_state_<hex>.json filenames inside WEB_STATES_DIR.
+    Prevents arbitrary local file inclusion / path traversal (CWE-22).
+    """
+    if web_state_file is None or (isinstance(web_state_file, str) and not web_state_file.strip()):
+        return None
+    if not isinstance(web_state_file, str):
+        raise ValueError("Invalid web_state_file identifier")
+    candidate = web_state_file.strip()
+    if "/" in candidate or "\\" in candidate or ".." in candidate or not _WEB_STATE_FILENAME_RE.match(candidate):
+        raise ValueError("Invalid web_state_file identifier; must match web_state_<hex>.json")
+
+    WEB_STATES_DIR.mkdir(parents=True, exist_ok=True)
+    base_real = os.path.realpath(str(WEB_STATES_DIR))
+    target_real = os.path.realpath(os.path.join(base_real, candidate))
+    if os.path.commonpath([base_real, target_real]) != base_real or target_real == base_real:
+        raise ValueError("Invalid web_state_file path")
+
+    target_path = Path(target_real)
+    if must_exist and not target_path.is_file():
+        return None
+    return target_path
+
+
+def _cleanup_old_web_states(max_age_sec: int = 86400, max_files: int = 100) -> None:
+    """Opportunistically prune expired web_state JSON files in WEB_STATES_DIR."""
+    try:
+        if not WEB_STATES_DIR.is_dir():
+            return
+        now = time.time()
+        entries = []
+        for p in WEB_STATES_DIR.glob("web_state_*.json"):
+            try:
+                st = p.stat()
+                if now - st.st_mtime > max_age_sec:
+                    p.unlink(missing_ok=True)
+                else:
+                    entries.append((st.st_mtime, p))
+            except OSError:
+                pass
+        if len(entries) > max_files:
+            entries.sort(key=lambda item: item[0])
+            for _, stale in entries[:-max_files]:
+                try:
+                    stale.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    except Exception:
+        pass
+
+
+def _host_in_allowed_domains(hostname: str) -> bool:
+    raw_allow = (os.environ.get("ALLOWED_DOMAINS") or "").strip()
+    if not raw_allow:
+        return False
+    host = hostname.strip().lower().rstrip(".")
+    patterns = [p.strip().lower() for p in re.split(r"[,;\s]+", raw_allow) if p.strip()]
+    for pat in patterns:
+        if "://" in pat:
+            pat = (urlparse(pat).hostname or "").lower()
+        pat = pat.split("/")[0].split(":")[0].strip().rstrip(".")
+        if not pat:
+            continue
+        if pat == host:
+            return True
+        if pat.startswith("*.") and host.endswith(pat[1:]) and len(host) > len(pat[1:]):
+            return True
+        try:
+            net = ipaddress.ip_network(pat, strict=False)
+            ip_obj = ipaddress.ip_address(host)
+            if ip_obj in net:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def _is_forbidden_ip(ip_obj, *, allow_private: bool) -> Optional[str]:
+    """Return block reason if ip_obj is unsafe for SSRF, else None."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+
+    if str(ip_obj) in _ALWAYS_BLOCKED_METADATA_HOSTS:
+        return "Blocked cloud metadata target"
+    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+        return "Blocked link-local, multicast, or unspecified IP address"
+    if not allow_private and (ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_reserved):
+        return "Blocked private or loopback target (set SPECTRA_ALLOW_PRIVATE_URLS=true or ALLOWED_DOMAINS for local QA targets)"
+    return None
+
+
+def validate_navigation_url(raw_url: str, *, allow_private: Optional[bool] = None) -> str:
+    """
+    Validate a target URL before Playwright browser navigation.
+    - Enforces http:// or https:// schemes ONLY (blocks file://, javascript:, data:, ftp:, etc.)
+    - Always blocks cloud metadata & link-local addresses (169.254.169.254, fe80::/10, etc.)
+    - Blocks loopback, private RFC1918, and Docker-internal hostnames (e.g. owasp_zap) unless
+      explicitly allowed via SPECTRA_ALLOW_PRIVATE_URLS=true or ALLOWED_DOMAINS.
+    """
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise ValueError("Target URL is required")
+
+    candidate = raw_url.strip()
+    if len(candidate) > 2048 or any(ord(ch) < 32 or ch.isspace() for ch in candidate):
+        raise ValueError("Invalid characters or whitespace in target URL")
+
+    scheme_match = _EXPLICIT_SCHEME_RE.match(candidate)
+    if scheme_match:
+        scheme_raw = scheme_match.group(1).lower()
+        if scheme_raw not in ("http", "https"):
+            raise ValueError(f"Unsupported URL scheme '{scheme_raw}'; only http and https are allowed")
+        if not candidate.lower().startswith(("http://", "https://")):
+            raise ValueError("Malformed HTTP(S) URL")
+    else:
+        candidate = "https://" + candidate
+
+    parsed = urlparse(candidate)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("Only http and https URLs are allowed")
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not hostname:
+        raise ValueError("Target URL must include a valid hostname")
+
+    # Cloud metadata targets are NEVER allowed
+    if hostname in _ALWAYS_BLOCKED_METADATA_HOSTS or hostname.endswith(".metadata.google.internal"):
+        raise ValueError("Target URL blocked by SSRF protection (metadata endpoint)")
+
+    explicitly_allowed = _host_in_allowed_domains(hostname)
+    if allow_private is None:
+        allow_private_effective = os.environ.get("SPECTRA_ALLOW_PRIVATE_URLS", "false").strip().lower() in (
+            "1", "true", "yes", "on"
+        )
+    else:
+        allow_private_effective = bool(allow_private)
+
+    # Docker internal services (e.g. owasp_zap, qa_agent_db) are blocked unless explicitly in ALLOWED_DOMAINS
+    if hostname in _DOCKER_INTERNAL_HOSTS and not explicitly_allowed:
+        raise ValueError(f"Target host '{hostname}' is an internal service blocked by SSRF policy")
+
+    effective_allow_private = allow_private_effective or explicitly_allowed
+
+    if not effective_allow_private:
+        if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+            raise ValueError(f"Private/local host '{hostname}' blocked by SSRF protection")
+
+    # Direct IP literal check
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip_literal = None
+
+    if ip_literal is not None:
+        reason = _is_forbidden_ip(ip_literal, allow_private=effective_allow_private)
+        if reason:
+            raise ValueError(f"Target URL blocked by SSRF protection: {reason}")
+        return candidate
+
+    # Reject single-label hostnames (e.g. internal container aliases) unless explicitly allowed
+    if "." not in hostname and not effective_allow_private:
+        raise ValueError(f"Internal hostname '{hostname}' blocked by SSRF protection")
+
+    # Resolve hostname DNS and check every returned IP
+    try:
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        addr_infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+        for info in addr_infos:
+            ip_str = info[4][0]
+            try:
+                resolved_ip = ipaddress.ip_address(ip_str)
+            except ValueError:
+                continue
+            reason = _is_forbidden_ip(resolved_ip, allow_private=effective_allow_private)
+            if reason:
+                raise ValueError(f"Target URL resolves to restricted IP ({reason})")
+    except ValueError:
+        raise
+    except OSError:
+        # Unresolvable external hostname will fail cleanly during Playwright navigation
+        pass
+
+    return candidate
+
+
+def install_playwright_ssrf_guard(page) -> None:
+    """Attach a Playwright route interceptor to block SSRF/file:// redirects and subrequests."""
+    def _route_handler(route):
+        req_url = route.request.url or ""
+        res_type = getattr(route.request, "resource_type", "") or ""
+        low = req_url.lower()
+        # Permit in-memory data/blob URLs for non-navigation assets (images/fonts/stylesheets)
+        if low.startswith(("data:", "blob:")) and res_type not in ("document", "xhr", "fetch", "websocket"):
+            route.continue_()
+            return
+        try:
+            validate_navigation_url(req_url)
+            route.continue_()
+        except ValueError as err:
+            logger.warning(f"Playwright SSRF route guard blocked request to {req_url}: {err}")
+            route.abort("blockedbyclient")
+
+    page.route("**/*", _route_handler)
 
 
 def init_playwright_automation_tables():
@@ -1438,9 +1675,10 @@ def playwright_mcp_interactive_play(
     if not url or not url.strip():
         return False, "กรุณาระบุ Target URL ที่ต้องการให้ Playwright MCP เข้าสำรวจและเล่นระบบ"
 
-    target_url = url.strip()
-    if not target_url.startswith("http://") and not target_url.startswith("https://"):
-        target_url = "https://" + target_url
+    try:
+        target_url = validate_navigation_url(url)
+    except ValueError as url_err:
+        return False, f"URL เป้าหมายไม่ผ่านการตรวจสอบความปลอดภัย: {url_err}"
 
     attachments_dir = BASE_DIR / "uploads" / "attachments"
     attachments_dir.mkdir(parents=True, exist_ok=True)
@@ -1479,6 +1717,7 @@ def playwright_mcp_interactive_play(
                 user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
             )
             page = context.new_page()
+            install_playwright_ssrf_guard(page)
             page.on("console", lambda msg: console_errors.append(f"[{msg.type}] {msg.text}") if msg.type in ("error", "warning") else None)
 
             # Step 1: browser_navigate
@@ -1742,7 +1981,8 @@ def playwright_mcp_interactive_play(
 
             for link_url, link_text, link_loc in internal_links[:2]:
                 try:
-                    page.goto(link_url, wait_until="domcontentloaded", timeout=10000)
+                    safe_link_url = validate_navigation_url(link_url)
+                    page.goto(safe_link_url, wait_until="domcontentloaded", timeout=10000)
                     page.wait_for_timeout(800)
                     sub_state = capture_mcp_snapshot(page)
                     pages_state.append(sub_state)
@@ -1860,9 +2100,11 @@ def playwright_mcp_interactive_play(
             }
 
         total_elements = sum(len(p["elements"]) for p in pages_state)
-        output_file = f"web_state_{uuid.uuid4().hex[:8]}.json"
+        output_file = f"web_state_{uuid.uuid4().hex[:12]}.json"
+        output_path = resolve_web_state_file(output_file, must_exist=False)
 
         web_state = {
+            "project_id": str(project_id or ""),
             "url": target_url,
             "title": pages_state[0]["title"] if pages_state else "Target Web App",
             "browser_engine": browser_type,
@@ -1881,8 +2123,9 @@ def playwright_mcp_interactive_play(
             "pages": pages_state
         }
 
-        with open(output_file, "w", encoding="utf-8") as f:
+        with open(output_path, "w", encoding="utf-8") as f:
             json.dump(web_state, f, ensure_ascii=False, indent=2)
+        _cleanup_old_web_states()
 
         return True, {"web_state": web_state, "file_saved": output_file}
     except Exception as e:
@@ -1913,31 +2156,47 @@ def generate_accurate_playwright_scripts(
     Also computes initial Flow & Business Accuracy metrics for every generated suite.
     """
     try:
-        # 1. Load Structured Requirements
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT req_code, title, description, steps, expected_results
-            FROM structured_requirements
-            WHERE project_id = %s::uuid
-            ORDER BY req_code ASC
-        """, (project_id,))
-        req_rows = cursor.fetchall()
+        # 1. Validate project_id UUID (defense-in-depth) and load Structured Requirements
+        try:
+            canonical_pid = str(uuid.UUID(str(project_id).strip()))
+        except Exception:
+            return False, "Invalid project_id format (UUID required)"
 
-        # Also fetch project default_base_url if target_url not provided
-        if not target_url:
-            try:
-                cursor.execute("SELECT default_base_url FROM projects WHERE project_id = %s::uuid", (project_id,))
-                pr = cursor.fetchone()
-                if pr and pr[0]:
-                    target_url = pr[0].strip()
-            except Exception:
-                pass
+        conn = None
+        cursor = None
+        try:
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT req_code, title, description, steps, expected_results
+                FROM structured_requirements
+                WHERE project_id = %s::uuid
+                ORDER BY req_code ASC
+            """, (canonical_pid,))
+            req_rows = cursor.fetchall()
+
+            # Also fetch project default_base_url if target_url not provided
+            if not target_url:
+                try:
+                    cursor.execute("SELECT default_base_url FROM projects WHERE project_id = %s::uuid", (canonical_pid,))
+                    pr = cursor.fetchone()
+                    if pr and pr[0]:
+                        target_url = pr[0].strip()
+                except Exception:
+                    pass
+        finally:
+            if cursor:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         if not target_url:
             target_url = "http://localhost:5173"
-
-        cursor.close()
-        conn.close()
 
         formatted_reqs = []
         for r in req_rows:
@@ -1963,11 +2222,15 @@ def generate_accurate_playwright_scripts(
             if filtered_tc:
                 selected_test_cases = filtered_tc
 
-        # 3. Load Web State & Recorded Actions if available
+        # 3. Load Web State & Recorded Actions strictly from confined WEB_STATES_DIR
         web_state = {}
-        if web_state_file and os.path.exists(web_state_file):
-            with open(web_state_file, "r", encoding="utf-8") as f:
+        resolved_ws = resolve_web_state_file(web_state_file, must_exist=True)
+        if resolved_ws is not None:
+            with open(resolved_ws, "r", encoding="utf-8") as f:
                 web_state = json.load(f)
+            ws_pid = str(web_state.get("project_id") or "").strip()
+            if ws_pid and ws_pid.lower() != canonical_pid.lower():
+                return False, "web_state_file does not belong to the requested project"
             if not recorded_actions:
                 recorded_actions = web_state.get("recorded_actions", [])
             if web_state.get("url"):
@@ -2143,13 +2406,19 @@ test.describe('Spectra QA Business & Flow Verification Suite', () => {{
 
         # Save generated suites to deterministic PLAYWRIGHT_TESTS_DIR/<project_id>/
         from agent_5_test_runner import PLAYWRIGHT_TESTS_DIR
-        project_tests_dir = os.path.join(PLAYWRIGHT_TESTS_DIR, str(project_id))
+        os.makedirs(PLAYWRIGHT_TESTS_DIR, exist_ok=True)
+        base_tests_dir = os.path.realpath(PLAYWRIGHT_TESTS_DIR)
+        project_tests_dir = os.path.realpath(os.path.join(base_tests_dir, canonical_pid))
+        if os.path.commonpath([base_tests_dir, project_tests_dir]) != base_tests_dir or project_tests_dir == base_tests_dir:
+            return False, "Invalid project test directory"
         os.makedirs(project_tests_dir, exist_ok=True)
 
         saved_suites = []
         for idx, suite in enumerate(result_data.get("suites", []), 1):
             raw_fname = suite.get("file_name") or f"suite_{idx}_{uuid.uuid4().hex[:6]}.spec.ts"
-            safe_fname = re.sub(r"[^a-zA-Z0-9_.-]", "_", raw_fname)
+            safe_fname = re.sub(r"[^a-zA-Z0-9_.-]", "_", raw_fname).lstrip(".-")
+            if not safe_fname or ".." in safe_fname:
+                safe_fname = f"suite_{idx}_{uuid.uuid4().hex[:6]}.spec.ts"
             if not safe_fname.endswith(".spec.ts"):
                 safe_fname += ".spec.ts"
 
@@ -2157,13 +2426,15 @@ test.describe('Spectra QA Business & Flow Verification Suite', () => {{
             if code_str.startswith("```"):
                 code_str = re.sub(r"^```(?:typescript|ts)?\s*|\s*```$", "", code_str, flags=re.MULTILINE).strip()
 
-            file_path = os.path.join(project_tests_dir, safe_fname)
+            file_path = os.path.realpath(os.path.join(project_tests_dir, safe_fname))
+            if os.path.commonpath([project_tests_dir, file_path]) != project_tests_dir:
+                continue
             with open(file_path, "w", encoding="utf-8") as f:
                 f.write(code_str)
 
             suite["file_name"] = safe_fname
             suite["code"] = code_str
-            suite["saved_path"] = f"{project_id}/{safe_fname}"
+            suite["saved_path"] = f"{canonical_pid}/{safe_fname}"
             suite["flow_alignment_score"] = suite.get("flow_alignment_score") or 93
             suite["business_compliance_score"] = suite.get("business_compliance_score") or 91
             suite["locator_resilience_score"] = suite.get("locator_resilience_score") or 94

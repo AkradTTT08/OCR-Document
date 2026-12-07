@@ -447,7 +447,15 @@ def execute_customized_test_run(project_id: str, payload: dict):
         card_title: str
         description: str
     """
-    target_url = payload.get("target_url") or "http://localhost:5173"
+    raw_target_url = payload.get("target_url") or "http://localhost:5173"
+    from agent_playwright_automation import validate_navigation_url, install_playwright_ssrf_guard
+    try:
+        target_url = validate_navigation_url(raw_target_url)
+    except ValueError as url_err:
+        return {
+            "success": False,
+            "error": f"URL เป้าหมายถูกบล็อกตามนโยบายความปลอดภัย: {url_err}",
+        }
     environment = payload.get("environment") or "UAT"
     user_role = payload.get("user_role") or "Admin"
     test_cases = payload.get("test_cases") or []
@@ -485,6 +493,7 @@ def execute_customized_test_run(project_id: str, payload: dict):
             browser = p.chromium.launch(headless=True, args=['--no-sandbox', '--disable-setuid-sandbox'])
             context = browser.new_context(viewport={'width': 1280, 'height': 800})
             page = context.new_page()
+            install_playwright_ssrf_guard(page)
 
             page.on("console", lambda msg: web_state["error_logs"].append(f"[{msg.type}] {msg.text}") if msg.type in ["error", "warning"] else None)
 
@@ -499,18 +508,21 @@ def execute_customized_test_run(project_id: str, payload: dict):
                 web_state["step_execution_logs"].append(f"✅ Connection established. Page loaded in {environment} mode.")
             except Exception as net_err:
                 logger.warning(f"Connection issue on {target_url}: {net_err}")
-                web_state["step_execution_logs"].append(f"⚠️ Direct connect issue: {net_err}. Probing fallback ports...")
-                # Try localhost fallbacks
-                for fb in ["http://localhost:5173", "http://localhost:3000"]:
-                    try:
-                        page.goto(fb, timeout=4000, wait_until='domcontentloaded')
-                        connected = True
-                        web_state["status"] = "connected"
-                        web_state["url"] = fb
-                        web_state["step_execution_logs"].append(f"✅ Connected via fallback server: {fb}")
-                        break
-                    except Exception:
-                        pass
+                web_state["step_execution_logs"].append(f"⚠️ Direct connect issue: {net_err}.")
+                allow_priv = os.environ.get("SPECTRA_ALLOW_PRIVATE_URLS", "false").strip().lower() in ("1", "true", "yes", "on")
+                if allow_priv:
+                    # Only probe localhost fallbacks when local private URLs are explicitly enabled
+                    for fb in ["http://localhost:5173", "http://localhost:3000"]:
+                        try:
+                            safe_fb = validate_navigation_url(fb)
+                            page.goto(safe_fb, timeout=4000, wait_until='domcontentloaded')
+                            connected = True
+                            web_state["status"] = "connected"
+                            web_state["url"] = safe_fb
+                            web_state["step_execution_logs"].append(f"✅ Connected via fallback server: {safe_fb}")
+                            break
+                        except Exception:
+                            pass
 
             if connected:
                 page.wait_for_timeout(1500)
@@ -658,7 +670,7 @@ Return strictly JSON matching this structure:
 
     # Generate Markdown Report
     screenshot_fn = web_state.get("screenshot_filename")
-    shot_md = f"\n\n![Live Test Evidence](http://localhost:5000/api/attachments/{screenshot_fn})" if screenshot_fn and os.path.exists(web_state.get("screenshot_path", "")) else ""
+    shot_md = f"\n\n![Live Test Evidence](/api/attachments/{screenshot_fn})" if screenshot_fn and os.path.exists(web_state.get("screenshot_path", "")) else ""
 
     matched_list = "\n".join([f"- {m}" for m in matched_criteria]) or "- ตรวจสอบตามเกณฑ์ทั่วไป"
     discrepancy_list = "\n".join([f"- ❌ **[{d.get('severity', 'Defect')}]** {d.get('item')}: {d.get('impact', '')}" for d in discrepancies]) or "- ไม่มีข้อบกพร่อง ตรวจสอบผ่านทุกรายการ"
@@ -853,7 +865,7 @@ Return strictly JSON matching this structure:
         "discrepancies": discrepancies,
         "recommendation": recommendation,
         "logs": logs_text,
-        "screenshot_url": f"http://localhost:5000/api/attachments/{screenshot_fn}" if screenshot_fn else None,
+        "screenshot_url": f"/api/attachments/{screenshot_fn}" if screenshot_fn else None,
         "test_result_markdown": report_markdown
     }
 
@@ -889,7 +901,7 @@ def get_project_test_runs(project_id: str, limit: int = 50):
                 "verdict": r[6],
                 "score_percent": r[7],
                 "summary": r[8],
-                "screenshot_url": f"http://localhost:5000/api/attachments/{r[9]}" if r[9] else None,
+                "screenshot_url": f"/api/attachments/{r[9]}" if r[9] else None,
                 "created_at": r[10].isoformat() if r[10] else None,
                 "matched_criteria": r[11] if isinstance(r[11], list) else (json.loads(r[11] or '[]') if r[11] else []),
                 "discrepancies": r[12] if isinstance(r[12], list) else (json.loads(r[12] or '[]') if r[12] else []),

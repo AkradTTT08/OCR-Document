@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 from flask import Flask, request  # noqa: E402
 from flask_cors import CORS  # noqa: E402
+from werkzeug.middleware.proxy_fix import ProxyFix  # noqa: E402
 
 from core.auth import _attach_request_username, enforce_global_api_auth  # noqa: E402
 from dictionary_manager import get_dictionary_stats  # noqa: E402
@@ -57,7 +58,24 @@ def create_app() -> Flask:
         'http://127.0.0.1:5000',
         _re.compile(r'^chrome-extension://[a-z]{32}$'),
     ]
-    CORS(flask_app, origins=_allowed_origins, supports_credentials=False)
+    CORS(
+        flask_app,
+        origins=_allowed_origins,
+        supports_credentials=False,
+        expose_headers=['X-TTS-Engine', 'X-TTS-Voice', 'X-TTS-Cache'],
+    )
+
+    try:
+        _trust_proxy_count = max(0, int(os.environ.get('SPECTRA_TRUST_PROXY_COUNT', '0') or '0'))
+    except ValueError:
+        _trust_proxy_count = 0
+    if _trust_proxy_count > 0:
+        flask_app.wsgi_app = ProxyFix(
+            flask_app.wsgi_app,
+            x_for=_trust_proxy_count,
+            x_proto=_trust_proxy_count,
+            x_host=_trust_proxy_count,
+        )
 
     flask_app.config['UPLOAD_FOLDER'] = str(UPLOAD_FOLDER)
     flask_app.config['MAX_CONTENT_LENGTH'] = MAX_CONTENT_LENGTH
