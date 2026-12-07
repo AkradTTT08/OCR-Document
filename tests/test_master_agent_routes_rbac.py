@@ -469,13 +469,45 @@ class TestMasterAgentAdminSeparationAndRBAC(unittest.TestCase):
             self.assertEqual(res2.status_code, 500)
             self.assertNotIn("SECRET_INTERNAL_SQL_DSN", res2.get_data(as_text=True))
 
-        # Validation errors -> 400
+        # Validation errors -> 400 (including non-UUID project_id even for 'all'-projects user)
         r_bad = self.client.post(
             "/api/qa/master",
             json={"messages": [{"role": "user", "content": None}]},
             headers=auth_header(tok),
         )
         self.assertEqual(r_bad.status_code, 400)
+
+        r_bad_pid = self.client.post(
+            "/api/qa/master",
+            json={"messages": [{"role": "user", "content": "check"}], "project_id": "not-a-uuid"},
+            headers=auth_header(tok),
+        )
+        self.assertEqual(r_bad_pid.status_code, 400)
+
+        # Structured 400/403 error mapping from MasterAgent.run() must NOT be rewritten to 503/fallback=True
+        with patch(
+            "orchestrator.master_agent.MasterAgent.run",
+            return_value={"success": False, "response": "", "error": "invalid_project_id", "fallback": False},
+        ):
+            r_400 = self.client.post(
+                "/api/qa/master",
+                json={"messages": [{"role": "user", "content": "check"}]},
+                headers=auth_header(tok),
+            )
+            self.assertEqual(r_400.status_code, 400)
+            self.assertFalse(r_400.get_json()["fallback"])
+
+        with patch(
+            "orchestrator.master_agent.MasterAgent.run",
+            return_value={"success": False, "response": "", "error": "unauthorized_project", "fallback": False},
+        ):
+            r_403 = self.client.post(
+                "/api/qa/master",
+                json={"messages": [{"role": "user", "content": "check"}]},
+                headers=auth_header(tok),
+            )
+            self.assertEqual(r_403.status_code, 403)
+            self.assertFalse(r_403.get_json()["fallback"])
 
     def test_companion_chat_route_validation_and_503_contract(self):
         tok = make_jwt(user="qa_u", role="user", allowed_menus=["master_agent"])
@@ -519,11 +551,21 @@ class TestMasterAgentAdminSeparationAndRBAC(unittest.TestCase):
         )
         self.assertEqual(r_loops.status_code, 400)
 
-        # Cycle / invalid graph returned by run_workflow -> 422
-        with patch(
-            "orchestrator.workflow_engine.run_workflow",
-            return_value={"success": False, "status": "invalid", "error": "Cycle detected in workflow graph", "chat_logs": [], "final_output": ""},
-        ):
+        # Cycle / invalid graph returned by run_workflow (via error_code) -> 422 + user_context forwarded
+        captured_ctx = {}
+
+        def _fake_wf_with_ctx(nodes, edges, user_context=None):
+            captured_ctx["user_context"] = user_context
+            return {
+                "success": False,
+                "status": "failed",
+                "error_code": "cycle_detected",
+                "error": "Workflow graph contains a cycle",
+                "chat_logs": [],
+                "final_output": "",
+            }
+
+        with patch("orchestrator.workflow_engine.run_workflow", side_effect=_fake_wf_with_ctx):
             r_cyc = self.client.post(
                 "/api/workflow/execute",
                 json={"nodes": [{"id": "n1", "type": "input", "data": {}}], "edges": [{"source": "n1", "target": "n1"}]},
@@ -531,6 +573,8 @@ class TestMasterAgentAdminSeparationAndRBAC(unittest.TestCase):
             )
             self.assertEqual(r_cyc.status_code, 422)
             self.assertFalse(r_cyc.get_json()["success"])
+            self.assertIsInstance(captured_ctx.get("user_context"), dict)
+            self.assertEqual(captured_ctx["user_context"].get("allowed_projects"), [PROJECT_A])
 
         # Runtime agent failure returned by run_workflow -> 500
         with patch(
@@ -637,6 +681,33 @@ class TestPlaywrightRunnerAndPathSecurity(unittest.TestCase):
             self.assertEqual(res.status_code, 400)
             self.assertFalse(res.get_json()["success"])
             mock_exec.assert_not_called()
+
+    def test_project_scoped_user_blocked_on_unscoped_or_mismatched_test_filename(self):
+        zero_proj_tok = make_jwt(user="qa_zero", role="user", allowed_menus=["qa_automate"], allowed_projects=[])
+        for tok in (self.qa_tok, zero_proj_tok):
+            for path, extra in (
+                ("/api/agent/save-test-code", {"code": "test('x', async () => {});"}),
+                ("/api/agent/run-test", {}),
+                ("/api/agent/heal-test", {"test_output": "fail", "original_code": "test('x', async () => {});"}),
+            ):
+                res = self.client.post(
+                    path,
+                    json={"file_name": "unscoped_root.spec.ts", **extra},
+                    headers=auth_header(tok),
+                )
+                self.assertEqual(res.status_code, 403, f"Unscoped file_name must be rejected with 403 on {path}")
+
+        # Mismatched file_name prefix vs body project_id -> 400
+        res_mismatch = self.client.post(
+            "/api/agent/save-test-code",
+            json={
+                "project_id": PROJECT_A,
+                "file_name": f"{PROJECT_B}/mismatch.spec.ts",
+                "code": "test('x', async () => {});",
+            },
+            headers=auth_header(self.qa_tok),
+        )
+        self.assertEqual(res_mismatch.status_code, 400)
 
     def test_download_tests_uuid_validation_and_playwright_tests_dir(self):
         # Traversal / non-UUID rejected with 400

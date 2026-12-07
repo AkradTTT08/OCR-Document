@@ -104,6 +104,36 @@ def _extract_project_id_from_test_filename(filename: str) -> Optional[str]:
     return None
 
 
+def _enforce_test_file_project_scope(
+    filename: str,
+    body_project_id: Any,
+    payload: Optional[Dict[str, Any]] = None,
+):
+    """
+    Enforce project authorization on Playwright test file routes (save-test-code, run-test, heal-test).
+    - Rejects mismatches when both file_name project prefix and body project_id are provided.
+    - Enforces check_project_access on the effective project_id.
+    - Blocks project-scoped users (including allowed_projects: []) from operating on unscoped
+      top-level test filenames without an authorized project.
+    """
+    if payload is None:
+        payload = get_request_user_payload() or {}
+    inferred_pid = _extract_project_id_from_test_filename(filename)
+    body_pid = str(body_project_id).strip() if body_project_id is not None else ''
+
+    if inferred_pid and body_pid and inferred_pid.lower() != body_pid.lower():
+        return jsonify({'error': 'file_name project prefix does not match project_id'}), 400
+
+    effective_pid = inferred_pid or body_pid
+    if effective_pid:
+        return check_project_access(effective_pid, validate_uuid=True, payload=payload)
+
+    auth_projects = get_authorized_project_ids(payload)
+    if auth_projects is not None:
+        return jsonify({'error': 'Forbidden: Project-scoped users must specify an authorized project_id or <project_id>/<file>.spec.ts'}), 403
+    return None
+
+
 def _validate_workflow_graph_limits(nodes: Any, edges: Any) -> Optional[str]:
     """Validate workflow DAG structure, node/edge caps, and bounded debate max_loops (1..5)."""
     if not isinstance(nodes, list) or not isinstance(edges, list):
@@ -559,12 +589,10 @@ def save_test_code():
     if not isinstance(code, str):
         return jsonify({'error': 'code must be a string'}), 400
 
-    # Enforce project-level authorization on '<project_uuid>/<file>.spec.ts' paths too
-    inferred_pid = _extract_project_id_from_test_filename(filename)
-    if inferred_pid:
-        pid_err = check_project_access(inferred_pid, validate_uuid=True)
-        if pid_err is not None:
-            return pid_err
+    # Enforce project-level authorization (including unscoped top-level files for project-scoped users)
+    scope_err = _enforce_test_file_project_scope(filename, data.get('project_id'))
+    if scope_err is not None:
+        return scope_err
 
     try:
         from agent_5_test_runner import save_playwright_test_code
@@ -596,11 +624,9 @@ def run_test():
     if not isinstance(code, str):
         return jsonify({'error': 'code must be a string'}), 400
 
-    inferred_pid = _extract_project_id_from_test_filename(filename)
-    if inferred_pid:
-        pid_err = check_project_access(inferred_pid, validate_uuid=True)
-        if pid_err is not None:
-            return pid_err
+    scope_err = _enforce_test_file_project_scope(filename, project_id)
+    if scope_err is not None:
+        return scope_err
 
     try:
         from agent_5_test_runner import _resolve_test_file, run_playwright_test, save_playwright_test_code
@@ -770,11 +796,9 @@ def heal_test():
     if not isinstance(filename, str) or not filename.strip() or not isinstance(test_output, str) or not test_output.strip() or not isinstance(original_code, str) or not original_code.strip():
         return jsonify({'error': 'Missing required fields for self-healing'}), 400
 
-    inferred_pid = _extract_project_id_from_test_filename(filename)
-    if inferred_pid:
-        pid_err = check_project_access(inferred_pid, validate_uuid=True)
-        if pid_err is not None:
-            return pid_err
+    scope_err = _enforce_test_file_project_scope(filename, data.get('project_id'))
+    if scope_err is not None:
+        return scope_err
 
     try:
         from agent_5_test_runner import _resolve_test_file, run_self_healing
@@ -1581,7 +1605,7 @@ def api_qa_master():
     if project_id is not None:
         project_id = str(project_id).strip() or None
     if project_id:
-        pid_err = check_project_access(project_id, payload=payload)
+        pid_err = check_project_access(project_id, validate_uuid=True, payload=payload)
         if pid_err is not None:
             return pid_err
 
@@ -1630,8 +1654,18 @@ def api_qa_master():
                 'fallback': bool(result.get('fallback', not ok)),
             }
             if not ok:
+                err_raw = str(result.get('error') or '').strip()
+                err_key = (str(result.get('error_code') or '') or err_raw).strip().lower()
+                if err_key in ('invalid_project_id', 'empty_user_message'):
+                    resp_body['fallback'] = bool(result.get('fallback', False))
+                    resp_body['error'] = err_raw or err_key
+                    return jsonify(resp_body), 400
+                if err_key == 'unauthorized_project':
+                    resp_body['fallback'] = bool(result.get('fallback', False))
+                    resp_body['error'] = err_raw or 'Forbidden: You do not have access to this project'
+                    return jsonify(resp_body), 403
                 resp_body['fallback'] = True
-                resp_body['error'] = str(result.get('error') or 'Master Agent upstream service unavailable')
+                resp_body['error'] = err_raw or 'Master Agent upstream service unavailable'
                 return jsonify(resp_body), 503
             return jsonify(resp_body), 200
 
@@ -1677,17 +1711,25 @@ def api_workflow_execute():
         if pid_err is not None:
             return pid_err
 
+    user_context = _build_user_context(payload)
     try:
         from orchestrator.workflow_engine import run_workflow
-        result = run_workflow(nodes, edges)
+        wf_sig = inspect.signature(run_workflow)
+        wf_params = wf_sig.parameters
+        if 'user_context' in wf_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in wf_params.values()):
+            result = run_workflow(nodes, edges, user_context=user_context)
+        else:
+            result = run_workflow(nodes, edges)
 
         if isinstance(result, dict):
             wf_success = result.get('success')
             wf_status = str(result.get('status') or '').strip().lower()
             if wf_success is False or wf_status in ('failed', 'error', 'invalid'):
                 wf_error = str(result.get('error') or 'Workflow execution failed')
+                wf_error_code = str(result.get('error_code') or '').strip().lower()
                 is_validation_err = (
                     wf_status == 'invalid'
+                    or wf_error_code in ('cycle_detected', 'invalid_graph', 'node_limit_exceeded', 'edge_limit_exceeded')
                     or 'cycle' in wf_error.lower()
                     or 'invalid' in wf_error.lower()
                 )
