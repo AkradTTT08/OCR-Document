@@ -24,3 +24,4 @@ PyJWT>=2.8.0
 PyYAML>=6.0.1
 edge-tts>=7.0.0
 gTTS>=2.5.0
+uvicorn>=0.30.0

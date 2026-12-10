@@ -54,6 +54,38 @@ def _is_safe_url(url: str) -> bool:
         logger.warning(f"URL Resolution failed: {e}")
         return False
 
+
+def _get_internal_backend_headers() -> dict:
+    """Build JSON + Bearer JWT headers for internal backend API calls."""
+    headers = {'Content-Type': 'application/json'}
+    try:
+        import time
+        import uuid
+        import jwt as pyjwt
+        try:
+            from core.auth import JWT_SECRET
+        except ImportError:
+            from backend.core.auth import JWT_SECRET
+        now = int(time.time())
+        token = pyjwt.encode(
+            {
+                "user": "spectra_mcp_service",
+                "role": "admin",
+                "scope": "internal_mcp",
+                "jti": str(uuid.uuid4()),
+                "iat": now,
+                "exp": now + 300,
+            },
+            JWT_SECRET,
+            algorithm="HS256",
+        )
+        if isinstance(token, bytes):
+            token = token.decode("utf-8")
+        headers["Authorization"] = f"Bearer {token}"
+    except Exception as exc:
+        logger.warning(f"Could not mint internal MCP JWT header: {exc}")
+    return headers
+
 # ==========================================
 # Tool 1: OCR & Document Extraction
 # ==========================================
@@ -963,7 +995,7 @@ def evaluate_spectra_qa(
     if session_id: payload["session_id"] = session_id
         
     try:
-        response = requests.post(url, json=payload, headers={'Content-Type': 'application/json'}, timeout=60)
+        response = requests.post(url, json=payload, headers=_get_internal_backend_headers(), timeout=60)
         response.raise_for_status()
         return json.dumps(response.json(), indent=2, ensure_ascii=False)
     except Exception as e:
@@ -1021,7 +1053,7 @@ def send_email_report(to_email: str, subject: str, report_body: str) -> str:
             "filename": subject,
             "report": report_body
         }
-        response = requests.post(url, json=payload, headers={'Content-Type': 'application/json'}, timeout=15)
+        response = requests.post(url, json=payload, headers=_get_internal_backend_headers(), timeout=15)
         response.raise_for_status()
         res_data = response.json()
         if res_data.get('success'):
@@ -1793,7 +1825,32 @@ if __name__ == "__main__":
         async def logging_middleware(scope, receive, send):
             has_sent_padding = False
             if scope["type"] == "http":
-                logger.info(f">>> Incoming Request: {scope['method']} {scope['path']}")
+                req_path = scope.get("path", "")
+                if req_path in ("/health", "/mcp/health"):
+                    tool_count = 0
+                    try:
+                        tool_count = len(mcp._tool_manager._tools)
+                    except Exception:
+                        pass
+                    payload = json.dumps({
+                        "status": "ok",
+                        "server": "Spectra QA Consult Server",
+                        "transport": "sse",
+                        "tools": tool_count,
+                    }).encode("utf-8")
+                    await send({
+                        "type": "http.response.start",
+                        "status": 200,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"content-length", str(len(payload)).encode("ascii")),
+                            (b"cache-control", b"no-store"),
+                        ],
+                    })
+                    body_out = b"" if scope.get("method", "GET").upper() == "HEAD" else payload
+                    await send({"type": "http.response.body", "body": body_out, "more_body": False})
+                    return
+                logger.info(f">>> Incoming Request: {scope['method']} {req_path}")
 
             async def logging_send(message):
                 nonlocal has_sent_padding
