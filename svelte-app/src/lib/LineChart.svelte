@@ -10,6 +10,11 @@
     const dispatch = createEventDispatcher();
 
     const MODEL_COLORS = {
+        'gemini-4-carbon': '#6366f1',
+        'gemini-4-neon': '#f43f5e',
+        'gemini-4-hydrogen': '#14b8a6',
+        'gemini-3.8-flash': '#0ea5e9',
+        'gemini-3.5-flash-lite': '#84cc16',
         'gemini-3.1-pro': '#3b82f6',
         'gemini-3.1-pro-preview': '#818cf8',
         'gemini-3.1-flash': '#ec4899',
@@ -24,6 +29,11 @@
     function getModelColor(model) {
         const key = String(model || '').toLowerCase();
         if (MODEL_COLORS[key]) return MODEL_COLORS[key];
+        if (key.includes('4-carbon')) return MODEL_COLORS['gemini-4-carbon'];
+        if (key.includes('4-neon')) return MODEL_COLORS['gemini-4-neon'];
+        if (key.includes('4-hydrogen')) return MODEL_COLORS['gemini-4-hydrogen'];
+        if (key.includes('3.8-flash')) return MODEL_COLORS['gemini-3.8-flash'];
+        if (key.includes('3.5-flash-lite')) return MODEL_COLORS['gemini-3.5-flash-lite'];
         if (key.includes('3.1-pro-preview')) return MODEL_COLORS['gemini-3.1-pro-preview'];
         if (key.includes('3.1-pro')) return MODEL_COLORS['gemini-3.1-pro'];
         if (key.includes('2.5-pro')) return MODEL_COLORS['gemini-2.5-pro'];

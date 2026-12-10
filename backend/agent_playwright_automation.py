@@ -559,6 +559,105 @@ def get_saved_automation_strategy(project_id: str):
             conn.close()
 
 
+STRATEGY_BATCH_SIZE = 15     # requirements evaluated per model call
+STRATEGY_MAX_WORKERS = 4
+HEURISTIC_NOTE = "(ประเมินอัตโนมัติจากคำสำคัญ เนื่องจาก AI วิเคราะห์ข้อนี้ไม่สำเร็จ — ควรกดวิเคราะห์ใหม่) "
+
+
+def _heuristic_eval(item: dict, idx: int) -> dict:
+    """Keyword-based evaluation used only for requirements the model did not return. Marked ai_evaluated=False."""
+    text = (item.get("title", "") + " " + item.get("description", "")).lower()
+    if any(k in text for k in ["visual", "theme", "static", "ความสวยงาม", "อนิเมชัน", "คู่มือ", "help", "about"]):
+        dec, label, prio, roi, imp = "MANUAL_ONLY", "ไม่จำเป็นต้องเขียน Automate (แนะนำ Manual)", "P3", 25, "Low"
+        pros = ["ประหยัดเวลาเขียนและดูแลสคริปต์ที่ไม่จำเป็น"]
+        cons = ["หากทำ Automate จะเกิด False Positive เมื่อปรับ CSS/Layout"]
+        approach = "ใช้ Exploratory / Visual Manual Check ก่อน Release"
+    elif any(k in text for k in ["export", "pdf", "print", "otp", "captcha", "email", "รายงาน", "excel", "xml"]):
+        dec, label, prio, roi, imp = "SELECTIVE", "ทำ Automate เฉพาะจุดหลัก (Selective)", "P2", 70, "Medium"
+        pros = ["ตรวจข้อมูลและสถานะการเรียกได้รวดเร็ว"]
+        cons = ["การตรวจโครงสร้างไฟล์หรือระบบภายนอกดูแลยาก"]
+        approach = "Playwright ตรวจตาราง ตัวกรอง และ Event ดาวน์โหลดไฟล์"
+    else:
+        dec, label, prio, roi, imp = "MUST_AUTOMATE", "ควรทำ Automate เต็มรูปแบบ (High ROI)", "P1", 80, "High"
+        pros = ["รัน Regression ซ้ำได้ทุกครั้งที่แก้โค้ด"]
+        cons = ["ต้องมี Locator มาตรฐานและ Test Data ที่พร้อม"]
+        approach = "Playwright Page Object Model ครอบคลุม Happy Path และ Negative Validation"
+    return {
+        "req_code": item.get("req_code", f"REQ-{idx + 1:03d}"), "title": item.get("title", ""),
+        "module": item.get("source_doc") or "Core System", "decision": dec, "decision_label": label,
+        "priority": prio, "roi_score": roi, "complexity": "Medium", "business_impact": imp,
+        "recommended_test_types": ["Manual UX Review"] if dec == "MANUAL_ONLY" else ["E2E Playwright UI"],
+        "pros": pros, "cons": cons, "why_or_why_not": HEURISTIC_NOTE, "recommended_approach": approach,
+        "selected_for_script": dec != "MANUAL_ONLY", "ai_evaluated": False,
+    }
+
+
+_DECISIONS = {"MUST_AUTOMATE": "ควรทำ Automate เต็มรูปแบบ (High ROI)",
+              "SELECTIVE": "ทำ Automate เฉพาะจุดหลัก (Selective)",
+              "MANUAL_ONLY": "ไม่จำเป็นต้องเขียน Automate (แนะนำ Manual)"}
+
+
+def _normalise_eval(e: dict, item: dict) -> dict:
+    dec = str(e.get("decision") or "").upper().strip()
+    if dec not in _DECISIONS:
+        dec = "SELECTIVE"
+    try:
+        roi = max(0, min(100, int(float(e.get("roi_score", 0)))))
+    except (TypeError, ValueError):
+        roi = 0
+    prio = str(e.get("priority") or "P2").upper()[:2]
+    out = dict(e)
+    out.update({
+        "req_code": item["req_code"], "title": e.get("title") or item.get("title", ""),
+        "module": e.get("module") or item.get("source_doc") or "Core System", "source_doc": item.get("source_doc", ""),
+        "decision": dec, "decision_label": _DECISIONS[dec], "priority": prio if prio in ("P0", "P1", "P2", "P3") else "P2",
+        "roi_score": roi, "pros": e.get("pros") if isinstance(e.get("pros"), list) else [],
+        "cons": e.get("cons") if isinstance(e.get("cons"), list) else [],
+        "recommended_test_types": e.get("recommended_test_types") if isinstance(e.get("recommended_test_types"), list) else [],
+        "selected_for_script": dec != "MANUAL_ONLY", "ai_evaluated": True,
+    })
+    return out
+
+
+def _test_case_counts(project_id: str, codes: list) -> dict:
+    """How many test cases in the project's Test Case documents reference each requirement code."""
+    counts = {c: 0 for c in codes}
+    try:
+        conn = get_db_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("""SELECT full_markdown_content FROM documents WHERE project_id = %s::uuid
+                           AND doc_category ILIKE '%%test%%' AND (status = 'Active' OR status IS NULL)""", (project_id,))
+            texts = [r[0] or "" for r in cur.fetchall()]
+        finally:
+            conn.close()
+        for c in codes:
+            pat = re.compile(r"(?<![A-Za-z0-9-])" + re.escape(c) + r"(?![0-9])")
+            counts[c] = sum(len(pat.findall(t)) for t in texts)
+    except Exception as e:
+        logger.warning(f"Test case counts unavailable: {e}")
+    return counts
+
+
+def _build_phases(evals: list) -> list:
+    def codes(pred):
+        return [e["req_code"] for e in evals if pred(e)]
+    return [
+        {"phase_no": 1, "phase_name": "Phase 1: Core Business & Smoke Automation (P0)",
+         "goal": "สร้างสคริปต์ Playwright สำหรับ Flow หลักที่กระทบธุรกิจลูกค้าโดยตรง",
+         "target_reqs": codes(lambda e: e["decision"] != "MANUAL_ONLY" and e["priority"] == "P0"),
+         "estimated_effort": "Sprint 1 (ความสำคัญสูงสุด)", "deliverable": "Playwright POM Smoke & Core Business Suite (.spec.ts)"},
+        {"phase_no": 2, "phase_name": "Phase 2: Regression & Negative Validation Suite (P1)",
+         "goal": "ขยายความครอบคลุมไปยัง Error Handling, Form Validation และตารางข้อมูล",
+         "target_reqs": codes(lambda e: e["decision"] != "MANUAL_ONLY" and e["priority"] == "P1"),
+         "estimated_effort": "Sprint 2", "deliverable": "Regression & Data Validation Suite (.spec.ts)"},
+        {"phase_no": 3, "phase_name": "Phase 3: Selective Integration & Manual UX Gate (P2-P3)",
+         "goal": "ทดสอบส่วนเชื่อมต่อภายนอกแบบ Selective และตรวจรับ UX/Visual ด้วยทีม QA",
+         "target_reqs": codes(lambda e: e["priority"] in ("P2", "P3") or e["decision"] == "MANUAL_ONLY"),
+         "estimated_effort": "ก่อน UAT Sign-off", "deliverable": "Hybrid Verification & Exit Criteria Sign-off"},
+    ]
+
+
 def analyze_requirement_automation_strategy(project_id: str, custom_focus: str = ""):
     """
     Analyzes project requirements, documents, QA Consult findings, and QA Analysis Diagrams
@@ -652,202 +751,127 @@ def analyze_requirement_automation_strategy(project_id: str, custom_focus: str =
         conn = None
         cursor = None
 
-        prompt = f"""
-คุณคือ Chief QA Automation Architect & Test Strategist ผู้เชี่ยวชาญด้าน Playwright MCP และกลยุทธ์การทดสอบซอฟต์แวร์ระดับ Enterprise
-งานของคุณคือ วิเคราะห์ Requirement ของโครงการนี้ เพื่อวางแผนให้กับผู้ใช้งานว่า:
-1. ส่วนไหนของโครงการ **ควรทำ Automate Test (`MUST_AUTOMATE`)** เพราะคุ้มค่า (High ROI), เป็น Core Business Flow, หรือต้องทดสอบซ้ำบ่อย (Regression)
-2. ส่วนไหน **ควรทำ Automate เฉพาะบางจุด (`SELECTIVE`)** เช่น ทำเฉพาะ Happy Path หรือระดับ API
-3. ส่วนไหน **ไม่จำเป็นต้องเขียน Automate (`MANUAL_ONLY`)** เช่น หน้าจอ Static, ฟีเจอร์ที่ UI เปลี่ยนตลอดเวลา, การตรวจความสวยงามทางสายตา (Visual UX), หรือการตั้งค่าครั้งเดียวที่ไม่คุ้มค่า Maintenance
-4. วิเคราะห์ **ข้อดี (Pros)** และ **ข้อเสีย/ข้อควรระวัง (Cons)** ของการทำ Automate ในแต่ละข้ออย่างชัดเจน พร้อมวางแผน Roadmap การทำ Automate Test ให้ผู้ใช้เข้าใจง่าย
+        model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
+        shared = (
+            f"### ข้อมูลจาก Agent QA Analysis Diagram (Sitemap & Traceability):\n{diagram_summary[:3500] or 'ไม่มี'}\n\n"
+            f"### ประเด็นความเสี่ยงจาก Agent QA Consult (Audit Findings):\n{consult_findings_summary[:2000] or 'ไม่มี'}\n\n"
+            f"### คำสั่งเพิ่มเติมจากผู้ใช้:\n{custom_focus or 'วิเคราะห์ให้ครอบคลุมทั้ง Business Value, ความยากง่ายทางเทคนิค และความคุ้มค่าในการดูแลรักษาสคริปต์'}\n"
+        )
+        if not reqs_context:
+            # No structured requirements: ask the model to list them from document snippets in one call.
+            reqs_context = []
+        tc_counts = _test_case_counts(project_id, [r["req_code"] for r in reqs_context])
+        for r in reqs_context:
+            r["existing_test_cases"] = tc_counts.get(r["req_code"], 0)
 
-### ข้อมูล Structured Requirements ของโครงการ ({len(reqs_context)} รายการ):
-{json.dumps(reqs_context[:80], ensure_ascii=False, indent=2) if reqs_context else "ยังไม่มีการสกัดรายข้อ ให้วิเคราะห์จากเนื้อหาเอกสารด้านล่าง"}
-
-### เนื้อหาเอกสารเพิ่มเติม (ถ้ามี):
-{chr(10).join(doc_snippets)[:6000] if doc_snippets else "ใช้ข้อมูลจาก Structured Requirements"}
-
-### ข้อมูลจาก Agent QA Analysis Diagram (Sitemap & Traceability):
-{diagram_summary[:3500] if diagram_summary else "ไม่มี"}
-
-### ประเด็นความเสี่ยงจาก Agent QA Consult (Audit Findings):
-{consult_findings_summary[:2000] if consult_findings_summary else "ไม่มี"}
-
-### คำสั่งเพิ่มเติมจากผู้ใช้:
-{custom_focus or "วิเคราะห์ให้ครอบคลุมทั้ง Business Value, ความยากง่ายทางเทคนิค และความคุ้มค่าในการดูแลรักษาสคริปต์"}
-
-กรุณาตอบกลับเป็น JSON เท่านั้น ตามโครงสร้างนี้:
-{{
-  "executive_summary": "สรุปภาพรวมกลยุทธ์การทำ Automate Test ของโครงการนี้ (ภาษาไทย อ่านเข้าใจง่าย 2-3 ประโยค)",
-  "summary_metrics": {{
-    "total_requirements": {len(reqs_context) or 5},
-    "must_automate_count": 0,
-    "selective_count": 0,
-    "manual_only_count": 0,
-    "recommended_coverage_percent": 75,
-    "estimated_roi_score": 88,
-    "estimated_time_saved_percent": 65
-  }},
-  "automation_plan_phases": [
-    {{
-      "phase_no": 1,
-      "phase_name": "Phase 1: Critical Business & Smoke Suite (P0)",
-      "goal": "เป้าหมายของเฟสนี้...",
-      "target_reqs": ["REQ-001"],
-      "estimated_effort": "ระยะเวลา/ความซับซ้อน",
-      "deliverable": "สิ่งที่ได้ เช่น Playwright Smoke Script .spec.ts"
-    }}
-  ],
-  "requirement_evaluations": [
-    {{
-      "req_code": "REQ-001",
-      "title": "ชื่อฟีเจอร์หรือข้อกำหนด",
-      "module": "ชื่อโมดูล/เมนู",
-      "decision": "MUST_AUTOMATE | SELECTIVE | MANUAL_ONLY",
-      "decision_label": "ควรทำ Automate เต็มรูปแบบ | ทำ Automate เฉพาะจุดหลัก | ไม่จำเป็นต้องเขียน Automate (แนะนำ Manual)",
-      "priority": "P0 | P1 | P2 | P3",
-      "roi_score": 92,
-      "complexity": "Low | Medium | High",
-      "business_impact": "Critical | High | Medium | Low",
-      "recommended_test_types": ["E2E Playwright UI", "API Validation", "Regression"],
-      "pros": [
-        "ข้อดีข้อที่ 1 หากทำ Automate ส่วนนี้...",
-        "ข้อดีข้อที่ 2..."
-      ],
-      "cons": [
-        "ข้อเสียหรือต้นทุนที่ต้องระวัง เช่น ต้องดูแล Test Data หรือ Selector...",
-        "ข้อจำกัด..."
-      ],
-      "why_or_why_not": "เหตุผลเชิงลึกว่าทำไมส่วนนี้ควรทำ หรือไม่จำเป็นต้องเขียน Automate และกระทบ Business ของลูกค้าอย่างไร",
-      "recommended_approach": "แนวทางการเขียนสคริปต์ Playwright ที่แนะนำ (เช่น ใช้ Page Object Model + ตรวจ Business Assertion อะไรบ้าง)",
-      "selected_for_script": true
-    }}
-  ]
-}}
-"""
-        strategy_data = None
-        try:
-            raw_resp, usage_metadata = call_gemini(prompt)
+        def log_usage(usage_metadata):
             if usage_metadata:
                 try:
                     from db_ingestion import log_api_usage
-                    log_api_usage("Agent_Playwright_Strategy_Planner", os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), usage_metadata)
+                    log_api_usage("Agent_Playwright_Strategy_Planner", model_name, usage_metadata)
                 except Exception:
                     pass
-            strategy_data = _clean_json_response(raw_resp)
-        except Exception as ai_err:
-            logger.warning(f"Gemini strategy analysis fallback triggered: {ai_err}")
 
-        # Deterministic intelligent fallback if AI call fails or returns incomplete JSON
-        if not strategy_data or not isinstance(strategy_data.get("requirement_evaluations"), list):
-            evals = []
-            must_c, sel_c, man_c = 0, 0, 0
-            source_items = reqs_context if reqs_context else [
-                {"req_code": "REQ-001", "title": "ระบบเข้าสู่ระบบและตรวจสอบสิทธิ์ผู้ใช้งาน (Authentication & Role Access)", "description": "ตรวจสอบการ Login และสิทธิ์การเข้าถึงเมนูตาม Role"},
-                {"req_code": "REQ-002", "title": "การทำงานหลักของระบบและการบันทึกข้อมูลทางธุรกิจ (Core Business Transaction Flow)", "description": "การสร้าง แก้ไข ค้นหา และตรวจสอบความถูกต้องของข้อมูลหลัก"},
-                {"req_code": "REQ-003", "title": "การแสดงผลรายงานและการส่งออกไฟล์ (Report & Data Export)", "description": "การดึงข้อมูลตารางและ Export ไฟล์รายงาน"},
-                {"req_code": "REQ-004", "title": "ความสวยงามของหน้าจอและธีมสี (Visual Layout & Static Info Pages)", "description": "ตรวจสอบความสวยงามของ UI Animation และหน้าข้อมูลทั่วไป"}
-            ]
-            for idx, item in enumerate(source_items):
-                title_lower = (item.get("title", "") + " " + item.get("description", "")).lower()
-                if any(k in title_lower for k in ["visual", "theme", "static", "ความสวยงาม", "สี", "อนิเมชัน", "คู่มือ", "help", "about"]):
-                    dec = "MANUAL_ONLY"
-                    dec_label = "ไม่จำเป็นต้องเขียน Automate (แนะนำ Manual)"
-                    prio = "P3"
-                    roi = 25
-                    comp = "Low"
-                    b_imp = "Low"
-                    sel = False
-                    man_c += 1
-                    pros = ["ประหยัดเวลาในการเขียนและดูแลรักษาโค้ด Automate ที่ไม่จำเป็น", "สายตามนุษย์ตรวจเช็คความสวยงามและ UX ได้แม่นยำกว่า"]
-                    cons = ["หากทำ Automate จะเกิด False Positive บ่อยเมื่อปรับแก้ CSS/Layout เล็กน้อย"]
-                    why = "เป็นส่วนตรวจสอบความสวยงามหรือข้อมูล Static ที่ไม่คุ้มค่าต่อการเขียนและบำรุงรักษาสคริปต์ Automate"
-                    approach = "ใช้ Exploratory / Visual Manual Check ก่อน Release"
-                elif any(k in title_lower for k in ["export", "pdf", "print", "third-party", "otp", "captcha", "email", "รายงาน"]):
-                    dec = "SELECTIVE"
-                    dec_label = "ทำ Automate เฉพาะจุดหลัก (Selective)"
-                    prio = "P1"
-                    roi = 74
-                    comp = "Medium"
-                    b_imp = "High"
-                    sel = True
-                    sel_c += 1
-                    pros = ["ตรวจสอบความถูกต้องของข้อมูลในตารางและสถานะการเรียก API ได้รวดเร็ว", "ลดเวลาตรวจเช็คข้อมูลซ้ำด้วยมือ"]
-                    cons = ["การตรวจสอบโครงสร้างไฟล์ดาวน์โหลดหรือระบบภายนอกมีความซับซ้อนในการดูแลรักษา"]
-                    why = "ควรทำ Automate เฉพาะการกรองข้อมูลและการตรวจสอบสถานะ Response/Download Trigger ส่วนการจัดหน้าเอกสารตรวจแบบ Manual เสริม"
-                    approach = "ใช้ Playwright ตรวจสอบตารางข้อมูล, Filter, และตรวจจับ Event การดาวน์โหลดไฟล์"
-                else:
-                    dec = "MUST_AUTOMATE"
-                    dec_label = "ควรทำ Automate เต็มรูปแบบ (High ROI)"
-                    prio = "P0" if idx < 3 else "P1"
-                    roi = 94 if idx < 3 else 86
-                    comp = "Medium"
-                    b_imp = "Critical" if idx < 3 else "High"
-                    sel = True
-                    must_c += 1
-                    pros = ["เป็น Core Business Flow ของลูกค้าที่ต้องรัน Regression ซ้ำทุกครั้งที่มีการแก้โค้ด", "ตรวจจับบั๊กทางธุรกิจและป้องกันระบบล่มก่อนขึ้น Production ได้แม่นยำ"]
-                    cons = ["ต้องกำหนด Locator มาตรฐาน (เช่น data-testid หรือ role) และเตรียม Test Data ให้พร้อม"]
-                    why = "เป็นกระบวนการทำงานหลักที่มีผลกระทบต่อ Business ของลูกค้าโดยตรง การทำ Automate ให้ผลตอบแทน (ROI) สูงสุด"
-                    approach = "สร้าง Playwright Script แบบ Page Object Model (POM) ครอบคลุมทั้ง Happy Path และ Negative Validation"
+        def eval_batch(batch):
+            compact = [{k: r.get(k) for k in ("req_code", "title", "description", "actors", "steps_count",
+                                              "expected_results", "ui_elements", "api_endpoints", "source_doc",
+                                              "existing_test_cases")} for r in batch]
+            prompt = f"""
+คุณคือ Chief QA Automation Architect & Test Strategist ผู้เชี่ยวชาญด้าน Playwright และกลยุทธ์การทดสอบระดับ Enterprise
+ประเมิน Requirement ต่อไปนี้ทีละข้อ ครบทุกข้อ ({len(batch)} ข้อ) ว่าควรทำ Automate Test แค่ไหน:
+- `MUST_AUTOMATE`: Core Business Flow, ทดสอบซ้ำบ่อย (Regression), ความเสี่ยงสูง, ผลลัพธ์ตรวจได้ชัดเจน
+- `SELECTIVE`: ทำเฉพาะ Happy Path หรือระดับ API / ส่วนที่พึ่งระบบภายนอก ไฟล์ หรือรายงาน
+- `MANUAL_ONLY`: หน้าจอ Static, Visual UX, UI ที่เปลี่ยนบ่อย หรือทำครั้งเดียวไม่คุ้มค่าดูแล
+ให้เหตุผลเฉพาะของแต่ละข้อจากเนื้อหาจริง (ห้ามใช้ประโยคเดียวกันซ้ำทุกข้อ) ระบุ ROI 0-100 ตามจริง
+Priority: P0 = Flow หลักที่ต้องมีก่อนเสมอ, P1 = Regression สำคัญ, P2 = เสริม, P3 = ต่ำ
+`existing_test_cases` คือจำนวน Test Case ที่มีอยู่แล้วในเอกสาร Test Case ของโครงการ ใช้ประกอบการประเมิน
 
-                evals.append({
-                    "req_code": item.get("req_code", f"REQ-{idx+1:03d}"),
-                    "title": item.get("title", f"Requirement {idx+1}"),
-                    "module": item.get("source_doc") or "Core System",
-                    "decision": dec,
-                    "decision_label": dec_label,
-                    "priority": prio,
-                    "roi_score": roi,
-                    "complexity": comp,
-                    "business_impact": b_imp,
-                    "recommended_test_types": ["E2E Playwright UI", "Business Assertion"] if dec != "MANUAL_ONLY" else ["Manual UX Review"],
-                    "pros": pros,
-                    "cons": cons,
-                    "why_or_why_not": why,
-                    "recommended_approach": approach,
-                    "selected_for_script": sel
-                })
+{shared}
+### Requirement ที่ต้องประเมิน:
+{json.dumps(compact, ensure_ascii=False, indent=1)}
 
-            total_r = len(evals) or 1
-            rec_cov = round(((must_c + sel_c) / total_r) * 100)
-            strategy_data = {
-                "executive_summary": f"จากการวิเคราะห์ข้อกำหนดทั้งหมด {len(evals)} รายการ แนะนำให้ทำ Automate Test ครอบคลุม {rec_cov}% ของระบบ โดยเน้นไปที่ Core Business Flow ({must_c} รายการ) และทำเฉพาะจุด ({sel_c} รายการ) ส่วนอีก {man_c} รายการแนะนำให้ทดสอบแบบ Manual เพื่อความคุ้มค่าสูงสุดและลดภาระการดูแลสคริปต์",
-                "summary_metrics": {
-                    "total_requirements": len(evals),
-                    "must_automate_count": must_c,
-                    "selective_count": sel_c,
-                    "manual_only_count": man_c,
-                    "recommended_coverage_percent": rec_cov,
-                    "estimated_roi_score": 88,
-                    "estimated_time_saved_percent": 68
-                },
-                "automation_plan_phases": [
-                    {
-                        "phase_no": 1,
-                        "phase_name": "Phase 1: Core Business & Smoke Automation (P0)",
-                        "goal": "สร้างสคริปต์ Playwright สำหรับ Flow หลักที่กระทบธุรกิจลูกค้าโดยตรง",
-                        "target_reqs": [e["req_code"] for e in evals if e["priority"] == "P0"][:6],
-                        "estimated_effort": "Sprint 1 (ความสำคัญสูงสุด)",
-                        "deliverable": "Playwright POM Smoke & Core Business Suite (.spec.ts)"
-                    },
-                    {
-                        "phase_no": 2,
-                        "phase_name": "Phase 2: Regression & Negative Validation Suite (P1)",
-                        "goal": "ขยายความครอบคลุมไปยังการตรวจสอบเงื่อนไข Error Handling, Form Validation และตารางข้อมูล",
-                        "target_reqs": [e["req_code"] for e in evals if e["priority"] == "P1"][:6],
-                        "estimated_effort": "Sprint 2",
-                        "deliverable": "Regression & Data Validation Suite (.spec.ts)"
-                    },
-                    {
-                        "phase_no": 3,
-                        "phase_name": "Phase 3: Selective Integration & Manual UX Gate (P2-P3)",
-                        "goal": "ทดสอบส่วนเชื่อมต่อภายนอกแบบ Selective และตรวจรับ UX/Visual ด้วยทีม QA",
-                        "target_reqs": [e["req_code"] for e in evals if e["priority"] in ("P2", "P3")][:6],
-                        "estimated_effort": "ก่อน UAT Sign-off",
-                        "deliverable": "Hybrid Verification & Exit Criteria Sign-off"
-                    }
-                ],
-                "requirement_evaluations": evals
-            }
+ตอบกลับเป็น JSON เท่านั้น:
+{{"requirement_evaluations": [{{
+  "req_code": "รหัสตามรายการด้านบนตรงตัว", "source_doc": "source_doc ของข้อนั้นตรงตัว", "title": "ชื่อข้อกำหนด", "module": "ชื่อโมดูล/เมนู",
+  "decision": "MUST_AUTOMATE | SELECTIVE | MANUAL_ONLY", "priority": "P0 | P1 | P2 | P3", "roi_score": 0,
+  "complexity": "Low | Medium | High", "business_impact": "Critical | High | Medium | Low",
+  "recommended_test_types": ["E2E Playwright UI", "API Validation"],
+  "pros": ["ข้อดีเฉพาะของข้อนี้"], "cons": ["ข้อเสีย/ข้อควรระวังเฉพาะของข้อนี้"],
+  "why_or_why_not": "เหตุผลเฉพาะข้อนี้ และผลกระทบต่อ Business ลูกค้า",
+  "recommended_approach": "แนวทาง Playwright / Assertion ที่ควรตรวจ"
+}}]}}
+"""
+            try:
+                raw_resp, usage_metadata = call_gemini(prompt, model_name=model_name)
+                log_usage(usage_metadata)
+                data = _clean_json_response(raw_resp)
+                items = data.get("requirement_evaluations") if isinstance(data, dict) else data
+                return batch, items if isinstance(items, list) else []
+            except Exception as ai_err:
+                logger.warning(f"Strategy batch {[r['req_code'] for r in batch][:3]}... failed: {ai_err}")
+                return batch, []
+
+        from concurrent.futures import ThreadPoolExecutor
+        batches = [reqs_context[i:i + STRATEGY_BATCH_SIZE] for i in range(0, len(reqs_context), STRATEGY_BATCH_SIZE)]
+        # The same code can exist in several documents (e.g. FR-VS-07 in Sea and Air), so results are
+        # matched to a specific requirement: same code, same source_doc when given, first unmatched.
+        for i, r in enumerate(reqs_context):
+            r["_idx"] = i
+        by_idx = {}
+        with ThreadPoolExecutor(max_workers=STRATEGY_MAX_WORKERS) as pool:
+            for batch, items in pool.map(eval_batch, batches):
+                for e in items:
+                    if not isinstance(e, dict):
+                        continue
+                    code = str(e.get("req_code") or "").strip()
+                    src = str(e.get("source_doc") or "").strip()
+                    cands = [r for r in batch if r["req_code"] == code and r["_idx"] not in by_idx]
+                    match = next((r for r in cands if src and r.get("source_doc") == src), cands[0] if cands else None)
+                    if match is not None:
+                        by_idx[match["_idx"]] = _normalise_eval(e, match)
+        evals = [by_idx.get(i) or _heuristic_eval(r, i) for i, r in enumerate(reqs_context)]
+        for r in reqs_context:
+            r.pop("_idx", None)
+        ai_count = sum(1 for e in evals if e.get("ai_evaluated"))
+        logger.info(f"Automation strategy: {ai_count}/{len(evals)} requirements evaluated by AI in {len(batches)} calls.")
+
+        must_c = sum(1 for e in evals if e["decision"] == "MUST_AUTOMATE")
+        sel_c = sum(1 for e in evals if e["decision"] == "SELECTIVE")
+        man_c = sum(1 for e in evals if e["decision"] == "MANUAL_ONLY")
+        automated = [e["roi_score"] for e in evals if e["decision"] != "MANUAL_ONLY"]
+        total_r = len(evals) or 1
+        rec_cov = round(((must_c + sel_c) / total_r) * 100)
+
+        # Executive summary from the real counts (small call; deterministic text if it fails)
+        summary_text = (f"จากการวิเคราะห์ข้อกำหนดทั้งหมด {len(evals)} รายการ (AI วิเคราะห์ {ai_count} รายการ) "
+                        f"แนะนำ Automate เต็มรูปแบบ {must_c} รายการ ทำเฉพาะจุด {sel_c} รายการ และทดสอบแบบ Manual {man_c} รายการ "
+                        f"คิดเป็นความครอบคลุม Automate {rec_cov}%")
+        if evals:
+            try:
+                digest = [f"{e['req_code']} | {e['title'][:60]} | {e['decision']} | {e['priority']} | ROI {e['roi_score']}" for e in evals]
+                raw_sum, usage_metadata = call_gemini(
+                    "สรุปกลยุทธ์ Automate Test ของโครงการนี้เป็นภาษาไทย 2-3 ประโยค อ่านเข้าใจง่ายสำหรับผู้บริหาร "
+                    "ระบุตัวเลขตามข้อมูลจริงด้านล่าง และชี้ว่ากลุ่มเมนูใดควรเริ่มก่อน ตอบเป็นข้อความล้วน ไม่ต้องมี JSON\n\n"
+                    f"สรุป: ทั้งหมด {len(evals)}, MUST_AUTOMATE {must_c}, SELECTIVE {sel_c}, MANUAL_ONLY {man_c}, ครอบคลุม {rec_cov}%\n"
+                    + "\n".join(digest), model_name=model_name, max_output_tokens=1024)
+                log_usage(usage_metadata)
+                if raw_sum and raw_sum.strip():
+                    summary_text = raw_sum.strip()[:1500]
+            except Exception as sum_err:
+                logger.warning(f"Strategy summary call failed, using computed text: {sum_err}")
+
+        strategy_data = {
+            "executive_summary": summary_text,
+            "summary_metrics": {
+                "total_requirements": len(evals), "must_automate_count": must_c, "selective_count": sel_c,
+                "manual_only_count": man_c, "recommended_coverage_percent": rec_cov,
+                "estimated_roi_score": round(sum(automated) / len(automated)) if automated else 0,
+                "estimated_time_saved_percent": round(rec_cov * 0.7),
+                "ai_evaluated_count": ai_count,
+            },
+            "automation_plan_phases": _build_phases(evals),
+            "requirement_evaluations": evals,
+        }
 
         # Normalize counts in summary_metrics
         eval_list = strategy_data.get("requirement_evaluations", [])
@@ -906,6 +930,121 @@ def analyze_requirement_automation_strategy(project_id: str, custom_focus: str =
 # 2. SYSTEM TEST CASE AGGREGATION & EXTRACTION (FROM ALL AGENTS)
 # ==============================================================================
 
+_TC_HEADER_ALIASES = {
+    "tc_id": ("test case id", "tc id", "testcase id", "รหัส test case", "รหัสกรณีทดสอบ"),
+    "title": ("test case objective", "objective", "test case name", "test case title", "title", "วัตถุประสงค์", "ชื่อกรณีทดสอบ"),
+    "test_steps": ("test step", "test steps", "steps", "ขั้นตอน"),
+    "test_data": ("test data", "ข้อมูลทดสอบ"),
+    "type": ("test type", "type", "ประเภท"),
+    "expected_result": ("expected result", "expected", "ผลที่คาดหวัง", "ผลลัพธ์ที่คาดหวัง"),
+    "remark": ("remark", "หมายเหตุ"),
+    "automate": ("automate", "automation", "automatable"),
+    "req_no": ("req no.", "req no", "requirement", "req", "requirement id"),
+    "preconditions": ("precondition", "preconditions", "pre-condition", "เงื่อนไขก่อนทดสอบ"),
+    "priority": ("priority", "ความสำคัญ"),
+}
+_REQ_ID_IN_CELL = re.compile(r"\b(?:FR|NFR|IF|REQ|UR|SR)(?:[-_]?[A-Z]{1,8})?[-_]?\d{1,4}\b")
+_BR_ID_IN_CELL = re.compile(r"\bBR(?:[-_]?[A-Z]{1,8})?[-_]?\d{1,4}\b")
+
+
+def _md_cells(line: str) -> list:
+    line = line.strip()
+    if line.startswith("|"):
+        line = line[1:]
+    if line.endswith("|"):
+        line = line[:-1]
+    return [c.strip() for c in re.split(r"(?<!\\)\|", line)]
+
+
+def _map_tc_header(cells: list) -> dict:
+    out = {}
+    for i, c in enumerate(cells):
+        key = re.sub(r"[*_`]", "", c).strip().lower()
+        for field, aliases in _TC_HEADER_ALIASES.items():
+            if field not in out and key in aliases:
+                out[field] = i
+                break
+    return out
+
+
+def parse_test_case_tables(markdown: str, source_name: str) -> list:
+    """
+    Read every Test Case row from markdown tables whose header has a Test Case ID column
+    (the format QA Document Creation exports and the Knowledge Base stores). No model call:
+    IDs, steps, data and expected results are kept exactly as written in the document.
+    """
+    cases, module = [], ""
+    lines = (markdown or "").splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        sheet = re.match(r"^#{1,6}\s*(?:Sheet:\s*)?(.+)$", line.strip())
+        if sheet:
+            module = re.sub(r"^Test Case\s*", "", sheet.group(1).strip()) or sheet.group(1).strip()
+        mod_line = re.match(r"^\s*[-*]\s*\*\*Module\s*/\s*Function:?\*\*:?\s*(.+)$", line)
+        if mod_line:
+            module = mod_line.group(1).split(" / ")[0].strip()
+        if line.lstrip().startswith("|"):
+            header = _map_tc_header(_md_cells(line))
+            if "tc_id" in header and ("test_steps" in header or "expected_result" in header):
+                i += 1
+                if i < len(lines) and re.match(r"^\s*\|?\s*:?-{2,}", lines[i]):
+                    i += 1
+                while i < len(lines) and lines[i].lstrip().startswith("|"):
+                    cells = _md_cells(lines[i])
+                    get = lambda f: cells[header[f]] if f in header and header[f] < len(cells) else ""
+                    tc_id = re.sub(r"[*`]", "", get("tc_id")).strip()
+                    if tc_id and not re.fullmatch(r"-+|N/?A", tc_id, re.I):
+                        steps_raw = re.sub(r"<br\s*/?>", "\n", get("test_steps"), flags=re.I)
+                        steps = [s.strip() for s in steps_raw.split("\n") if s.strip()]
+                        remark = re.sub(r"<br\s*/?>", " ", get("remark"), flags=re.I)
+                        prio_m = re.search(r"Priority:\s*(High|Medium|Low|P[0-3])", remark + " " + get("priority"), re.I)
+                        prio = {"high": "P0", "medium": "P1", "low": "P2"}.get((prio_m.group(1) if prio_m else "").lower(),
+                                                                         (prio_m.group(1).upper() if prio_m else "P1"))
+                        req_cell = get("req_no")
+                        reqs = _REQ_ID_IN_CELL.findall(req_cell)
+                        brs = _BR_ID_IN_CELL.findall(req_cell + " " + remark)
+                        precond = get("preconditions") or re.sub(r"Priority:\s*\w+[,;]?\s*", "", remark).strip(" ,;") or "-"
+                        auto_cell = get("automate").strip().lower()
+                        cases.append({
+                            "tc_id": tc_id,
+                            "req_code": ", ".join(dict.fromkeys(reqs)) or req_cell or "-",
+                            "module": module or "General",
+                            "title": re.sub(r"<br\s*/?>", " ", get("title")),
+                            "type": get("type") or "Positive",
+                            "priority": prio,
+                            "source_doc": source_name,
+                            "preconditions": precond,
+                            "test_steps": steps,
+                            "test_data": re.sub(r"<br\s*/?>", "\n", get("test_data")) or "-",
+                            "expected_result": re.sub(r"<br\s*/?>", "\n", get("expected_result")),
+                            "business_rule": ", ".join(dict.fromkeys(brs)),
+                            "automatable": auto_cell not in ("false", "no", "n", "manual", "0"),
+                        })
+                    i += 1
+                continue
+        i += 1
+    return cases
+
+
+def _strategy_decisions(cursor, project_id: str) -> dict:
+    """req_code -> decision from the saved Automate plan (empty when there is no plan)."""
+    try:
+        cursor.execute("SELECT requirement_evaluations FROM qa_automation_strategies WHERE project_id = %s::uuid "
+                       "ORDER BY updated_at DESC LIMIT 1", (project_id,))
+        row = cursor.fetchone()
+        evals = row[0] if row and isinstance(row[0], list) else json.loads(row[0]) if row and row[0] else []
+        out = {}
+        for e in evals:
+            code, dec = e.get("req_code"), e.get("decision")
+            if code and dec and (code not in out or dec != "MANUAL_ONLY"):
+                out[code] = dec
+        return out
+    except Exception as e:
+        logger.warning(f"Could not read automation plan decisions: {e}")
+        return {}
+
+
 def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = False):
     """
     Retrieves or extracts structured Test Cases from across the Spectra QA ecosystem:
@@ -953,6 +1092,41 @@ def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = Fal
                         "selected": bool(r[14])
                     })
                 return True, {"test_cases": tcs, "source": "cached_db"}
+
+        # Test Case documents are the source of truth: read every row of their tables, no model call.
+        doc_cases = []
+        try:
+            cursor.execute("""
+                SELECT original_filename, full_markdown_content
+                FROM documents
+                WHERE project_id = %s::uuid AND (status = 'Active' OR status IS NULL)
+                  AND (doc_category ILIKE '%%test%%' OR original_filename ILIKE '%%test%%case%%')
+                ORDER BY doc_id DESC
+            """, (project_id,))
+            for fname, md in cursor.fetchall():
+                doc_cases += parse_test_case_tables(md or "", f"[KB] {fname}")
+        except Exception as kb_tc_err:
+            logger.warning(f"KB test case table parse skipped: {kb_tc_err}")
+        if not doc_cases:
+            try:
+                cursor.execute("""
+                    SELECT doc_name, markdown_content FROM qa_generated_documents
+                    WHERE project_id = %s::uuid AND UPPER(COALESCE(status, '')) = 'COMPLETED' AND doc_type ILIKE '%%test%%'
+                    ORDER BY created_at DESC LIMIT 1
+                """, (project_id,))
+                row = cursor.fetchone()
+                if row:
+                    doc_cases = parse_test_case_tables(row[1] or "", f"[QA Doc Creation] {row[0]}")
+            except Exception as gen_tc_err:
+                logger.warning(f"Generated test case table parse skipped: {gen_tc_err}")
+
+        seen_ids, unique_cases = set(), []
+        for tc in doc_cases:
+            key = (tc["source_doc"], tc["tc_id"])
+            if key not in seen_ids:
+                seen_ids.add(key)
+                unique_cases.append(tc)
+        doc_cases = unique_cases
 
         # Collect raw sources from across agents
         raw_sources = []
@@ -1082,13 +1256,21 @@ def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = Fal
 ]
 """
         extracted_tcs = None
-        if docs_excerpt or reqs_summary or matrix_items:
+        if doc_cases:
+            logger.info(f"Project test cases: {len(doc_cases)} read from Test Case document tables (no AI call).")
+            decisions = _strategy_decisions(cursor, project_id)
+            for tc in doc_cases:
+                codes = [c.strip() for c in str(tc["req_code"]).split(",") if c.strip()]
+                manual_plan = bool(codes) and all(decisions.get(c) == "MANUAL_ONLY" for c in codes)
+                tc["selected"] = bool(tc["automatable"]) and not manual_plan
+            extracted_tcs = doc_cases
+        elif docs_excerpt or reqs_summary or matrix_items:
             try:
                 raw_resp, usage_metadata = call_gemini(prompt)
                 if usage_metadata:
                     try:
                         from db_ingestion import log_api_usage
-                        log_api_usage("Agent_Playwright_TestCase_Extractor", os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), usage_metadata)
+                        log_api_usage("Agent_Playwright_TestCase_Extractor", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage_metadata)
                     except Exception:
                         pass
                 parsed = _clean_json_response(raw_resp)
@@ -1198,7 +1380,8 @@ def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = Fal
                 "selected": sel_ok
             })
 
-        return True, {"test_cases": saved_tcs, "source": "extracted"}
+        conn.commit()
+        return True, {"test_cases": saved_tcs, "source": "test_case_document" if doc_cases else "extracted"}
     except Exception as e:
         logger.error(f"Error in get_or_extract_project_test_cases: {e}", exc_info=True)
         return False, str(e)
@@ -2076,7 +2259,7 @@ def playwright_mcp_interactive_play(
             if usage_meta:
                 try:
                     from db_ingestion import log_api_usage
-                    log_api_usage("Agent_2_Playwright_MCP_Explorer", os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), usage_meta)
+                    log_api_usage("Agent_2_Playwright_MCP_Explorer", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage_meta)
                 except Exception:
                     pass
             ai_analysis = _clean_json_response(raw_ai)
@@ -2308,7 +2491,7 @@ Diagram / Sitemap: {diagram_context}
             if usage_metadata:
                 try:
                     from db_ingestion import log_api_usage
-                    log_api_usage("Agent_4_Test_Generator", os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), usage_metadata)
+                    log_api_usage("Agent_4_Test_Generator", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage_metadata)
                 except Exception:
                     pass
             result_data = _clean_json_response(text_response)
@@ -2572,7 +2755,7 @@ Output Log:
             if usage_meta:
                 try:
                     from db_ingestion import log_api_usage
-                    log_api_usage("Agent_Playwright_Business_Evaluator", os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), usage_meta)
+                    log_api_usage("Agent_Playwright_Business_Evaluator", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage_meta)
                 except Exception:
                     pass
             eval_report = _clean_json_response(raw_resp)

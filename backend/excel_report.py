@@ -35,7 +35,7 @@ def parse_qa_report_with_ai(report_text: str, filename: str) -> list[dict]:
     try:
         from ocr_engine import _get_gemini_client
         client = _get_gemini_client()
-        gemini_model = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
+        gemini_model = os.environ.get('GEMINI_FAST_MODEL', 'gemini-3.1-flash-lite')
 
         prompt = f"""คุณคือผู้เชี่ยวชาญด้านการวิเคราะห์รายงาน QA (Quality Assurance)
 กรุณาแปลงรายงานการตรวจสอบด้านล่างนี้ ให้เป็น JSON Array ที่แต่ละ Object มี Key ดังนี้:
@@ -60,7 +60,7 @@ def parse_qa_report_with_ai(report_text: str, filename: str) -> list[dict]:
 
         from ocr_engine import get_all_api_keys, _get_gemini_client
         all_keys = get_all_api_keys()
-        raw_fallback_models = [gemini_model, 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite']
+        raw_fallback_models = [gemini_model, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']
         seen = set()
         fallback_models = [m for m in raw_fallback_models if m not in ('gemini-3.1-pro', 'gemini-3.1-flash') and not (m in seen or seen.add(m))]
         gemini_res = None
@@ -92,7 +92,7 @@ def parse_qa_report_with_ai(report_text: str, filename: str) -> list[dict]:
             if hasattr(gemini_res, 'usage_metadata') and gemini_res.usage_metadata:
                 try:
                     from db_ingestion import log_api_usage
-                    log_api_usage("Excel_Report_Summary", current_model or "gemini-2.5-flash", gemini_res.usage_metadata)
+                    log_api_usage("Excel_Report_Summary", current_model or gemini_model, gemini_res.usage_metadata)
                 except Exception as log_err:
                     logger.warning(f"Failed to log API usage in Excel Report: {log_err}")
 

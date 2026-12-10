@@ -35,6 +35,7 @@ def create_document():
     group_name = data.get('group_name', '')
     group_type = data.get('group_type', '')
     
+    doc_name = str(doc_name or '').strip()
     if not all([project_id, doc_type, doc_name]):
         return jsonify({'error': 'Missing required fields (project_id, doc_type, doc_name)'}), 400
         
@@ -60,8 +61,23 @@ def create_document():
             ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS group_name VARCHAR(255);
             ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS group_type VARCHAR(255);
             ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS username VARCHAR(100);
+            ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS progress INTEGER DEFAULT 0;
+            ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS progress_message VARCHAR(255);
             ALTER TABLE qa_generated_documents ALTER COLUMN skill_id TYPE VARCHAR(500);
         """)
+
+        # Document names must be unique within a project (failed / cancelled attempts don't count)
+        cursor.execute("""
+            SELECT 1 FROM qa_generated_documents
+            WHERE project_id = %s::uuid AND lower(btrim(doc_name)) = lower(%s)
+              AND COALESCE(status, '') NOT IN ('Failed', 'Cancelled')
+            LIMIT 1
+        """, (project_id, doc_name))
+        if cursor.fetchone():
+            conn.rollback()
+            cursor.close()
+            conn.close()
+            return jsonify({'error': f"ชื่อเอกสาร '{doc_name}' มีอยู่แล้วในโครงการนี้ กรุณาตั้งชื่อใหม่", 'code': 'DUPLICATE_DOC_NAME'}), 409
         
         # Serialize skill_id for storage
         if isinstance(skill_id, (list, tuple)):
@@ -128,6 +144,8 @@ def get_generated_documents():
             ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS saved_doc_id UUID;
             ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS group_name VARCHAR(255);
             ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS group_type VARCHAR(255);
+            ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS progress INTEGER DEFAULT 0;
+            ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS progress_message VARCHAR(255);
             ALTER TABLE qa_generated_documents ALTER COLUMN skill_id TYPE VARCHAR(500);
         """)
         conn.commit()
@@ -140,7 +158,8 @@ def get_generated_documents():
             SELECT q.id, q.doc_name, q.doc_type, q.skill_id, q.status, q.file_url, q.pdf_url, 
                    q.is_saved_to_project, q.saved_doc_id, q.created_at, q.project_id, q.error_message, 
                    q.group_name, q.group_type, q.qa_status, q.qa_score, q.qa_findings_count, 
-                   q.qa_findings, q.last_scanned_at, q.last_transaction_id
+                   q.qa_findings, q.last_scanned_at, q.last_transaction_id,
+                   q.progress, q.progress_message
             FROM qa_generated_documents q
             WHERE q.project_id = %s::uuid
             ORDER BY q.created_at DESC
@@ -200,7 +219,9 @@ def get_generated_documents():
                 'qa_findings_count': int(row[16]) if len(row) > 16 and row[16] is not None else len(parsed_findings),
                 'qa_findings': parsed_findings,
                 'last_scanned_at': row[18].isoformat() if len(row) > 18 and row[18] else None,
-                'last_transaction_id': row[19] if len(row) > 19 else None
+                'last_transaction_id': row[19] if len(row) > 19 else None,
+                'progress': int(row[20]) if len(row) > 20 and row[20] is not None else (100 if row[4] == 'Completed' else 0),
+                'progress_message': row[21] if len(row) > 21 else None
             })
             
         cursor.close()

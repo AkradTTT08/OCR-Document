@@ -1334,7 +1334,7 @@ class MasterAgent:
             response, _model_used = generate_content_with_rotation(
                 contents=formatted_contents,
                 system_instruction=system_prompt,
-                preferred_model=resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash"),
+                preferred_model=resolve_configured_model("GEMINI_MODEL", "gemini-3.1-flash-lite"),
                 allow_preview=False,
                 temperature=0.55,
                 max_output_tokens=COMPANION_MAX_OUTPUT_TOKENS,
@@ -1657,7 +1657,7 @@ class MasterAgent:
             )
 
             gemini_tools = _build_master_gemini_tools() if tool_steps_used < MAX_TOOL_STEPS else None
-            preferred_model = resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash")
+            preferred_model = resolve_configured_model("MASTER_AGENT_MODEL", "gemini-3.1-flash-lite")
 
             final_text = ""
             # Bounded orchestration loop: at most MAX_TOOL_STEPS tool rounds + 1 final synthesis turn

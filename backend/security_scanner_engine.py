@@ -2164,7 +2164,7 @@ def _run_optional_ai_web_summary(
         if not keys:
             return None
         client = _get_gemini_client(0)
-        model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
         brief_findings = [
             f"- [{f.get('severity')}] {f.get('title')} ({f.get('owasp')})" for f in findings[:12]
         ]
@@ -2199,7 +2199,7 @@ def _run_optional_ai_code_review(
         if not keys:
             return None
         client = _get_gemini_client(0)
-        model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
         prompt = (
             f"วิเคราะห์ช่องโหว่เชิงตรรกะ (Business Logic / Auth / Injection) เพิ่มเติมสำหรับโค้ดภาษา {language} "
             f"ตามเกณฑ์ {standard} เป็นภาษาไทยแบบกระชับ พร้อมตัวอย่างโค้ดที่แก้ไขแล้ว:\n\n"
@@ -2275,7 +2275,7 @@ def translate_security_findings_to_thai(findings: List[Dict[str, Any]]) -> Dict[
 
     batch_items = list(unique_pairs.values())
     key_to_pair = {v["k"]: pk for pk, v in unique_pairs.items()}
-    model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
     prompt = (
         "คุณคือผู้เชี่ยวชาญด้าน Application Security (AppSec) แปลข้อความต่อไปนี้เป็นภาษาไทยที่กระชับ ชัดเจน "

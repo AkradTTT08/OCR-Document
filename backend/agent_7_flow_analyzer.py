@@ -572,7 +572,7 @@ Make sure:
 """
 
         logger.info(f"Agent 7: Generating high-precision flow analysis & diagrams for project {project_name} ({project_id})...")
-        model_to_use = os.environ.get("GEMINI_DOC_MODEL", "gemini-2.5-pro")
+        model_to_use = os.environ.get("GEMINI_DOC_MODEL", "gemini-3.1-flash-lite")
         raw_text, usage_metadata = call_gemini(prompt, model_name=model_to_use, max_output_tokens=32768)
 
         if usage_metadata:
@@ -978,7 +978,7 @@ Generate a COMPLETE, self-contained, interactive, visually breathtaking HTML5 sc
    - Keep the code concise, clean, and well-structured (~180–280 lines total, using compact Tailwind utility classes and inline Lucide/hero SVG icons) so the full file is ALWAYS emitted completely without truncation.
    - Return ONLY valid, complete `<!DOCTYPE html><html lang="th">...</body></html>` code. Do NOT wrap in markdown explanations.
 """
-    model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
     raw_html, usage_meta = call_gemini(prompt, model_name=model_name, max_output_tokens=32768)
     if usage_meta:
         try:

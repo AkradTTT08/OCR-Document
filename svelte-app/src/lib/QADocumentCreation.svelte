@@ -2,6 +2,7 @@
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
   import { selectedProjectStore, qaRefinementFeedback, activeQAContext, activeSidebarGroup, allGroups } from './qaHistoryStore.js';
   import { toast } from './toastStore.js';
+  import { downloadWithAuth } from './authDownload.js';
   import { fade, slide, scale } from 'svelte/transition';
   import ProjectSelection from './ProjectSelection.svelte';
   import QAAgentBadge from './QAAgentBadge.svelte';
@@ -274,12 +275,50 @@
     label: `${doc.original_filename || doc.name} (${doc.doc_category || 'General'})`
   }));
 
+  // Keep what the user filled in (per project) so a document can be regenerated with small edits,
+  // even after navigating away to open a generated file.
+  const DRAFT_KEY_PREFIX = 'qaDocCreation:draft:';
+  let draftRestoredFor = null;
+
+  function restoreDraft(projectId) {
+    draftRestoredFor = projectId;
+    if (activeFeedback || typeof localStorage === 'undefined') return;
+    try {
+      const d = JSON.parse(localStorage.getItem(DRAFT_KEY_PREFIX + projectId) || 'null');
+      if (!d) return;
+      if (typeof d.docName === 'string') docName = d.docName;
+      if (d.docType && MASTER_DOC_TYPES.includes(d.docType)) docType = d.docType;
+      if (Array.isArray(d.selectedSkillIds)) selectedSkillIds = d.selectedSkillIds.map(String);
+      if (Array.isArray(d.selectedKbDocIds)) selectedKbDocIds = d.selectedKbDocIds.map(String);
+      if (typeof d.customPrompt === 'string') customPrompt = d.customPrompt;
+      if (d.selectedSkillIds?.length || d.selectedKbDocIds?.length || d.customPrompt) showOptionalSettings = true;
+    } catch (e) {
+      console.warn('Could not restore document form draft:', e);
+    }
+  }
+
+  function saveDraft(projectId, draft) {
+    if (!projectId || draftRestoredFor !== projectId || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(DRAFT_KEY_PREFIX + projectId, JSON.stringify(draft));
+    } catch { /* storage full or disabled */ }
+  }
+
+  $: saveDraft(lastLoadedProjectId, { docName, docType, selectedSkillIds, selectedKbDocIds, customPrompt });
+
+  // Names must be unique per project (failed / cancelled attempts don't count) - same rule as the server.
+  const normalizeName = (n) => String(n || '').trim().toLowerCase();
+  $: duplicateDoc = docName.trim()
+    ? generatedHistory.find(d => normalizeName(d.doc_name) === normalizeName(docName) && !['Failed', 'Cancelled'].includes(d.status))
+    : null;
+
   let lastLoadedProjectId = null;
   $: {
     const currentPId = $selectedProjectStore ? ($selectedProjectStore.id || $selectedProjectStore.project_id) : null;
     if (currentPId) {
       if (currentPId !== lastLoadedProjectId) {
         lastLoadedProjectId = currentPId;
+        restoreDraft(currentPId);
         fetchKbDocuments(currentPId);
         fetchHistory(currentPId);
         startPolling();
@@ -515,6 +554,12 @@
       return;
     }
 
+    if (duplicateDoc) {
+      toast(`ชื่อเอกสาร "${docName.trim()}" มีอยู่แล้วในโครงการนี้ กรุณาตั้งชื่อใหม่`, 'warning', 4500);
+      document.getElementById('docName')?.focus();
+      return;
+    }
+
     isGenerating = true;
     try {
       const resolvedGroupName = sourceGroupName || ($activeSidebarGroup && $activeSidebarGroup.group_name) || "";
@@ -566,9 +611,8 @@
           toast('เริ่มการปรับปรุงและสร้างเอกสารใหม่ในเบื้องหลังแล้ว', 'success', 4500);
           clearRefinementMode();
         } else {
-          toast('เริ่มการสร้างเอกสารในเบื้องหลังแล้ว', 'success', 4000);
+          toast('เริ่มการสร้างเอกสารในเบื้องหลังแล้ว (ข้อมูลในฟอร์มยังเก็บไว้ ถ้าจะสร้างใหม่ให้เปลี่ยนชื่อเอกสาร)', 'success', 5000);
         }
-        docName = "";
         fetchHistory($selectedProjectStore.id || $selectedProjectStore.project_id);
       } else {
         toast(data.error || 'ไม่สามารถเริ่มการสร้างเอกสารได้', 'error');
@@ -622,9 +666,17 @@
     }
   }
 
-  function downloadFile(doc, format = 'pdf') {
+  async function downloadFile(doc, format = 'pdf') {
     if (doc.status !== 'Completed') return;
-    window.location.href = `/api/agent/download_generated_document/${doc.id}?format=${format}`;
+    const ext = format === 'excel' ? 'xlsx' : 'pdf';
+    try {
+      await downloadWithAuth(
+        `/api/agent/download_generated_document/${doc.id}?format=${format}`,
+        `${doc.doc_name || 'Generated_Document'}.${ext}`
+      );
+    } catch (e) {
+      toast(`ดาวน์โหลดไฟล์ไม่สำเร็จ: ${e.message}`, 'error');
+    }
   }
 
   let isTransferringToQA = false;
@@ -962,7 +1014,10 @@
           <div class="form-row">
             <div class="form-group half-width">
               <label for="docName">ชื่อเอกสาร (Document Name)</label>
-              <input type="text" id="docName" bind:value={docName} placeholder="เช่น System Test Case Suite v1.0" class="text-input" />
+              <input type="text" id="docName" bind:value={docName} placeholder="เช่น System Test Case Suite v1.0" class="text-input" class:input-error={!!duplicateDoc} aria-invalid={!!duplicateDoc} aria-describedby="docNameHint" />
+              {#if duplicateDoc}
+                <span id="docNameHint" class="field-error">ชื่อนี้ถูกใช้แล้วในโครงการนี้ (สร้างเมื่อ {duplicateDoc.created_at ? new Date(duplicateDoc.created_at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }) : '-'}) กรุณาตั้งชื่อใหม่ เช่น เติม v2</span>
+              {/if}
             </div>
 
             <div class="form-group half-width" style="z-index: 80;">
@@ -1158,9 +1213,17 @@
                   <td class="col-skill">{doc.skill_name || 'Auto Standard'}</td>
                   <td>
                     {#if doc.status === 'Generating'}
-                      <div class="status-inline status-generating">
-                        <span class="spinner-micro" aria-hidden="true"></span>
-                        <span>กำลังสร้าง...</span>
+                      <div class="gen-progress" title={doc.progress_message || 'กำลังสร้าง...'}>
+                        <div class="status-inline status-generating">
+                          <span class="spinner-micro" aria-hidden="true"></span>
+                          <span>กำลังสร้าง... {doc.progress || 0}%</span>
+                        </div>
+                        <div class="gen-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={doc.progress || 0} aria-label="ความคืบหน้าการสร้างเอกสาร">
+                          <div class="gen-progress-fill" style="width: {Math.max(2, doc.progress || 0)}%"></div>
+                        </div>
+                        {#if doc.progress_message}
+                          <span class="gen-progress-msg">{doc.progress_message}</span>
+                        {/if}
                       </div>
                     {:else if doc.status === 'Completed'}
                       <span class="status-inline status-completed">
@@ -2157,6 +2220,12 @@
     white-space: nowrap;
   }
 
+  .gen-progress { display: flex; flex-direction: column; gap: 4px; min-width: 160px; }
+  .gen-progress-track { height: 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+  .gen-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #f59e0b, #fbbf24); transition: width 0.6s ease; }
+  .gen-progress-msg { font-size: 11.5px; color: #94a3b8; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+  .field-error { display: block; margin-top: 4px; font-size: 12px; color: #f87171; }
+  .text-input.input-error { border-color: rgba(248, 113, 113, 0.7) !important; }
   .status-inline {
     display: inline-flex;
     align-items: center;

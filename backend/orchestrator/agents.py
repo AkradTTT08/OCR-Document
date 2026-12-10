@@ -220,7 +220,7 @@ class FinalReviewerAgent:
             response, _model_used = generate_content_with_rotation(
                 contents=prompt_content,
                 system_instruction=system_prompt,
-                preferred_model=resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash"),
+                preferred_model=resolve_configured_model("GEMINI_MODEL", "gemini-3.1-flash-lite"),
                 allow_preview=False,
                 temperature=0.2,
                 max_output_tokens=1024,
@@ -352,15 +352,15 @@ class QAConsultAgent:
 
             user_prompt = "\n\n".join(parts)
 
-            qa_consult_primary = resolve_configured_model("QA_CONSULT_MODEL", "gemini-3.1-pro-preview")
-            gemini_model = resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash")
+            qa_consult_primary = resolve_configured_model("QA_CONSULT_MODEL", "gemini-3.1-flash-lite")
+            gemini_model = resolve_configured_model("GEMINI_MODEL", "gemini-3.1-flash-lite")
             fallback_models = [
                 qa_consult_primary,
-                "gemini-3.1-pro-preview",
-                "gemini-2.5-pro",
+                "gemini-3.1-flash-lite",
+                "gemini-3.1-flash-lite",
                 gemini_model,
-                "gemini-2.5-flash",
-                "gemini-2.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-3.1-flash-lite",
             ]
 
             response, _model_used = generate_content_with_rotation(
@@ -502,9 +502,13 @@ class QAResearchAgent:
 
         system_instruction, prompt = QAResearchAgent._build_prompt_and_system(state)
         fallback_models = build_fallback_models(
-            preferred=resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash"),
+            preferred=resolve_configured_model("GEMINI_MODEL", "gemini-3.1-flash-lite"),
             allow_preview=False,
         )
+        # With the single forced model there is no second model to fall back to; still give an
+        # empty / failed stream one more attempt with the same model.
+        if len(fallback_models) == 1:
+            fallback_models = fallback_models * 2
 
         success = False
         abort_all = False
@@ -623,7 +627,7 @@ class QAResearchAgent:
             response, _model_used = generate_content_with_rotation(
                 contents=prompt,
                 system_instruction=system_instruction,
-                preferred_model=resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash"),
+                preferred_model=resolve_configured_model("GEMINI_MODEL", "gemini-3.1-flash-lite"),
                 allow_preview=False,
                 temperature=0.2,
                 max_output_tokens=8192,
@@ -695,8 +699,8 @@ Output format rules:
             response, _model_used = generate_content_with_rotation(
                 contents=prompt,
                 system_instruction=system_instruction,
-                preferred_model=resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash"),
-                fallback_models=["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+                preferred_model=resolve_configured_model("GEMINI_MODEL", "gemini-3.1-flash-lite"),
+                fallback_models=["gemini-3.1-flash-lite", "gemini-3.1-flash-lite", "gemini-3.1-flash-lite"],
                 allow_preview=False,
                 temperature=0.1,
                 max_output_tokens=8192,

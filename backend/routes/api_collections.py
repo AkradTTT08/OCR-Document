@@ -18,7 +18,7 @@ from werkzeug.utils import secure_filename
 logger = logging.getLogger(__name__)
 bp = Blueprint('api_collections', __name__)
 
-from datetime import datetime
+from datetime import datetime, timezone
 from core.auth import get_request_user
 
 LATEST_EXTENSION_SYNC = {}
@@ -342,7 +342,7 @@ def export_api_collection_route(collection_id):
             "format": col.get("format"),
             "version": col.get("version"),
             "base_url": col.get("base_url") or "",
-            "exported_at": datetime.now().isoformat(),
+            "exported_at": datetime.now(timezone.utc).isoformat(),
             "endpoints_count": len(col.get("endpoints") or []),
             "endpoints": col.get("endpoints") or []
         }
@@ -586,7 +586,7 @@ def sync_extension_apis():
         sync_record = {
             "project_id": target_pid,
             "timestamp": now_time_str,
-            "created_at": datetime.now().isoformat(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
             "total_count": len(structured_apis),
             "apis": structured_apis
         }

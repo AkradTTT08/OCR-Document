@@ -106,7 +106,7 @@ You MUST respond strictly in JSON format matching this schema:
         if usage_metadata:
             try:
                 from db_ingestion import log_api_usage
-                log_api_usage("Agent_4_Test_Generator", os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), usage_metadata)
+                log_api_usage("Agent_4_Test_Generator", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage_metadata)
             except Exception as log_err:
                 logger.warning(f"Failed to log API usage in Agent 4: {log_err}")
 

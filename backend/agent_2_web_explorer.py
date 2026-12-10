@@ -152,9 +152,8 @@ async def explore_and_capture(url: str, project_id: str = None, username: str = 
                     logger.info("Sending aggregated data to Gemini for Semantic Analysis...")
                     from gemini_utils import call_gemini
                     
-                    model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-                    if "flash" in model_name: 
-                        model_name = "gemini-2.5-pro" # Pro is better for complex structured JSON analysis
+                    # Pro tier is better for complex structured JSON analysis
+                    model_name = os.environ.get("GEMINI_PRO_MODEL", "gemini-3.1-flash-lite")
                         
                     prompt = f"""
                     You are an expert QA Automation Engineer and System Analyst.

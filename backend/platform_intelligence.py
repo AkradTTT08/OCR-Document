@@ -499,15 +499,15 @@ def record_ai_feedback(module: str, accepted: bool, project_id: str = "", note: 
 def route_ai_model(task_type: str, input_chars: int = 0) -> Dict[str, Any]:
     """
     Smart Model Router: picks the most cost-effective model for the task complexity.
-      - Fast / Lightweight (translate, summarize, header_advice): gemini-2.5-flash-lite / gemini-2.5-flash
-      - Complex Reasoning (business_logic, architecture_review, deep_sast): gemini-2.5-pro
+      - Fast / Lightweight (translate, summarize, header_advice): gemini-3.1-flash-lite
+      - Complex Reasoning (business_logic, architecture_review, deep_sast): gemini-3.1-flash-lite (forced)
     """
     t = str(task_type or "general").strip().lower()
     chars = int(input_chars or 0)
     if t in ("translate", "translation", "short_summary", "classify", "spellcheck") and chars < 8000:
         return {
             "task_type": t,
-            "recommended_model": os.environ.get("GEMINI_FAST_MODEL", "gemini-2.5-flash"),
+            "recommended_model": os.environ.get("GEMINI_FAST_MODEL", "gemini-3.1-flash-lite"),
             "tier": "fast_economy",
             "estimated_cost_saving_pct": 65,
             "reason": "งานแปล/สรุปความยาวปานกลาง ใช้โมเดล Flash ได้ความแม่นยำสูงและประหยัดต้นทุนกว่า Pro ~65%",
@@ -515,14 +515,14 @@ def route_ai_model(task_type: str, input_chars: int = 0) -> Dict[str, Any]:
     if t in ("business_logic", "deep_sast", "architecture_review", "security_audit") or chars >= 20000:
         return {
             "task_type": t,
-            "recommended_model": os.environ.get("GEMINI_PRO_MODEL", "gemini-2.5-pro"),
+            "recommended_model": os.environ.get("GEMINI_PRO_MODEL", "gemini-3.1-flash-lite"),
             "tier": "deep_reasoning",
             "estimated_cost_saving_pct": 0,
             "reason": "งานวิเคราะห์ Business Logic / Security เชิงลึกหรืออินพุตยาว แนะนำใช้โมเดล Pro เพื่อความแม่นยำสูงสุด",
         }
     return {
         "task_type": t,
-        "recommended_model": os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"),
+        "recommended_model": os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"),
         "tier": "balanced",
         "estimated_cost_saving_pct": 40,
         "reason": "งาน QA ทั่วไป ใช้โมเดล Balanced Flash เพื่อความเร็วและต้นทุนที่สมดุล",
@@ -566,7 +566,7 @@ def get_ai_observability_stats(project_id: str = "") -> Dict[str, Any]:
         },
         "job_queue": get_queue_stats(),
         "routing_policy": {
-            "fast_economy": os.environ.get("GEMINI_FAST_MODEL", "gemini-2.5-flash"),
-            "deep_reasoning": os.environ.get("GEMINI_PRO_MODEL", "gemini-2.5-pro"),
+            "fast_economy": os.environ.get("GEMINI_FAST_MODEL", "gemini-3.1-flash-lite"),
+            "deep_reasoning": os.environ.get("GEMINI_PRO_MODEL", "gemini-3.1-flash-lite"),
         },
     }

@@ -577,10 +577,10 @@ Use "error_type": "misspelled" for spelling/transliteration/typo errors, or "sem
 Use "lang": "thai" or "english".
 If there are no errors, return {{"errors": []}}."""
 
-    raw_env_model = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
+    raw_env_model = os.environ.get('GEMINI_FAST_MODEL', 'gemini-3.1-flash-lite')
     # ป้องกันกรณี .env ตั้งค่าเป็นโมเดลที่ไม่มีอยู่จริง เช่น gemini-3.1-flash
-    if '3.1' in raw_env_model:
-        raw_env_model = 'gemini-2.5-flash'
+    if raw_env_model in ('gemini-3.1-pro', 'gemini-3.1-flash'):
+        raw_env_model = 'gemini-3.1-flash-lite'
 
     ai_errors: List[Dict[str, Any]] = []
     try:
@@ -589,12 +589,12 @@ If there are no errors, return {{"errors": []}}."""
         if keys:
             from google.genai import types
 
-            raw_fallback_models = [raw_env_model, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
+            raw_fallback_models = [raw_env_model, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']
             seen = set()
             fallback_models = [m for m in raw_fallback_models if not (m in seen or seen.add(m))]
 
             response = None
-            used_model = 'gemini-2.5-flash'
+            used_model = raw_env_model
             for key_idx in range(len(keys)):
                 client = _get_gemini_client(key_idx)
                 for current_model in fallback_models:

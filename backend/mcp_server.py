@@ -19,6 +19,11 @@ from mcp.server.fastmcp import FastMCP
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("mcp_qa_consult_server")
 
+try:
+    import gemini_utils  # noqa: F401  installs the cheap-model guard on the Gemini SDK
+except Exception as _guard_err:
+    logger.warning(f"Gemini model guard not installed: {_guard_err}")
+
 # สร้าง MCP Server
 mcp = FastMCP("Spectra QA Consult Server", host="0.0.0.0")
 

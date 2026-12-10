@@ -37,6 +37,24 @@ def _get_db_connect_timeout() -> int:
         return 5
 
 
+def _get_db_session_options() -> str:
+    """
+    Session guards so one stuck connection cannot freeze the app:
+    - lock_timeout: a statement waiting on a lock (e.g. schema DDL behind an open transaction)
+      fails after this many ms instead of waiting forever and queueing every later query.
+    - idle_in_transaction_session_timeout: the server ends sessions left idle inside a
+      transaction (e.g. a killed process), releasing their locks.
+    Set either env var to 0 to disable it.
+    """
+    def ms(name, default):
+        try:
+            return max(0, int(os.environ.get(name, default)))
+        except ValueError:
+            return default
+    return (f"-c lock_timeout={ms('DB_LOCK_TIMEOUT_MS', 15000)} "
+            f"-c idle_in_transaction_session_timeout={ms('DB_IDLE_IN_TX_TIMEOUT_MS', 600000)}")
+
+
 def get_db_connection():
     """Establish a connection to the PostgreSQL database."""
     return psycopg2.connect(
@@ -45,7 +63,8 @@ def get_db_connection():
         dbname=os.environ.get("DB_NAME", "qa_agent_db"),
         user=os.environ.get("DB_USER", "qa_admin"),
         password=os.environ.get("DB_PASS", "qa_password"),
-        connect_timeout=_get_db_connect_timeout()
+        connect_timeout=_get_db_connect_timeout(),
+        options=_get_db_session_options(),
     )
 
 def get_auth_db_connection():
@@ -282,9 +301,17 @@ def get_projects():
         conn = get_db_connection()
         cursor = conn.cursor()
         
-        # Ensure site_urls column exists
+        # Ensure site_urls column exists. ALTER TABLE takes an exclusive lock even when the column
+        # is already there, so running it on every call queued all project reads behind any open
+        # transaction. Check the catalog (no table lock) and only migrate when it is missing.
         try:
-            cursor.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS site_urls JSONB DEFAULT '[]'::jsonb;")
+            cursor.execute(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = 'projects' AND column_name = 'site_urls'"
+            )
+            if cursor.fetchone() is None:
+                cursor.execute("SET LOCAL lock_timeout = '3s'")
+                cursor.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS site_urls JSONB DEFAULT '[]'::jsonb;")
             conn.commit()
         except Exception:
             if conn: conn.rollback()
@@ -1999,6 +2026,84 @@ def init_api_usage_logs():
 # Context caching read tokens are billed at ~10% of the regular input token rate.
 GEMINI_MODEL_PRICING = [
     {
+        "match": "4-carbon",
+        "label": "Gemini 4 Carbon",
+        "input_le_200k": 4.0,
+        "output_le_200k": 20.0,
+        "input_gt_200k": 4.0,
+        "output_gt_200k": 20.0,
+        "tier_threshold": 200_000,
+        "cache_multiplier": 0.05,
+    },
+    {
+        "match": "4-neon",
+        "label": "Gemini 4 Neon",
+        "input_le_200k": 3.0,
+        "output_le_200k": 15.0,
+        "input_gt_200k": 3.0,
+        "output_gt_200k": 15.0,
+        "tier_threshold": 200_000,
+        "cache_multiplier": 0.05,
+    },
+    {
+        "match": "4-hydrogen",
+        "label": "Gemini 4 Hydrogen",
+        "input_le_200k": 1.5,
+        "output_le_200k": 7.5,
+        "input_gt_200k": 1.5,
+        "output_gt_200k": 7.5,
+        "tier_threshold": 200_000,
+        "cache_multiplier": 0.05,
+    },
+    {
+        "match": "3.8-flash",
+        "label": "Gemini 3.8 Flash",
+        "input_le_200k": 1.5,
+        "output_le_200k": 7.5,
+        "input_gt_200k": 1.5,
+        "output_gt_200k": 7.5,
+        "tier_threshold": 200_000,
+        "cache_multiplier": 0.1,
+        # Launch pricing until 2027-01-01 (exclusive), then the regular rates above.
+        "promo_until": "2027-01-01",
+        "promo_input": 0.75,
+        "promo_output": 3.75,
+    },
+    {
+        "match": "3.6-flash",
+        "label": "Gemini 3.6 Flash",
+        "input_le_200k": 1.5,
+        "output_le_200k": 7.5,
+        "input_gt_200k": 1.5,
+        "output_gt_200k": 7.5,
+        "tier_threshold": 200_000,
+        "cache_multiplier": 0.1,
+        # Launch pricing until 2027-01-01 (exclusive), then the regular rates above.
+        "promo_until": "2027-01-01",
+        "promo_input": 0.75,
+        "promo_output": 3.75,
+    },
+    {
+        "match": "3.5-flash-lite",
+        "label": "Gemini 3.5 Flash-Lite",
+        "input_le_200k": 0.3,
+        "output_le_200k": 2.5,
+        "input_gt_200k": 0.3,
+        "output_gt_200k": 2.5,
+        "tier_threshold": 200_000,
+        "cache_multiplier": 0.1,
+    },
+    {
+        "match": "3.1-flash-lite",
+        "label": "Gemini 3.1 Flash-Lite",
+        "input_le_200k": 0.25,
+        "output_le_200k": 1.5,
+        "input_gt_200k": 0.25,
+        "output_gt_200k": 1.5,
+        "tier_threshold": 200_000,
+        "cache_multiplier": 0.1,
+    },
+    {
         "match": "3.1-pro",
         "label": "Gemini 3.1 Pro",
         "input_le_200k": 2.00,
@@ -2081,16 +2186,35 @@ GEMINI_MODEL_PRICING = [
 ]
 
 
+def _pricing_by_match(match: str) -> dict:
+    return next(e for e in GEMINI_MODEL_PRICING if e["match"] == match)
+
+
 def _resolve_model_pricing(model_name: str) -> dict:
     model_str = str(model_name or "gemini-2.5-flash").lower().strip()
     for entry in GEMINI_MODEL_PRICING:
         if entry["match"] in model_str:
             return entry
+    if model_str.startswith("gemini-4"):
+        return _pricing_by_match("4-neon")
     if "pro" in model_str:
-        return GEMINI_MODEL_PRICING[1]  # fallback to 2.5-pro
+        return _pricing_by_match("2.5-pro")
     if "lite" in model_str:
-        return GEMINI_MODEL_PRICING[2]  # fallback to 2.5-flash-lite
-    return GEMINI_MODEL_PRICING[3]      # fallback to 2.5-flash
+        return _pricing_by_match("3.5-flash-lite")
+    return _pricing_by_match("3.8-flash")
+
+
+def _effective_rates(pricing: dict, is_long_ctx: bool) -> tuple:
+    """Return (input_rate, output_rate), honouring a dated launch price when present."""
+    promo_until = pricing.get("promo_until")
+    if promo_until:
+        from datetime import datetime, timedelta, timezone
+        today_bkk = datetime.now(timezone(timedelta(hours=7))).date().isoformat()
+    if promo_until and today_bkk < promo_until:
+        return pricing["promo_input"], pricing["promo_output"]
+    if is_long_ctx:
+        return pricing["input_gt_200k"], pricing["output_gt_200k"]
+    return pricing["input_le_200k"], pricing["output_le_200k"]
 
 
 def calculate_gemini_cost_usd(
@@ -2108,8 +2232,7 @@ def calculate_gemini_cost_usd(
     ca_tok = max(0, min(p_tok, int(cached_tokens or 0)))
 
     is_long_ctx = p_tok > pricing.get("tier_threshold", 200_000)
-    in_rate = pricing["input_gt_200k"] if is_long_ctx else pricing["input_le_200k"]
-    out_rate = pricing["output_gt_200k"] if is_long_ctx else pricing["output_le_200k"]
+    in_rate, out_rate = _effective_rates(pricing, is_long_ctx)
     cache_rate = in_rate * pricing.get("cache_multiplier", 0.10)
 
     regular_in = max(0, p_tok - ca_tok)
@@ -2123,6 +2246,26 @@ def calculate_gemini_cost_usd(
     return round(cost, 6)
 
 
+def usage_cost_usd(model_name, usage_metadata) -> float:
+    """Cost of one call from its usage metadata (dict or SDK object); 0.0 when unknown."""
+    if not usage_metadata:
+        return 0.0
+    def g(*keys):
+        for k in keys:
+            v = usage_metadata.get(k) if isinstance(usage_metadata, dict) else getattr(usage_metadata, k, None)
+            if v:
+                return int(v)
+        return 0
+    prompt = g('prompt_token_count', 'prompt_tokens')
+    completion = g('candidates_token_count', 'completion_tokens')
+    thinking = g('thoughts_token_count', 'thinking_tokens')
+    cached = g('cached_content_token_count', 'cached_tokens')
+    total = g('total_token_count', 'total_tokens')
+    if not thinking and total > prompt + completion:
+        thinking = total - prompt - completion
+    return calculate_gemini_cost_usd(model_name, prompt, completion, thinking, cached)
+
+
 def log_api_usage(endpoint_name, model_name, usage_metadata, filename=None, username=None):
     """Logs API token usage (prompt, completion, thinking, cached) and calculates exact USD cost."""
     if not usage_metadata:
@@ -2132,6 +2275,8 @@ def log_api_usage(endpoint_name, model_name, usage_metadata, filename=None, user
     try:
         from gemini_utils import get_actual_model_for_usage
         model_name = get_actual_model_for_usage(usage_metadata, fallback_model=model_name)
+        from gemini_utils import enforce_model
+        model_name = enforce_model(model_name)
     except Exception:
         pass
 
@@ -2197,7 +2342,7 @@ def log_api_usage(endpoint_name, model_name, usage_metadata, filename=None, user
         params = (
             endpoint_name or 'AI_Agent',
             endpoint_name or 'AI_Agent',
-            model_name or 'gemini-2.5-flash',
+            model_name or 'gemini-3.1-flash-lite',
             filename,
             prompt_tokens,
             completion_tokens,
@@ -2330,7 +2475,7 @@ def get_api_usage_stats(time_filter='all'):
                 'long_ctx_output_per_1m': p['output_gt_200k'],
                 'tier_threshold': p['tier_threshold'],
             }
-            for p in GEMINI_MODEL_PRICING[:6]
+            for p in GEMINI_MODEL_PRICING[:9]
         ],
         'by_model': [],
         'by_endpoint': [],

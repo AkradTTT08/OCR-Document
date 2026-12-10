@@ -1425,6 +1425,8 @@ def fetch_comprehensive_project_context(cursor, project_id: str, reference_docum
     primary_ref_context_list = []
     all_docs_context_list = []
     srs_menu_outlines = []
+    srs_full_texts = []      # untruncated SRS / selected reference texts (requirement-driven test cases)
+    all_full_texts = []
 
     for d in doc_rows:
         d_id = str(d[0])
@@ -1436,6 +1438,11 @@ def fetch_comprehensive_project_context(cursor, project_id: str, reference_docum
         golden_tag = " [GOLDEN BASELINE]" if d_golden else ""
 
         is_srs = (d_category and d_category.upper() in ('SRS', 'REQUIREMENT', 'REQUIREMENTS')) or ('srs' in d_filename.lower()) or (d_doctype and 'srs' in d_doctype.lower())
+        if d_content:
+            all_full_texts.append(d_content)
+            # Selected reference documents define the scope; otherwise every SRS in the project.
+            if (d_id in target_ref_ids) if target_ref_ids else is_srs:
+                srs_full_texts.append(d_content)
         if is_srs:
             outline = extract_srs_menu_outline(d_content)
             if outline:
@@ -1577,6 +1584,8 @@ The following documents contain project domain knowledge, specifications, archit
         "recent_audit_section": recent_audit_section,
         "exit_criteria_section": exit_criteria_section,
         "srs_menus_section": srs_menus_section,
+        "srs_full_texts": srs_full_texts or all_full_texts,
+        "structured_reqs": formatted_reqs,
         "total_docs_count": len(doc_rows)
     }
 
@@ -1886,8 +1895,8 @@ Please follow these structure and formatting instructions strictly:
 5. Output the complete document directly in clean, structured Markdown.
 """
 
-        # 3. Call Gemini (default to gemini-2.5-pro with automatic fallback)
-        model_to_use = os.environ.get("GEMINI_DOC_MODEL", "gemini-2.5-pro")
+        # 3. Call Gemini (QA_DOC_MODEL, held to the cheap forced model by gemini_utils)
+        model_to_use = resolve_qa_doc_model()
         doc_content, usage_metadata = call_gemini(prompt, model_name=model_to_use, max_output_tokens=32768)
         
         if usage_metadata:
@@ -1912,6 +1921,64 @@ Please follow these structure and formatting instructions strictly:
     except Exception as e:
         logger.error(f"Error in create_qa_document: {e}", exc_info=True)
         return False, str(e)
+
+
+# QA Document Creation runs on the cheapest Gemini model by default (Flash-Lite: $0.25 in / $1.50 out
+# per 1M tokens). QA_DOC_MODEL overrides it for this menu only; GEMINI_DOC_MODEL stays for other agents.
+QA_DOC_DEFAULT_MODEL = "gemini-3.1-flash-lite"
+
+
+def resolve_qa_doc_model() -> str:
+    from gemini_utils import resolve_configured_model
+    return resolve_configured_model("QA_DOC_MODEL", QA_DOC_DEFAULT_MODEL)
+
+
+class TestCaseGenerationError(RuntimeError):
+    """Requirement-driven test case generation produced nothing; don't fall back to a costlier call."""
+
+
+def set_generation_progress(gen_id, percent: int, message: str = "") -> None:
+    """Store progress (0-100) and the current step for the history table's progress bar."""
+    conn = None
+    try:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "UPDATE qa_generated_documents SET progress = GREATEST(COALESCE(progress, 0), %s), progress_message = %s "
+            "WHERE id = %s::uuid AND status = 'Generating'",
+            (max(0, min(100, int(percent))), (message or "")[:255], str(gen_id)),
+        )
+        conn.commit()
+        cur.close()
+    except Exception as e:
+        logger.debug(f"Could not store progress for {gen_id}: {e}")
+    finally:
+        if conn:
+            conn.close()
+
+
+class _ProgressCreep:
+    """While one long AI call runs, move the bar slowly from start toward end so it never looks stuck."""
+
+    def __init__(self, gen_id, start: int, end: int, message: str, step_seconds: float = 8.0):
+        import threading
+        self.gen_id, self.pct, self.end, self.message, self.step = gen_id, start, end, message, step_seconds
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        while not self._stop.wait(self.step) and self.pct < self.end:
+            self.pct += 1
+            set_generation_progress(self.gen_id, self.pct, self.message)
+
+    def __enter__(self):
+        set_generation_progress(self.gen_id, self.pct, self.message)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        return False
 
 
 def create_qa_document_async(gen_id: str, project_id: str, doc_type: str, doc_name: str, skill_id, reference_document_id=None, custom_prompt: str = "", source_markdown: str = "", username: str = None, source_doc_id: str = None):
@@ -1939,7 +2006,9 @@ def create_qa_document_async(gen_id: str, project_id: str, doc_type: str, doc_na
                 logger.warning(f"Could not load source_markdown for source_doc_id={source_doc_id}: {sm_err}")
         
         # 1. Fetch comprehensive multi-menu project context (KB + Requirements + Diagrams + Recent QA Audits + Active Exit Criteria)
+        set_generation_progress(gen_id, 3, "กำลังรวบรวมข้อมูลโครงการ")
         ctx = fetch_comprehensive_project_context(cursor, project_id, reference_document_id, doc_type=doc_type)
+        set_generation_progress(gen_id, 10, "รวบรวมข้อมูลโครงการเสร็จแล้ว")
         project_code = ctx["project_code"]
         project_name = ctx["project_name"]
         primary_ref_context = ctx["primary_ref_context"]
@@ -2011,7 +2080,8 @@ Your primary directives:
 """
         
         # 3. Call Gemini
-        today_str = datetime.datetime.now().strftime("%d/%m/%Y")
+        from gemini_utils import get_bangkok_now
+        today_str = get_bangkok_now().strftime("%d/%m/%Y")
         
         # Framework Header & Guidelines — respect optional AI Skill in BOTH Normal and Refinement modes
         if is_refinement and skill_rows:
@@ -2123,8 +2193,8 @@ You MUST generate the entire workbook as a strict JSON object following this exa
       "function": "<ชื่อ Function/หน้าจอ จาก SRS ของโครงการนี้>",
       "pass_criteria": "ผ่านเกณฑ์การทดสอบตาม Requirement 100%",
       "remark": "-",
-      "tc_count": 8,
-      "est_hours": 2.0
+      "tc_count": "<จำนวน Test Case จริงของเมนูนี้>",
+      "est_hours": "<tc_count x 0.25>"
     }}
   ],
   "test_case_sheets": [
@@ -2199,15 +2269,115 @@ You MUST analyze, cross-reference, and synthesize ALL provided Project Knowledge
 """
 
         logger.info(f"Generating document async '{doc_name}' ({doc_type}) [Refinement={is_refinement}, Skills={skill_name}]...")
-        model_to_use = os.environ.get("GEMINI_DOC_MODEL", "gemini-2.5-pro")
-        doc_content, usage_metadata = call_gemini(prompt, model_name=model_to_use, max_output_tokens=32768)
-        
-        if usage_metadata:
+        # Context is loaded: end the read transaction so no table locks are held during the
+        # (possibly many-minute) AI calls below.
+        try:
+            conn.commit()
+        except Exception:
+            pass
+        model_to_use = resolve_qa_doc_model()
+
+        def _log_usage(usage):
+            if usage:
+                try:
+                    from db_ingestion import log_api_usage
+                    log_api_usage("Agent_6_Doc_Creator", model_to_use, usage, filename=doc_name)
+                except Exception as log_err:
+                    logger.warning(f"Failed to log API usage in Agent 6 (async): {log_err}")
+
+        doc_content = None
+        if doc_type in ["Test Case", "TestCase"] and not is_refinement:
+            # Generate per menu in batches so every requirement gets detailed cases
+            # (a single response cannot hold a full workbook for a large SRS).
+            # Writing cases from explicit SRS passages doesn't need the Pro tier: Flash is
+            # several times cheaper. Override with TESTCASE_MODEL; cap spend with TESTCASE_MAX_COST_USD.
+            import threading
+            from gemini_utils import resolve_configured_model
+            tc_model = resolve_configured_model("TESTCASE_MODEL", resolve_qa_doc_model())
             try:
-                from db_ingestion import log_api_usage
-                log_api_usage("Agent_6_Doc_Creator", model_to_use, usage_metadata, filename=doc_name)
-            except Exception as log_err:
-                logger.warning(f"Failed to log API usage in Agent 6 (async): {log_err}")
+                tc_budget = float(os.environ.get("TESTCASE_MAX_COST_USD", "1"))
+            except ValueError:
+                tc_budget = 1.0
+            tc_spent = {"usd": 0.0}
+            tc_lock = threading.Lock()
+
+            def _call_model(p, max_tokens):
+                text, usage = call_gemini(p, model_name=tc_model, max_output_tokens=max_tokens, timeout_ms=300000)
+                if usage:
+                    try:
+                        from db_ingestion import log_api_usage, usage_cost_usd
+                        log_api_usage("Agent_6_Doc_Creator", tc_model, usage, filename=doc_name)
+                        from gemini_utils import get_actual_model_for_usage
+                        # price the model that actually answered (call_gemini may fall back to a pricier one)
+                        used_model = get_actual_model_for_usage(usage, tc_model)
+                        with tc_lock:
+                            tc_spent["usd"] += usage_cost_usd(used_model, usage)
+                    except Exception as log_err:
+                        logger.warning(f"Failed to log API usage in Agent 6 (test cases): {log_err}")
+                return text
+
+            def _budget_ok():
+                with tc_lock:
+                    spent = tc_spent["usd"]
+                if tc_budget > 0 and spent >= tc_budget:
+                    logger.warning(f"Test case generation for '{doc_name}' stopped at ${spent:.2f} (limit ${tc_budget:.2f}).")
+                    return False
+                return True
+            try:
+                from testcase_generator import generate_test_case_workbook
+                tc_srs_texts = [strip_ocr_page_artifacts(t) for t in ctx.get("srs_full_texts", [])]
+                tc_structured = ctx.get("structured_reqs", [])
+                if parse_id_list(reference_document_id):
+                    # Project-wide requirement registry may span other systems: keep only
+                    # entries that the selected reference documents mention.
+                    joined_ref = "\n".join(tc_srs_texts)
+                    tc_structured = [r for r in tc_structured if r.get("req_code") and str(r["req_code"]) in joined_ref]
+                tc_data = generate_test_case_workbook(
+                    call_model=_call_model,
+                    srs_texts=tc_srs_texts,
+                    project_name=project_name,
+                    project_code=project_code,
+                    doc_name=doc_name,
+                    today_str=today_str,
+                    framework_header=framework_header,
+                    srs_menus_section=srs_menus_section,
+                    exit_criteria_section=exit_criteria_section,
+                    custom_prompt_section=custom_prompt_section,
+                    learned_rules_section=learned_rules_section,
+                    structured_reqs=tc_structured,
+                    fallback_context=(primary_ref_context or "") + (all_docs_section or ""),
+                    on_progress=lambda done, total, msg: set_generation_progress(
+                        gen_id, 12 + int(73 * done / max(total, 1)), msg),
+                    budget_ok=_budget_ok,
+                )
+                logger.info(f"Test case generation cost for '{doc_name}': ${tc_spent['usd']:.2f} ({tc_model})")
+                if tc_data is not None:
+                    if not any(s.get("test_cases") for s in tc_data.get("test_case_sheets", [])):
+                        # Don't retry with an even bigger single call: the cause is usually the
+                        # API key / credits or the budget limit, and it would just cost more.
+                        reason = ("เกินเพดานค่าใช้จ่าย TESTCASE_MAX_COST_USD" if tc_data.get("coverage", {}).get("stopped_by_budget")
+                                  else "AI ไม่ตอบกลับ (ตรวจสอบเครดิต/API Key ของ Gemini)")
+                        raise TestCaseGenerationError(f"สร้าง Test Case ไม่สำเร็จ: {reason}")
+                    doc_content = json.dumps(tc_data, ensure_ascii=False)
+            except TestCaseGenerationError:
+                raise
+            except Exception as tc_err:
+                logger.warning(f"Requirement-driven test case generation failed, using single call: {tc_err}")
+
+        if not doc_content:
+            with _ProgressCreep(gen_id, 15, 84, "AI กำลังเขียนเนื้อหาเอกสาร"):
+                doc_content, usage_metadata = call_gemini(prompt, model_name=model_to_use, max_output_tokens=32768)
+            _log_usage(usage_metadata)
+        set_generation_progress(gen_id, 86, "กำลังจัดรูปแบบไฟล์ Excel / PDF")
+        # AI generation can take many minutes; the DB server may have dropped the idle
+        # connection meanwhile, so continue on a fresh one.
+        try:
+            cursor.close()
+            conn.close()
+        except Exception:
+            pass
+        conn = get_db_connection()
+        cursor = conn.cursor()
 
         doc_content = (doc_content or "").strip()
         if not doc_content:
@@ -2737,8 +2907,16 @@ You MUST analyze, cross-reference, and synthesize ALL provided Project Knowledge
                     exec_summary_list[idx]["est_hours"] = round(actual_cnt * 0.25, 2)
 
             for s_row in exec_summary_list:
-                c_cnt = int(s_row.get("tc_count", 0))
-                c_hrs = float(s_row.get("est_hours") or round(c_cnt * 0.25, 2))
+                try:
+                    c_cnt = int(s_row.get("tc_count", 0))
+                except (TypeError, ValueError):
+                    c_cnt = 0
+                    s_row["tc_count"] = 0
+                try:
+                    c_hrs = float(s_row.get("est_hours") or round(c_cnt * 0.25, 2))
+                except (TypeError, ValueError):
+                    c_hrs = round(c_cnt * 0.25, 2)
+                    s_row["est_hours"] = c_hrs
                 total_tc_sum += c_cnt
                 total_hours_sum += c_hrs
 
@@ -3046,6 +3224,7 @@ You MUST analyze, cross-reference, and synthesize ALL provided Project Knowledge
             footer_left=pdf_footer_left,
         )
 
+        set_generation_progress(gen_id, 97, "กำลังบันทึกไฟล์")
         # 6. Update DB with file_url (Excel for Test Case / PDF for others), pdf_url (PDF), markdown_content
         cursor.execute("SELECT status FROM qa_generated_documents WHERE id = %s::uuid", (gen_id,))
         status_row = cursor.fetchone()
@@ -3058,6 +3237,8 @@ You MUST analyze, cross-reference, and synthesize ALL provided Project Knowledge
         cursor.execute("""
             UPDATE qa_generated_documents 
             SET status = 'Completed', 
+                progress = 100,
+                progress_message = 'เสร็จสมบูรณ์',
                 file_url = %s, 
                 pdf_url = %s, 
                 markdown_content = %s, 
@@ -3085,9 +3266,16 @@ You MUST analyze, cross-reference, and synthesize ALL provided Project Knowledge
 
     except Exception as e:
         logger.error(f"Error in create_qa_document_async: {e}", exc_info=True)
-        if conn and cursor:
+        if True:
             try:
-                conn.rollback()
+                # Use a fresh connection: the failure may be the old connection dropping.
+                try:
+                    if conn:
+                        conn.close()
+                except Exception:
+                    pass
+                conn = get_db_connection()
+                cursor = conn.cursor()
                 cursor.execute("""
                     ALTER TABLE qa_generated_documents ADD COLUMN IF NOT EXISTS error_message TEXT;
                     UPDATE qa_generated_documents 

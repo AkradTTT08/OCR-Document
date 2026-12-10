@@ -75,22 +75,51 @@ class TestTimezoneAndGeminiUtils(unittest.TestCase):
     def test_empty_gemini_model_env_trap_and_invalid_models_filtered(self):
         from gemini_utils import resolve_configured_model, build_fallback_models
 
-        with patch.dict(os.environ, {"GEMINI_MODEL": "   "}, clear=False):
+        # Guard off: per-agent settings apply, invalid / shut-down IDs are still filtered.
+        with patch.dict(os.environ, {"GEMINI_FORCE_MODEL": "off", "GEMINI_MODEL": "   "}, clear=False):
             self.assertEqual(resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash"), "gemini-2.5-flash")
-
-        with patch.dict(os.environ, {"GEMINI_MODEL": "gemini-3.1-pro"}, clear=False):
+        with patch.dict(os.environ, {"GEMINI_FORCE_MODEL": "off", "GEMINI_MODEL": "gemini-3.1-pro"}, clear=False):
             self.assertEqual(resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash"), "gemini-2.5-flash")
+            models = build_fallback_models(
+                preferred="gemini-3.1-pro",
+                extra_fallbacks=["gemini-3.1-flash", "gemini-3.1-pro-preview", "gemini-2.5-pro"],
+                allow_preview=False,
+            )
+            self.assertNotIn("gemini-3.1-pro", models)
+            self.assertNotIn("gemini-3.1-flash", models)
+            self.assertNotIn("gemini-3.1-pro-preview", models)
+            self.assertIn("gemini-2.5-pro", models)
 
-        models = build_fallback_models(
-            preferred="gemini-3.1-pro",
-            extra_fallbacks=["gemini-3.1-flash", "gemini-3.1-pro-preview", "gemini-2.5-pro"],
-            allow_preview=False,
-        )
-        self.assertNotIn("gemini-3.1-pro", models)
-        self.assertNotIn("gemini-3.1-flash", models)
-        self.assertNotIn("gemini-3.1-pro-preview", models)
-        self.assertIn("gemini-2.5-pro", models)
-        self.assertIn("gemini-2.5-flash", models)
+    def test_cheap_model_guard_forces_every_text_model(self):
+        from gemini_utils import resolve_configured_model, build_fallback_models, enforce_model
+
+        with patch.dict(os.environ, {"GEMINI_FORCE_MODEL": "", "QA_CONSULT_MODEL": "gemini-4-carbon"}, clear=False):
+            self.assertEqual(resolve_configured_model("QA_CONSULT_MODEL", "gemini-4-carbon"), "gemini-3.1-flash-lite")
+            self.assertEqual(build_fallback_models(preferred="gemini-4-neon",
+                                                   extra_fallbacks=["gemini-3.8-flash", "gemini-4-hydrogen"]),
+                             ["gemini-3.1-flash-lite"])
+            self.assertEqual(enforce_model("models/gemini-4-neon"), "gemini-3.1-flash-lite")
+            # special-purpose models are left alone
+            self.assertEqual(enforce_model("gemini-2.5-flash-preview-tts"), "gemini-2.5-flash-preview-tts")
+            self.assertEqual(enforce_model("gemini-embedding-001"), "gemini-embedding-001")
+
+    def test_sdk_guard_rewrites_direct_generate_content_calls(self):
+        import gemini_utils  # noqa: F401  (installs the guard)
+        from google.genai import models as genai_models
+
+        seen = {}
+
+        def fake_original(self, *, model, contents, config=None):
+            seen["model"] = model
+            return "ok"
+
+        guarded_cls = type("FakeModels", (), {"generate_content": fake_original})
+        # Re-apply the wrapper to a stand-in class to observe the rewrite without network.
+        with patch.object(genai_models, "Models", guarded_cls),              patch.dict(os.environ, {"GEMINI_FORCE_MODEL": ""}, clear=False):
+            gemini_utils._install_sdk_model_guard()
+            guarded_cls().generate_content(model="gemini-4-carbon", contents="hi")
+        self.assertEqual(seen["model"], "gemini-3.1-flash-lite")
+        self.assertTrue(getattr(genai_models.Models.generate_content, "_model_guard", False))
 
     def test_rotation_short_circuits_key_fatal_and_request_fatal(self):
         from gemini_utils import generate_content_with_rotation

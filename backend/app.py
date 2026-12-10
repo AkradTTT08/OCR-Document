@@ -26,6 +26,7 @@ from core.config import (  # noqa: E402
     WIREFRAMES_FOLDER,
     _auto_init_tables,
 )
+import gemini_utils  # noqa: E402,F401  installs the cheap-model guard on the Gemini SDK
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,6 +45,21 @@ from routes import register_blueprints  # noqa: E402
 
 # Re-export symbols imported externally (e.g. mcp_server.py)
 from routes.exit_criteria import evaluate_document_exit_criteria  # noqa: E402, F401
+
+
+# JSON string values that are a bare ISO timestamp (no zone) -> treated as UTC, sent as Thai time.
+_NAIVE_ISO_TS_RE = _re.compile(rb'"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d{1,6})?"')
+
+
+def _to_bangkok_iso(match):
+    from datetime import datetime, timedelta
+    try:
+        utc = datetime.strptime((match.group(1) + b"T" + match.group(2)).decode(), "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return match.group(0)
+    local = utc + timedelta(hours=7)
+    frac = (match.group(3) or b"").decode()
+    return f'"{local.strftime("%Y-%m-%dT%H:%M:%S")}{frac}+07:00"'.encode()
 
 
 def create_app() -> Flask:
@@ -86,6 +102,21 @@ def create_app() -> Flask:
         if auth_block is not None:
             return auth_block
         return _attach_request_username()
+
+    @flask_app.after_request
+    def localize_json_timestamps(response):
+        # DB timestamps are stored in UTC without a zone, so "2026-12-10T18:29:28" reached the
+        # browser as local time and every menu showed times 7 hours behind. Mark them as UTC
+        # and present them in Thai time (+07:00); Date() then converts correctly everywhere.
+        try:
+            if response.mimetype == 'application/json' and not response.direct_passthrough:
+                body = response.get_data()
+                new_body = _NAIVE_ISO_TS_RE.sub(_to_bangkok_iso, body)
+                if new_body != body:
+                    response.set_data(new_body)
+        except Exception as ts_err:
+            logging.getLogger(__name__).debug(f"Timestamp localization skipped: {ts_err}")
+        return response
 
     @flask_app.after_request
     def apply_security_headers(response):

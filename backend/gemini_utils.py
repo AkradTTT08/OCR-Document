@@ -1,3 +1,4 @@
+import functools
 import os
 import re
 import secrets
@@ -10,13 +11,83 @@ logger = logging.getLogger(__name__)
 
 _LAST_MODEL_LOCAL = threading.local()
 
-INVALID_MODEL_IDS = frozenset({"gemini-3.1-pro", "gemini-3.1-flash"})
-PREVIEW_MODEL_IDS = frozenset({"gemini-3.1-pro-preview"})
-DEFAULT_FALLBACK_MODELS = (
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-pro",
-)
+# Cost policy: every agent runs on ONE cheap model (Gemini 3.1 Flash-Lite, $0.25 in / $1.50 out
+# per 1M tokens). GEMINI_FORCE_MODEL sets that model; "off" disables the guard so the per-agent
+# variables (GEMINI_MODEL, GEMINI_PRO_MODEL, QA_CONSULT_MODEL, ...) apply again.
+FORCED_MODEL_DEFAULT = "gemini-3.1-flash-lite"
+DEFAULT_GEMINI_MODEL = FORCED_MODEL_DEFAULT
+DEFAULT_FAST_MODEL = FORCED_MODEL_DEFAULT
+DEFAULT_PRO_MODEL = FORCED_MODEL_DEFAULT
+DEFAULT_DEEP_MODEL = FORCED_MODEL_DEFAULT
+
+# Special-purpose models a text model cannot replace (speech, embeddings, images, video).
+_GUARD_EXEMPT_MARKERS = ("tts", "embedding", "imagen", "veo", "native-audio", "aqa")
+
+
+def forced_model() -> str:
+    """The single model all generation must use, or "" when the guard is turned off."""
+    val = (os.environ.get("GEMINI_FORCE_MODEL") or "").strip()
+    if val.lower() in ("off", "none", "false", "0", "disabled"):
+        return ""
+    return val or FORCED_MODEL_DEFAULT
+
+
+def enforce_model(model_name: Any) -> Any:
+    """Map any requested text-generation model to the forced cheap model."""
+    forced = forced_model()
+    if not forced or model_name is None:
+        return model_name
+    name = str(model_name).strip()
+    if any(marker in name.lower() for marker in _GUARD_EXEMPT_MARKERS):
+        return model_name
+    if name.replace("models/", "", 1) != forced:
+        logger.debug(f"Model guard: '{name}' -> '{forced}'")
+    return forced
+
+
+def _install_sdk_model_guard() -> None:
+    """
+    Wrap google-genai's generate_content / generate_content_stream so that code calling the SDK
+    directly (OCR, security scanner, QA consult ...) is held to the forced model too.
+    """
+    try:
+        from google.genai import models as _genai_models
+    except Exception:
+        return
+    for cls_name in ("Models", "AsyncModels"):
+        cls = getattr(_genai_models, cls_name, None)
+        if cls is None:
+            continue
+        for meth_name in ("generate_content", "generate_content_stream"):
+            original = getattr(cls, meth_name, None)
+            if original is None or getattr(original, "_model_guard", False):
+                continue
+
+            def _make(orig):
+                @functools.wraps(orig)
+                def guarded(self, *args, **kwargs):
+                    if "model" in kwargs:
+                        kwargs["model"] = enforce_model(kwargs["model"])
+                    elif args:
+                        args = (enforce_model(args[0]),) + tuple(args[1:])
+                    return orig(self, *args, **kwargs)
+                guarded._model_guard = True
+                return guarded
+
+            setattr(cls, meth_name, _make(original))
+
+
+_install_sdk_model_guard()
+
+# Never-valid IDs plus models Google has already shut down.
+INVALID_MODEL_IDS = frozenset({
+    "gemini-3.1-pro", "gemini-3.1-flash",
+    "gemini-2.0-flash", "gemini-2.0-flash-lite",
+    "gemini-1.5-pro", "gemini-1.5-flash",
+})
+PREVIEW_MODEL_IDS = frozenset({"gemini-3.1-pro-preview", "gemini-3-flash-preview"})
+# No pricier fallback: if the forced model fails, the call fails.
+DEFAULT_FALLBACK_MODELS = (FORCED_MODEL_DEFAULT,)
 
 
 def _get_default_timeout_ms() -> int:
@@ -37,12 +108,12 @@ def get_bangkok_now() -> datetime:
         return datetime.now(timezone(timedelta(hours=7)))
 
 
-def resolve_configured_model(env_var: str = "GEMINI_MODEL", default: str = "gemini-2.5-flash") -> str:
+def resolve_configured_model(env_var: str = "GEMINI_MODEL", default: str = DEFAULT_GEMINI_MODEL) -> str:
     """Resolve a Gemini model name from env safely, avoiding empty-string traps."""
     val = (os.environ.get(env_var) or "").strip()
     if not val or val in INVALID_MODEL_IDS:
-        return default
-    return val
+        return enforce_model(default)
+    return enforce_model(val)
 
 
 def build_fallback_models(
@@ -51,7 +122,7 @@ def build_fallback_models(
     allow_preview: bool = False,
 ) -> List[str]:
     """Deduplicate and filter candidate Gemini models, removing known-invalid model IDs."""
-    configured = resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash")
+    configured = resolve_configured_model("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
     raw: List[str] = []
     if preferred:
         raw.append(str(preferred).strip())
@@ -62,14 +133,14 @@ def build_fallback_models(
 
     seen = set()
     models: List[str] = []
-    for m in raw:
+    for m in (enforce_model(x) for x in raw):
         if not m or m in seen or m in INVALID_MODEL_IDS:
             continue
         if not allow_preview and m in PREVIEW_MODEL_IDS:
             continue
         seen.add(m)
         models.append(m)
-    return models or ["gemini-2.5-flash"]
+    return models or [DEFAULT_GEMINI_MODEL]
 
 
 def classify_gemini_error(err: Exception) -> str:
@@ -193,7 +264,7 @@ def get_actual_model_for_usage(usage_metadata: Any, fallback_model: str = None) 
             return _LAST_MODEL_LOCAL.model_name
     except Exception:
         pass
-    return fallback_model or "gemini-2.5-flash"
+    return fallback_model or DEFAULT_GEMINI_MODEL
 
 
 def get_gemini_api_key():
@@ -337,18 +408,11 @@ def call_gemini(
     if not api_key:
         raise ValueError("ไม่พบ GEMINI_API_KEY หรือ GOOGLE_API_KEY ใน environment variables")
 
-    preferred_model = (model_name or "").strip() or resolve_configured_model("GEMINI_MODEL", "gemini-2.5-flash")
-    raw_models = [
-        preferred_model,
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-pro",
-        "gemini-2.0-flash",
-        "gemini-1.5-pro",
-    ]
+    preferred_model = enforce_model((model_name or "").strip() or resolve_configured_model("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
+    raw_models = [preferred_model, *(enforce_model(m) for m in DEFAULT_FALLBACK_MODELS)]
     candidate_models = []
     for m in raw_models:
-        if m and m not in ("gemini-3.1-pro-preview", "gemini-3.1-pro", "gemini-3.1-flash") and m not in candidate_models:
+        if m and m not in INVALID_MODEL_IDS and m not in PREVIEW_MODEL_IDS and m not in candidate_models:
             candidate_models.append(m)
 
     resolved_timeout = int(timeout_ms) if timeout_ms is not None else _get_default_timeout_ms()

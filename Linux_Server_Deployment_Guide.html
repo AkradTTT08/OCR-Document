@@ -710,8 +710,53 @@ nano .env</code></pre>
                             </tr>
                             <tr>
                                 <td><code>GEMINI_MODEL</code></td>
-                                <td>โมเดล Gemini ที่ต้องการใช้งาน</td>
-                                <td><code>gemini-2.5-flash</code></td>
+                                <td>โมเดลหลักของ Agent ทั่วไป (Test Generator, Playwright, Card Tester, Security)</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>GEMINI_FAST_MODEL</code></td>
+                                <td>โมเดลราคาถูกสำหรับงานปริมาณมาก (Ingestion, Spell Check, Excel Report)</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>OCR_MODEL</code></td>
+                                <td>โมเดลสำหรับอ่านเอกสาร (OCR) แยกจากโมเดลหลัก</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>GEMINI_PRO_MODEL</code></td>
+                                <td>โมเดลระดับ Pro สำหรับ Web Explorer และงานวิเคราะห์ซับซ้อน</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>GEMINI_DOC_MODEL</code></td>
+                                <td>โมเดลสำหรับ Doc Creator และ Flow Analyzer</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>MASTER_AGENT_MODEL</code></td>
+                                <td>โมเดลของ Master Agent (วางแผนและสั่งงาน Agent อื่น)</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>QA_CONSULT_MODEL</code></td>
+                                <td>โมเดลวิเคราะห์เชิงลึกของ QA Consult และ Exit Criteria</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>QA_DOC_MODEL</code></td>
+                                <td>โมเดลของเมนู QA Document Creation (Agent 6)</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>GEMINI_FORCE_MODEL</code></td>
+                                <td><strong>บังคับทุก Agent ให้ใช้โมเดลนี้โมเดลเดียว</strong> (รวมโค้ดที่เรียก SDK โดยตรง) ยกเว้นโมเดลเฉพาะทาง เช่น TTS / Embedding ตั้งเป็น <code>off</code> เพื่อกลับไปใช้ค่าโมเดลแยกราย Agent ด้านบน</td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>TESTCASE_MAX_COST_USD</code></td>
+                                <td>เพดานค่าใช้จ่ายต่อการสร้างเอกสาร Test Case 1 ฉบับ (USD) เกินแล้วหยุดเรียก AI</td>
+                                <td><code>1</code></td>
                             </tr>
                             <tr>
                                 <td><code>GMAIL_USER</code></td>
@@ -725,8 +770,13 @@ nano .env</code></pre>
                             </tr>
                             <tr>
                                 <td><code>SECRET_KEY</code></td>
-                                <td>คีย์สำหรับเข้ารหัส Session ของ Flask Authentication</td>
-                                <td>สร้าง string สุ่มยาว 32+ ตัว</td>
+                                <td>คีย์สำหรับเข้ารหัส Session ของ Flask Authentication (ค่าที่ลงท้าย <code>_change_me</code> จะถูกปฏิเสธ)</td>
+                                <td>สร้างด้วย <code>openssl rand -hex 32</code></td>
+                            </tr>
+                            <tr>
+                                <td><code>JWT_SECRET</code></td>
+                                <td>คีย์สำหรับลงลายเซ็น JWT Token ต้องเป็นค่าสุ่ม 32+ ตัวและไม่ซ้ำกับ <code>SECRET_KEY</code></td>
+                                <td>สร้างด้วย <code>openssl rand -hex 32</code></td>
                             </tr>
                             <tr>
                                 <td><code>FRONTEND_PORT</code></td>
@@ -750,6 +800,345 @@ nano .env</code></pre>
                             </tr>
                         </tbody>
                     </table>
+                </div>
+
+                <p><strong>ค่าโมเดล AI (นโยบายประหยัด: ทุก Agent ใช้ <code>gemini-3.1-flash-lite</code> โมเดลเดียว คัดลอกไปวางใน <code>.env</code> ได้ทันที):</strong></p>
+                <div class="code-container">
+                    <div class="code-header">
+                        <span>.env (AI Models)</span>
+                        <button class="copy-btn" onclick="copyCode(this)">📋 คัดลอก</button>
+                    </div>
+                    <pre><code>GEMINI_MODEL=gemini-3.1-flash-lite
+GEMINI_FAST_MODEL=gemini-3.1-flash-lite
+OCR_MODEL=gemini-3.1-flash-lite
+GEMINI_PRO_MODEL=gemini-3.1-flash-lite
+GEMINI_DOC_MODEL=gemini-3.1-flash-lite
+MASTER_AGENT_MODEL=gemini-3.1-flash-lite
+QA_CONSULT_MODEL=gemini-3.1-flash-lite
+QA_DOC_MODEL=gemini-3.1-flash-lite
+GEMINI_FORCE_MODEL=gemini-3.1-flash-lite
+TESTCASE_MAX_COST_USD=1</code></pre>
+                </div>
+
+                <div class="notice notice-warning">
+                    <div class="notice-icon">⚠️</div>
+                    <div>
+                        <strong>ห้ามใช้โมเดล Gemini 2.5 / 2.0 / 1.5 อีกต่อไป:</strong> Google เลิกให้บริการ
+                        <code>gemini-2.5-flash</code> และ <code>gemini-2.5-pro</code> ตั้งแต่ 1 ธ.ค. 2026
+                        (request จะถูกส่งต่อไปโมเดลอื่นอัตโนมัติ) และปิด <code>gemini-2.0-flash</code> ไปแล้ว
+                        ส่วน <code>gemini-4-argon</code> จะเลิกใช้วันที่ 15 ธ.ค. 2026
+                        หากไม่กำหนดตัวแปรเหล่านี้ ระบบจะใช้ <code>gemini-3.1-flash-lite</code> เป็นค่าเริ่มต้นให้อัตโนมัติ
+                        และไม่มีการสลับไปใช้โมเดลที่แพงกว่าเมื่อเรียกไม่สำเร็จ
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- AI Models & Cost Estimate -->
+        <div class="step-card"
+            style="border-color: rgba(52, 211, 153, 0.35); background: linear-gradient(180deg, rgba(15, 23, 42, 0.85) 0%, rgba(9, 13, 22, 0.95) 100%);">
+            <div class="step-header">
+                <div class="step-number"
+                    style="background: linear-gradient(135deg, #34d399, #38bdf8); font-size: 1.2rem;">💰</div>
+                <div class="step-title-group">
+                    <h2>โมเดล AI ของแต่ละ Agent & ประมาณการค่าใช้จ่าย</h2>
+                    <p>ราคาโมเดล Gemini (ณ ธ.ค. 2026) และค่าใช้จ่ายโดยประมาณ คำนวณจากปริมาณ token ที่ใช้จริงในระบบ</p>
+                </div>
+            </div>
+            <div class="step-content">
+                <h3
+                    style="color: #34d399; margin-bottom: 12px; font-size: 1.15rem; display: flex; align-items: center; gap: 8px;">
+                    🧠 1. โมเดลที่ระบบใช้ (Gemini API, Paid Tier)</h3>
+                <div class="notice notice-info">
+                    <div class="notice-icon">🔒</div>
+                    <div>
+                        <strong>นโยบายประหยัดค่าใช้จ่าย:</strong> ทุก Agent ถูกบังคับให้ใช้ <code>gemini-3.1-flash-lite</code> โมเดลเดียว
+                        ผ่าน <code>GEMINI_FORCE_MODEL</code> ซึ่งครอบทั้งโค้ดที่เรียกผ่าน <code>gemini_utils</code> และโค้ดที่เรียก Gemini SDK โดยตรง
+                        ไม่มีการสลับไปใช้โมเดลที่แพงกว่าเมื่อเรียกไม่สำเร็จ ยกเว้นโมเดลเฉพาะทาง (TTS / Embedding) ที่ Flash-Lite ทำแทนไม่ได้
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>โมเดล</th>
+                                <th>สถานะ</th>
+                                <th>Input (USD / 1M tokens)</th>
+                                <th>Output รวม Thinking (USD / 1M tokens)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                                <td><strong>ใช้กับทุก Agent</strong> ถูกที่สุด</td>
+                                <td>$0.25</td>
+                                <td>$1.50</td>
+                            </tr>
+                            <tr style="color:#94a3b8;">
+                                <td><code>gemini-3.8-flash</code> / <code>gemini-4-neon</code> / <code>gemini-4-carbon</code></td>
+                                <td>ไม่ใช้แล้ว (เปิดได้โดยตั้ง <code>GEMINI_FORCE_MODEL=off</code>)</td>
+                                <td>$1.50 / $3.00 / $4.00</td>
+                                <td>$7.50 / $15.00 / $20.00</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <h3
+                    style="color: #38bdf8; margin-top: 28px; margin-bottom: 12px; font-size: 1.15rem; display: flex; align-items: center; gap: 8px;">
+                    🤖 2. ค่าใช้จ่ายของแต่ละ Agent</h3>
+                <p style="font-size: 0.92em; color: #a5b4fc;">Token เฉลี่ยต่อครั้งมาจาก <code>api_usage_logs</code>
+                    ช่วง 29 ก.ย. – 10 ธ.ค. 2026 (3,055 ครั้ง, 72 วัน) ค่าใช้จ่ายรายเดือนคิดที่ปริมาณการใช้งานเท่าช่วงนั้น
+                    ด้วยราคา <code>gemini-3.1-flash-lite</code> เรียงตามค่าใช้จ่ายเดิมจากมากไปน้อย</p>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Agent (endpoint)</th>
+                                <th>โมเดล (ตัวแปร .env)</th>
+                                <th>Token เฉลี่ยต่อครั้ง<br>(Input / Output+Thinking)</th>
+                                <th>ต่อ 1 ครั้ง</th>
+                                <th>ต่อ 100 ครั้ง</th>
+                                <th>ครั้ง / เดือน</th>
+                                <th>ต่อเดือน (USD ≈ บาท)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td><strong>Exit Criteria</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>QA_CONSULT_MODEL</small></td>
+                                <td>10,074 / 6,883</td>
+                                <td>$0.013</td>
+                                <td>$1.28</td>
+                                <td>81</td>
+                                <td>$1.04 ≈ 35.4 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>QA Consult</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>QA_CONSULT_MODEL</small></td>
+                                <td>13,475 / 6,849</td>
+                                <td>$0.014</td>
+                                <td>$1.36</td>
+                                <td>63</td>
+                                <td>$0.86 ≈ 29.2 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>OCR Scan</strong> (ต่อหน้า)<strong></strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>OCR_MODEL</small></td>
+                                <td>429 / 1,169</td>
+                                <td>$0.002</td>
+                                <td>$0.19</td>
+                                <td>952</td>
+                                <td>$1.77 ≈ 60.2 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Agent 7 Flow Analyzer</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_DOC_MODEL</small></td>
+                                <td>37,518 / 27,988</td>
+                                <td>$0.051</td>
+                                <td>$5.14</td>
+                                <td>4</td>
+                                <td>$0.21 ≈ 7.0 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Playwright Test Case Extractor</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_MODEL</small></td>
+                                <td>12,477 / 18,591</td>
+                                <td>$0.031</td>
+                                <td>$3.10</td>
+                                <td>11</td>
+                                <td>$0.34 ≈ 11.6 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Agent 6 Doc Creator (เอกสารทั่วไป)</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>QA_DOC_MODEL</small></td>
+                                <td>34,022 / 11,432</td>
+                                <td>$0.026</td>
+                                <td>$2.57</td>
+                                <td>5</td>
+                                <td>$0.13 ≈ 4.4 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Excel Report Summary</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_FAST_MODEL</small></td>
+                                <td>4,004 / 3,699</td>
+                                <td>$0.007</td>
+                                <td>$0.65</td>
+                                <td>80</td>
+                                <td>$0.52 ≈ 17.8 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Agent 1 Ingestion</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_FAST_MODEL</small></td>
+                                <td>9,342 / 11,472</td>
+                                <td>$0.020</td>
+                                <td>$1.95</td>
+                                <td>18</td>
+                                <td>$0.35 ≈ 12.0 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Spell Check</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_FAST_MODEL</small></td>
+                                <td>2,022 / 3,655</td>
+                                <td>$0.006</td>
+                                <td>$0.60</td>
+                                <td>38</td>
+                                <td>$0.23 ≈ 7.7 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Playwright Strategy Planner</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_MODEL</small></td>
+                                <td>16,139 / 32,764</td>
+                                <td>$0.053</td>
+                                <td>$5.32</td>
+                                <td>&lt; 1</td>
+                                <td>$0.021 ≈ 0.7 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>OCR (Native PDF / Batch / Retry)</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>OCR_MODEL</small></td>
+                                <td>2,400 / 3,100</td>
+                                <td>$0.005</td>
+                                <td>$0.52</td>
+                                <td>9</td>
+                                <td>$0.047 ≈ 1.6 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>QA Research</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_MODEL</small></td>
+                                <td>39,585 / 4,318</td>
+                                <td>$0.016</td>
+                                <td>$1.64</td>
+                                <td>&lt; 1</td>
+                                <td>$0.007 ≈ 0.2 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Card Tester Mapping</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_MODEL</small></td>
+                                <td>2,153 / 4,059</td>
+                                <td>$0.007</td>
+                                <td>$0.66</td>
+                                <td>1</td>
+                                <td>$0.007 ≈ 0.2 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Master Agent</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>MASTER_AGENT_MODEL</small></td>
+                                <td>424 / 129</td>
+                                <td>$0.000</td>
+                                <td>$0.030</td>
+                                <td>4</td>
+                                <td>$0.001 ≈ 0.0 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Final Reviewer / Companion Chat</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>GEMINI_MODEL</small></td>
+                                <td>500 / 250</td>
+                                <td>$0.001</td>
+                                <td>$0.050</td>
+                                <td>4</td>
+                                <td>$0.002 ≈ 0.1 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Agent 6 สร้าง Test Case</strong> (ต่อเอกสาร, ราว 15 ครั้งเรียก)</td>
+                                <td><code>gemini-3.1-flash-lite</code><br><small>QA_DOC_MODEL / TESTCASE_MODEL</small></td>
+                                <td colspan="5" style="color:#94a3b8;">ประมาณ $0.40 ≈ 14 ฿ ต่อเอกสาร (เพดาน <code>TESTCASE_MAX_COST_USD=1</code>) ยังไม่มีข้อมูลการรันจริง</td>
+                            </tr>
+                            <tr>
+                                <td><strong>Agent 2 Web Explorer / Agent 3 Alignment / Agent 4 Test Generator / Agent 5 Test Runner / QA Security / Security Scanner</strong></td>
+                                <td><code>gemini-3.1-flash-lite</code></td>
+                                <td colspan="5" style="color:#94a3b8;">ยังไม่มีข้อมูลใน log ช่วงนี้ (ประเมินคร่าวๆ ได้ $0.002–0.02 ต่อครั้ง ขึ้นกับขนาดเอกสาร)</td>
+                            </tr>
+                            <tr style="font-weight: 700;">
+                                <td colspan="6" style="text-align: right;">รวมโดยประมาณต่อเดือน (ปริมาณการใช้งานเท่าปัจจุบัน)</td>
+                                <td>$5.53 ≈ 188 ฿</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <h3
+                    style="color: #a78bfa; margin-top: 28px; margin-bottom: 12px; font-size: 1.15rem; display: flex; align-items: center; gap: 8px;">
+                    📊 3. ประมาณการเมื่อใช้งานจริงตามปริมาณงาน</h3>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>ชุดงาน</th>
+                                <th>Agent ที่ทำงาน</th>
+                                <th>ต่อ 1 ชุดงาน</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td><strong>ตรวจเอกสาร 1 ฉบับ</strong> (20 หน้า)</td>
+                                <td>OCR 20 หน้า + Spell Check + Excel Report + Exit Criteria + QA Consult</td>
+                                <td>$0.08 ≈ 2.6 ฿</td>
+                            </tr>
+                            <tr>
+                                <td><strong>สร้างชุด Test Automation 1 รอบ</strong></td>
+                                <td>Ingestion + Test Case Extractor + Strategy Planner + Doc Creator (Test Case) + Flow Analyzer</td>
+                                <td>$0.56 ≈ 19 ฿</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>สถานการณ์ใช้งานต่อเดือน</th>
+                                <th>ตรวจเอกสาร</th>
+                                <th>Test Automation</th>
+                                <th>ค่าใช้จ่ายต่อเดือนโดยประมาณ</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>ทีมเล็ก</td>
+                                <td>100 ฉบับ</td>
+                                <td>20 รอบ</td>
+                                <td>$19 ≈ 637 ฿</td>
+                            </tr>
+                            <tr>
+                                <td>ทีมกลาง</td>
+                                <td>500 ฉบับ</td>
+                                <td>100 รอบ</td>
+                                <td>$94 ≈ 3,183 ฿</td>
+                            </tr>
+                            <tr>
+                                <td>องค์กร</td>
+                                <td>2,000 ฉบับ</td>
+                                <td>400 รอบ</td>
+                                <td>$375 ≈ 12,733 ฿</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="notice notice-info">
+                    <div class="notice-icon">💡</div>
+                    <div>
+                        <strong>ถ้าต้องการคุณภาพสูงขึ้นบางงาน:</strong> Flash-Lite เป็นรุ่นเล็ก ผลวิเคราะห์เชิงลึก (QA Consult, Exit Criteria) และ OCR อาจละเอียดน้อยลง
+                        <ul style="margin: 6px 0 0 18px; line-height: 1.6;">
+                            <li>ตั้ง <code>GEMINI_FORCE_MODEL=off</code> แล้วกำหนดโมเดลแยกราย Agent เช่น <code>QA_CONSULT_MODEL=gemini-3.8-flash</code> เฉพาะงานที่ต้องการ</li>
+                            <li>ทุกครั้งที่ปรับ ให้ดูค่าใช้จ่ายจริงที่หน้า <strong>API Usage Dashboard</strong> ก่อนใช้งานจำนวนมาก</li>
+                        </ul>
+                    </div>
+                </div>
+                </div>
+
+                <div class="notice notice-warning">
+                    <div class="notice-icon">📌</div>
+                    <div>
+                        <strong>ข้อควรทราบเกี่ยวกับตัวเลขประมาณการ:</strong>
+                        <ul style="margin: 6px 0 0 18px; line-height: 1.6;">
+                            <li>Token เฉลี่ยมาจากช่วงที่ยังใช้โมเดลอื่น Flash-Lite อาจตอบยาวหรือสั้นกว่าเดิม ค่าใช้จ่ายจริงจึงอาจคลาดเคลื่อน</li>
+                            <li>คิดเงินบาทที่ 1 USD ≈ 34 บาท ให้ปรับตามอัตราแลกเปลี่ยนจริง</li>
+                            <li>ราคาอ้างอิงจากหน้า Pricing ของ Google AI Studio ณ ธ.ค. 2026 ราคาอาจเปลี่ยนได้</li>
+                            <li>ดูค่าใช้จ่ายจริงได้ตลอดเวลาที่หน้า <strong>API Usage Dashboard</strong> ในระบบ</li>
+                        </ul>
+                    </div>
                 </div>
             </div>
         </div>
@@ -870,6 +1259,30 @@ docker compose logs -f backend
 <span class="c-comment"># ดูเฉพาะ Log ของ MCP Server</span>
 docker compose logs -f mcp_server</code></pre>
                 </div>
+
+                <p>4. ตรวจว่า Container ได้รับค่าโมเดลใหม่ และเรียกโมเดลได้จริง:</p>
+                <div class="code-container">
+                    <div class="code-header">
+                        <span>bash</span>
+                        <button class="copy-btn" onclick="copyCode(this)">📋 คัดลอกคำสั่ง</button>
+                    </div>
+                    <pre><code><span class="c-comment"># ต้องเห็นตัวแปรโมเดลครบทั้ง 7 ตัว และไม่มี gemini-2.5 เหลืออยู่</span>
+docker compose exec backend printenv | grep MODEL
+
+<span class="c-comment"># ทดสอบเรียกโมเดลแต่ละระดับ (ต้องได้ OK กลับมาทุกบรรทัด)</span>
+docker compose exec backend python -c "
+import os
+from google import genai
+c = genai.Client(api_key=os.environ['GOOGLE_API_KEY'])
+for v in ['GEMINI_MODEL','GEMINI_FAST_MODEL','GEMINI_PRO_MODEL','QA_CONSULT_MODEL']:
+    m = os.environ.get(v)
+    if not m:
+        print(v, '-> not set (code default will be used)')
+        continue
+    r = c.models.generate_content(model=m, contents='Reply OK')
+    print(v, m, '->', r.text.strip()[:10])
+"</code></pre>
+                </div>
             </div>
         </div>
 
@@ -968,6 +1381,44 @@ docker compose exec spectra_auth_db pg_dump -U postgres postgres > backup_auth_$
 
 <span class="c-comment"># ── 5. ล้าง Cache ขยะของ Docker ที่ไม่ได้ใช้งาน ──</span>
 docker system prune -f</code></pre>
+                </div>
+
+                <h3
+                    style="color: #fbbf24; margin-top: 28px; margin-bottom: 12px; font-size: 1.15rem; display: flex; align-items: center; gap: 8px;">
+                    🔄 อัปเดต Server ที่ Deploy ไว้แล้วให้ใช้โมเดลประหยัด gemini-3.1-flash-lite (ธ.ค. 2026)</h3>
+                <p>สำหรับ Server ที่ติดตั้งไว้ก่อนหน้าและยังตั้งโมเดลราคาสูง (เช่น <code>gemini-4-neon</code>, <code>gemini-4-carbon</code>) หรือ Gemini 2.5 อยู่:</p>
+                <div class="code-container">
+                    <div class="code-header">
+                        <span>bash (Model Upgrade)</span>
+                        <button class="copy-btn" onclick="copyCode(this)">📋 คัดลอกคำสั่ง</button>
+                    </div>
+                    <pre><code><span class="c-comment"># 1. สำรองไฟล์ .env เดิมก่อนแก้ไข</span>
+cp .env .env.backup_$(date +%Y%m%d)
+
+<span class="c-comment"># 2. ดึงโค้ดล่าสุด (ค่าเริ่มต้นโมเดลและตารางราคาใหม่อยู่ในโค้ดแล้ว)</span>
+git pull origin main
+
+<span class="c-comment"># 3. ลบค่าโมเดลเดิมออกจาก .env แล้วเพิ่มชุดใหม่</span>
+sed -i '/^\(GEMINI_MODEL\|GEMINI_FAST_MODEL\|OCR_MODEL\|GEMINI_PRO_MODEL\|GEMINI_DOC_MODEL\|MASTER_AGENT_MODEL\|QA_CONSULT_MODEL\|QA_DOC_MODEL\|GEMINI_FORCE_MODEL\|TESTCASE_MODEL\|TESTCASE_MAX_COST_USD\)=/d' .env
+echo >> .env   <span class="c-comment"># กันกรณีบรรทัดสุดท้ายของ .env ไม่มีขึ้นบรรทัดใหม่</span>
+cat >> .env &lt;&lt;'EOF'
+GEMINI_MODEL=gemini-3.1-flash-lite
+GEMINI_FAST_MODEL=gemini-3.1-flash-lite
+OCR_MODEL=gemini-3.1-flash-lite
+GEMINI_PRO_MODEL=gemini-3.1-flash-lite
+GEMINI_DOC_MODEL=gemini-3.1-flash-lite
+MASTER_AGENT_MODEL=gemini-3.1-flash-lite
+QA_CONSULT_MODEL=gemini-3.1-flash-lite
+QA_DOC_MODEL=gemini-3.1-flash-lite
+GEMINI_FORCE_MODEL=gemini-3.1-flash-lite
+TESTCASE_MAX_COST_USD=1
+EOF
+
+<span class="c-comment"># 4. Rebuild เฉพาะ Backend และ MCP Server (Database ไม่ถูกแตะต้อง)</span>
+docker compose up -d --build backend mcp_server
+
+<span class="c-comment"># 5. ตรวจผลตามขั้นตอนที่ 5 ข้อ 4</span>
+docker compose exec backend printenv | grep MODEL</code></pre>
                 </div>
             </div>
         </div>

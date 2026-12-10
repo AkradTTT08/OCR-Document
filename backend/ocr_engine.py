@@ -279,12 +279,12 @@ def _get_ocr_model_name() -> str:
     """
     Resolve the preferred Gemini model for OCR.
     Supports setting OCR_MODEL in .env independently from GEMINI_MODEL
-    (e.g. OCR_MODEL=gemini-2.5-pro for max accuracy or default gemini-2.5-flash for best cost/speed).
+    (all generation is held to GEMINI_FORCE_MODEL, default gemini-3.1-flash-lite).
     """
     explicit_ocr = (os.environ.get('OCR_MODEL') or '').strip()
     if explicit_ocr:
         return explicit_ocr
-    return (os.environ.get('GEMINI_MODEL') or 'gemini-2.5-flash').strip()
+    return (os.environ.get('GEMINI_MODEL') or 'gemini-3.1-flash-lite').strip()
 
 
 def _build_ocr_generate_config(model_name: str, max_output_tokens: int = 8192, system_instruction: str = None):
@@ -397,7 +397,7 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
         # -----------------------------------------
 
         max_retries = 2
-        raw_fallback_models = [model_name, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
+        raw_fallback_models = [model_name, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']
         # Remove duplicate models while preserving order
         seen = set()
         fallback_models = [m for m in raw_fallback_models if not (m in seen or seen.add(m))]
@@ -485,7 +485,7 @@ def ocr_image(pil_image: Image.Image, lang: str = 'tha+eng', filename: str = Non
         if response and hasattr(response, 'usage_metadata'):
             try:
                 from db_ingestion import log_api_usage
-                used_model = getattr(response, 'model_version', None) or current_model or 'gemini-2.5-flash'
+                used_model = getattr(response, 'model_version', None) or current_model or 'gemini-3.1-flash-lite'
                 log_api_usage("OCR_Scan", used_model, response.usage_metadata, filename=filename)
             except Exception as usage_err:
                 logger.error(f"Failed to log API usage: {usage_err}")
@@ -780,7 +780,7 @@ def ocr_pdf_pages_native_gemini(
     model_name = _get_ocr_model_name()
     keys = get_all_api_keys()
     clients = [_get_gemini_client(i) for i in range(len(keys))] if keys else [_get_gemini_client()]
-    raw_fallback_models = [model_name, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
+    raw_fallback_models = [model_name, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']
     seen = set()
     fallback_models = [m for m in raw_fallback_models if not (m in seen or seen.add(m))]
 
@@ -925,7 +925,7 @@ def ocr_images_batch(batch_items: list[tuple[int, Image.Image]], lang: str = 'th
 
     keys = get_all_api_keys()
     clients = [_get_gemini_client(i) for i in range(len(keys))] if keys else [_get_gemini_client()]
-    raw_fallback_models = [model_name, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
+    raw_fallback_models = [model_name, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']
     seen = set()
     fallback_models = [m for m in raw_fallback_models if not (m in seen or seen.add(m))]
 

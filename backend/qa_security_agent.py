@@ -406,7 +406,7 @@ def audit_spec_for_security(
             keys = get_all_api_keys()
             if keys:
                 client = _get_gemini_client(0)
-                model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+                model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
                 prompt = (
                     "คุณคือ QA Security Shift-Left Co-pilot อ่าน SRS/API Spec ต่อไปนี้แล้วสรุป:\n"
                     "1. จุดเสี่ยง Business Logic & Authorization ที่สำคัญที่สุด 3-5 ข้อ\n"

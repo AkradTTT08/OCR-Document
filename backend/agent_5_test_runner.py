@@ -262,7 +262,7 @@ def run_self_healing(filename: str, test_output: str, original_code: str):
     "fixed_code": "โค้ด TypeScript ฉบับสมบูรณ์ที่แก้ไขแล้ว (ไม่ต้องครอบด้วย ```typescript)"
 }}
 """
-        model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+        model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
         text_response, usage_metadata = call_gemini(prompt, model_name=model_name)
 
         if usage_metadata:

@@ -357,7 +357,7 @@ Return strictly valid JSON matching this schema:
 """
     ai_mapping_data = None
     try:
-        model_name = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
+        model_name = os.environ.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')
         resp = client.models.generate_content(
             model=model_name,
             contents=prompt
@@ -631,7 +631,7 @@ Return strictly JSON matching this structure:
 """
     eval_result = {}
     try:
-        model_name = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
+        model_name = os.environ.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')
         resp = client.models.generate_content(
             model=model_name,
             contents=prompt

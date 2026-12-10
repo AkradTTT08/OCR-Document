@@ -502,10 +502,17 @@ def explore_web():
     return _handle_mcp_play_web_impl(deprecated=True)
 
 
-@bp.route('/api/agent/align', methods=['POST'])
+@bp.route('/api/agent/align', methods=['GET', 'POST'])
 @menu_required('qa_automate')
 @project_access_required(required=True, validate_uuid=True)
 def align_requirements_and_web():
+    if request.method == 'GET':
+        try:
+            from agent_3_alignment import get_saved_alignment_report
+            return jsonify({'success': True, 'alignment_report': get_saved_alignment_report(request.args.get('project_id'))})
+        except Exception as e:
+            logger.error(f"Error loading alignment report: {e}", exc_info=True)
+            return jsonify({'error': 'Failed to load alignment report'}), 500
     data, err = _get_json_dict()
     if err:
         return err

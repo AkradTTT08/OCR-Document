@@ -552,10 +552,10 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
     eval_items_res = []
     try:
         client = _get_gemini_client()
-        qa_consult_primary = os.environ.get('QA_CONSULT_MODEL', 'gemini-3.1-pro-preview')
-        gemini_model = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
+        qa_consult_primary = os.environ.get('QA_CONSULT_MODEL', 'gemini-3.1-flash-lite')
+        gemini_model = os.environ.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')
         fallback_models = []
-        for m in [qa_consult_primary, 'gemini-3.1-pro-preview', 'gemini-2.5-pro', gemini_model, 'gemini-2.5-flash', 'gemini-2.5-flash-lite']:
+        for m in [qa_consult_primary, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', gemini_model, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']:
             if m and m not in fallback_models:
                 fallback_models.append(m)
         
@@ -1507,7 +1507,7 @@ def ai_suggest_exit_criteria():
 ]
 """
         client = _get_gemini_client()
-        model_name = os.environ.get('GEMINI_MODEL', 'gemini-2.5-flash')
+        model_name = os.environ.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')
         res = client.models.generate_content(model=model_name, contents=prompt)
         raw = (res.text or '').strip()
         if raw.startswith("```"):

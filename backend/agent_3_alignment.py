@@ -23,160 +23,328 @@ def _extract_json_object(raw_text: str) -> dict:
     return json.loads(s, strict=False)
 
 
+ALIGN_BATCH_SIZE = 25       # requirements per model call
+ALIGN_MAX_WORKERS = 4
+TC_TITLES_PER_REQ = 8
+_NFR_RE = re.compile(r"^NFR", re.I)
+_CODE_RE = re.compile(r"\b(?:FR|NFR|IF|REQ|UR|SR)(?:[-_]?[A-Z]{1,8})?[-_]?\d{1,4}\b")
+_NAME_STOP = {"test", "case", "cases", "srs", "pdf", "md", "xlsx", "docx", "internal", "signed", "manifest",
+              "e-manifest", "kb", "qa", "doc", "creation", "the", "and", "sprint"}
+
+
+def _name_tokens(name: str) -> set:
+    words = re.findall(r"[a-z]{3,}", str(name or "").lower().replace("e-manifest", " "))
+    return {w for w in words if w not in _NAME_STOP}
+
+
+def _load_requirements(project_id: str) -> list:
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT r.req_code, r.title, r.description, r.steps, r.expected_results, r.ui_elements,
+                   COALESCE(d.original_filename, 'Project Document')
+            FROM structured_requirements r
+            LEFT JOIN documents d ON d.doc_id = r.doc_id
+            WHERE r.project_id = %s::uuid
+            ORDER BY d.original_filename, r.req_code
+        """, (project_id,))
+        rows = cur.fetchall()
+    finally:
+        conn.close()
+    return [{"req_code": r[0] or "", "title": r[1] or "", "description": (r[2] or "")[:400], "steps": r[3],
+             "expected_results": r[4], "ui_elements": r[5], "source_doc": r[6]} for r in rows]
+
+
+def _load_test_cases(project_id: str) -> list:
+    """Test cases loaded in QA Automation; if none yet, read them from the project's Test Case documents."""
+    from agent_playwright_automation import parse_test_case_tables
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        try:
+            cur.execute("""SELECT tc_id, req_code, module, title, tc_type, source_doc FROM qa_automation_testcases
+                           WHERE project_id = %s::uuid ORDER BY tc_id""", (project_id,))
+            rows = cur.fetchall()
+        except Exception:
+            conn.rollback()
+            rows = []
+        if rows:
+            return [{"tc_id": r[0], "req_code": r[1] or "", "module": r[2] or "", "title": r[3] or "",
+                     "type": r[4] or "", "source_doc": r[5] or ""} for r in rows]
+        cur.execute("""SELECT original_filename, full_markdown_content FROM documents
+                       WHERE project_id = %s::uuid AND (status = 'Active' OR status IS NULL)
+                         AND (doc_category ILIKE '%%test%%' OR original_filename ILIKE '%%test%%case%%')""", (project_id,))
+        cases = []
+        for fname, md in cur.fetchall():
+            cases += parse_test_case_tables(md or "", fname)
+        return cases
+    finally:
+        conn.close()
+
+
+def compute_test_coverage(reqs: list, test_cases: list) -> dict:
+    """
+    Link every test case to the requirements it names (Req No.). When a code exists in several
+    SRS documents, the test case goes to the document whose filename matches its own source best.
+    No model call: the result is exact counting.
+    """
+    by_code = {}
+    for i, r in enumerate(reqs):
+        by_code.setdefault(r["req_code"], []).append(i)
+    stats = [{"tc_ids": [], "titles": [], "positive": 0, "negative": 0, "e2e": 0} for _ in reqs]
+    orphans = []
+    for tc in test_cases:
+        codes = list(dict.fromkeys(_CODE_RE.findall(str(tc.get("req_code") or ""))))
+        tc_tokens = _name_tokens(tc.get("source_doc"))
+        linked = False
+        for code in codes:
+            idxs = by_code.get(code, [])
+            if len(idxs) > 1 and tc_tokens:
+                scored = [(len(tc_tokens & _name_tokens(reqs[i]["source_doc"])), i) for i in idxs]
+                best = max(sc for sc, _ in scored)
+                if best > 0:
+                    idxs = [i for sc, i in scored if sc == best]
+            for i in idxs:
+                st = stats[i]
+                st["tc_ids"].append(tc.get("tc_id"))
+                if len(st["titles"]) < TC_TITLES_PER_REQ:
+                    st["titles"].append(f"{tc.get('tc_id')} [{tc.get('type') or '-'}] {str(tc.get('title') or '')[:90]}")
+                t = str(tc.get("type") or "").lower()
+                st["negative" if ("neg" in t or "boundary" in t or "valid" in t) else "positive"] += 1
+                if "e2e" in str(tc.get("tc_id") or "").lower() or "end-to-end" in str(tc.get("module") or "").lower():
+                    st["e2e"] += 1
+                linked = True
+        if codes and not linked:
+            orphans.append({"tc_id": tc.get("tc_id"), "req_code": ", ".join(codes)})
+
+    per_doc, gaps = {}, []
+    for r, st in zip(reqs, stats):
+        d = per_doc.setdefault(r["source_doc"], {"source_doc": r["source_doc"], "requirements": 0, "covered": 0,
+                                                 "test_cases": set(), "no_negative": 0})
+        d["requirements"] += 1
+        d["test_cases"].update(st["tc_ids"])
+        n = len(st["tc_ids"])
+        is_nfr = bool(_NFR_RE.match(r["req_code"]))
+        if n:
+            d["covered"] += 1
+        if n == 0:
+            gaps.append({"req_code": r["req_code"], "source_doc": r["source_doc"], "category": "coverage",
+                         "severity": "Medium" if is_nfr else "High",
+                         "issue": f"ยังไม่มี Test Case อ้างถึงข้อกำหนดนี้ ({r['title'][:80]}) — ต้องออกแบบ Test Case ก่อนทำ Automate"})
+        elif not is_nfr and st["negative"] == 0:
+            d["no_negative"] += 1
+            gaps.append({"req_code": r["req_code"], "source_doc": r["source_doc"], "category": "coverage", "severity": "Medium",
+                         "issue": f"มี Test Case {n} ข้อ แต่เป็น Positive ทั้งหมด ยังไม่มี Negative / Validation"})
+    for o in orphans:
+        gaps.append({"req_code": o["req_code"], "source_doc": "", "category": "coverage", "severity": "Low",
+                     "issue": f"Test Case {o['tc_id']} อ้างถึงรหัสข้อกำหนดที่ไม่พบใน SRS ที่สกัดไว้"})
+    docs = []
+    for d in per_doc.values():
+        d["test_cases"] = len(d["test_cases"])
+        d["coverage_percent"] = round(d["covered"] / d["requirements"] * 100) if d["requirements"] else 0
+        docs.append(d)
+    covered = sum(1 for st in stats if st["tc_ids"])
+    return {
+        "per_requirement": [{"req_code": r["req_code"], "source_doc": r["source_doc"], "title": r["title"],
+                             "test_cases": len(st["tc_ids"]), "positive": st["positive"], "negative": st["negative"],
+                             "e2e": st["e2e"]} for r, st in zip(reqs, stats)],
+        "per_doc": docs,
+        "totals": {"requirements": len(reqs), "covered": covered, "uncovered": len(reqs) - covered,
+                   "test_cases": len(test_cases), "orphan_test_cases": len(orphans),
+                   "coverage_percent": round(covered / len(reqs) * 100) if reqs else 0},
+        "gaps": gaps,
+        "_titles": [st["titles"] for st in stats],
+    }
+
+
+def _diagram_context(project_id: str) -> str:
+    try:
+        from agent_7_flow_analyzer import get_project_flow_analysis
+        fa = get_project_flow_analysis(project_id)
+        if not fa:
+            return ""
+        parts = []
+        if fa.get("sitemap"):
+            parts.append(f"- Sitemap:\n{json.dumps(fa['sitemap'], ensure_ascii=False)[:2500]}")
+        fc = fa.get("system_flowchart") or fa.get("activity_diagram")
+        if fc:
+            parts.append(f"- System Flowchart (Mermaid):\n{str(fc)[:2500]}")
+        return "\n### QA Analysis Diagram:\n" + "\n".join(parts) if parts else ""
+    except Exception as e:
+        logger.warning(f"Optional QA Analysis Diagram fetch skipped: {e}")
+        return ""
+
+
+def _ensure_table(cur):
+    cur.execute("""CREATE TABLE IF NOT EXISTS qa_alignment_reports (
+        project_id UUID PRIMARY KEY, report JSONB NOT NULL, updated_at TIMESTAMPTZ DEFAULT NOW())""")
+
+
+def save_alignment_report(project_id: str, report: dict):
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        _ensure_table(cur)
+        cur.execute("""INSERT INTO qa_alignment_reports (project_id, report, updated_at) VALUES (%s::uuid, %s::jsonb, NOW())
+                       ON CONFLICT (project_id) DO UPDATE SET report = EXCLUDED.report, updated_at = NOW()""",
+                    (project_id, json.dumps(report, ensure_ascii=False, default=str)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_saved_alignment_report(project_id: str):
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        _ensure_table(cur)
+        conn.commit()
+        cur.execute("SELECT report, updated_at FROM qa_alignment_reports WHERE project_id = %s::uuid", (project_id,))
+        row = cur.fetchone()
+        if not row:
+            return None
+        rep = row[0] if isinstance(row[0], dict) else json.loads(row[0])
+        rep["updated_at"] = row[1].isoformat() if row[1] else None
+        return rep
+    finally:
+        conn.close()
+
+
 def run_alignment_analysis(project_id: str, web_state_file: str = None):
     """
-    Agent 3: STLC Flow & Discrepancy / Alignment Agent
-    - Pre-MCP mode (web_state_file is None): Analyzes Structured Requirements & QA Analysis Diagrams
-      to validate E2E business flows, uncover requirement gaps/ambiguities, and guide Test Case & MCP play.
-    - Post-MCP mode (web_state_file exists): Compares Requirements & Diagrams directly against Live Web State.
+    Agent 3: STLC Flow & Gap Analysis.
+    1. Exact coverage: which requirements the project's Test Cases cover (no model call).
+    2. Model review per SRS document, in batches: business flows, ambiguous rules, and edge cases
+       the existing Test Cases miss. With a live web state (after MCP play) it also compares the real pages.
+    The report is saved so the page and Phase 4 can use it later.
     """
     try:
-        # 1. Get Requirements from DB
-        conn = None
-        cursor = None
-        try:
-            conn = get_db_connection()
-            cursor = conn.cursor()
-            cursor.execute("""
-                SELECT req_code, title, description, steps, expected_results, ui_elements
-                FROM structured_requirements
-                WHERE project_id = %s::uuid
-                ORDER BY req_code ASC
-            """, (project_id,))
-            reqs = cursor.fetchall()
-        finally:
-            if cursor:
-                try:
-                    cursor.close()
-                except Exception:
-                    pass
-            if conn:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
-
+        reqs = _load_requirements(project_id)
         if not reqs:
             return False, "ไม่พบ Structured Requirements ในโครงการนี้ กรุณาสกัด Requirement ใน Phase 1 ก่อน"
+        test_cases = _load_test_cases(project_id)
+        cov = compute_test_coverage(reqs, test_cases)
+        titles = cov.pop("_titles")
 
-        formatted_reqs = []
-        for req in reqs:
-            formatted_reqs.append({
-                "req_code": req[0],
-                "title": req[1],
-                "description": (req[2] or "")[:400],
-                "steps": req[3],
-                "expected_results": req[4],
-                "ui_elements": req[5]
-            })
-
-        # 2. Optional Live Web State (strictly confined to WEB_STATES_DIR to prevent LFI)
         web_state = None
-        has_live_web = False
         if web_state_file:
             from agent_playwright_automation import resolve_web_state_file
             resolved_ws = resolve_web_state_file(web_state_file, must_exist=True)
             if resolved_ws is not None:
-                with open(resolved_ws, 'r', encoding='utf-8') as f:
+                with open(resolved_ws, "r", encoding="utf-8") as f:
                     web_state = json.load(f)
                 ws_pid = str(web_state.get("project_id") or "").strip()
                 if ws_pid and ws_pid.lower() != str(project_id).strip().lower():
                     return False, "web_state_file does not belong to the requested project"
-                has_live_web = True
+        mode_label = "live_web_alignment" if web_state else "stlc_pre_test_analysis"
+        web_section = (f"\n### Live Web State (หน้าเว็บจริงจาก Playwright MCP):\n{json.dumps(web_state, ensure_ascii=False)[:8000]}\n"
+                       "ให้เทียบ Requirement กับหน้าเว็บจริงด้วย: ปุ่ม/ฟิลด์/เมนูที่ไม่มีบนเว็บ หรือทำงานไม่ตรงข้อกำหนด"
+                       if web_state else "")
+        diagram = _diagram_context(project_id)
+        model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
 
-        # 3. Optional: Fetch QA Analysis Diagram / Flow Data if available
-        diagram_context = ""
-        try:
-            from agent_7_flow_analyzer import get_project_flow_analysis
-            flow_analysis = get_project_flow_analysis(project_id)
-            if flow_analysis:
-                diagram_parts = []
-                if flow_analysis.get("sitemap"):
-                    diagram_parts.append(f"- **Sitemap & Menu Structure:**\n{json.dumps(flow_analysis['sitemap'], ensure_ascii=False, indent=2)}")
-                if flow_analysis.get("system_flowchart") or flow_analysis.get("activity_diagram"):
-                    fc = flow_analysis.get("system_flowchart") or flow_analysis.get("activity_diagram")
-                    diagram_parts.append(f"- **System Flowchart & Activity Decision Flow (Mermaid):**\n{fc}")
-                if flow_analysis.get("usecase_diagram"):
-                    diagram_parts.append(f"- **Use Case Architecture (Mermaid):**\n{flow_analysis['usecase_diagram']}")
-                if flow_analysis.get("sequence_diagram"):
-                    diagram_parts.append(f"- **Sequence Flow (Mermaid):**\n{flow_analysis['sequence_diagram']}")
-                if flow_analysis.get("screen_mockups"):
-                    screens = [
-                        {"screen_name": s.get("screen_name"), "route": s.get("route"), "key_elements": s.get("key_elements", [])}
-                        for s in flow_analysis["screen_mockups"] if isinstance(s, dict)
-                    ]
-                    if screens:
-                        diagram_parts.append(f"- **Screen Mockups & Expected Components:**\n{json.dumps(screens, ensure_ascii=False, indent=2)}")
+        batches = []
+        for doc in dict.fromkeys(r["source_doc"] for r in reqs):
+            idxs = [i for i, r in enumerate(reqs) if r["source_doc"] == doc]
+            for k in range(0, len(idxs), ALIGN_BATCH_SIZE):
+                batches.append((doc, idxs[k:k + ALIGN_BATCH_SIZE]))
 
-                if diagram_parts:
-                    diagram_context = "\n\n### QA Analysis Diagram & Architecture Models:\n" + "\n\n".join(diagram_parts)
-                    logger.info(f"Incorporated QA Analysis Diagram into Alignment for project {project_id}")
-        except Exception as diagram_err:
-            logger.warning(f"Optional QA Analysis Diagram fetch skipped: {diagram_err}")
+        def review(batch):
+            doc, idxs = batch
+            items = []
+            for i in idxs:
+                r, pr = reqs[i], cov["per_requirement"][i]
+                items.append({"req_code": r["req_code"], "title": r["title"], "description": r["description"],
+                              "steps": r["steps"], "expected_results": r["expected_results"],
+                              "existing_test_cases": pr["test_cases"], "test_case_samples": titles[i]})
+            prompt = f"""คุณคือ Senior QA Test Analyst ทำ STLC Test Analysis (Flow & Gap) ของเอกสาร "{doc}"
+ข้อมูลแต่ละข้อมี existing_test_cases (จำนวน Test Case ที่มีอยู่จริงในเอกสาร Test Case ของโครงการ) และ test_case_samples (ตัวอย่างหัวข้อ)
+งาน:
+1. flows: ระบุ Business Flow หลักที่ Requirement ชุดนี้ประกอบกัน เรียงลำดับรหัสข้อกำหนดตามลำดับการทำงานจริง
+2. discrepancies: ระบุเฉพาะปัญหาที่เจาะจงและตรวจสอบได้จากเนื้อหา เช่น เงื่อนไข/ค่าขอบเขตที่คลุมเครือหรือขัดกัน,
+   ขั้นตอนที่ขาดหาย, Edge Case หรือ Business Rule ที่ Test Case ที่มีอยู่ยังไม่ครอบคลุม (ดูจาก test_case_samples)
+   ห้ามรายงานเรื่อง "ยังไม่มี Test Case" (ระบบตรวจแล้ว) ห้ามเขียนข้อความกว้างๆ ที่ใช้ได้กับทุกข้อ
+ตอบภาษาไทย คงรหัส/ชื่อปุ่ม/ฟิลด์ตามจริง
+{diagram}{web_section}
 
-        if has_live_web:
-            mode_label = "live_web_alignment"
-            task_intro = (
-                "งานของคุณคือเปรียบเทียบ 'Structured Requirements' และ 'QA Analysis Diagram' "
-                "กับ 'Live Web State' ที่สำรวจได้จากหน้าเว็บจริง เพื่อระบุจุดที่ตรงกันและจุดต่าง (Gap / Discrepancy)"
-            )
-            web_section = f"\n### Live Web State (Actual จาก Playwright MCP):\n{json.dumps(web_state, ensure_ascii=False, indent=2)[:25000]}"
-            matched_desc = "รายการองค์ประกอบ UI หรือ Flow บนหน้าเว็บจริงที่ตรงกับ Requirement"
-            issue_desc = "รายละเอียดจุดที่ไม่ตรงหรือขาดหายบนหน้าเว็บจริง (ภาษาไทย)"
-        else:
-            mode_label = "stlc_pre_test_analysis"
-            task_intro = (
-                "งานของคุณคือทำ **STLC Test Analysis (Flow & Gap Analysis)** จาก 'Structured Requirements' "
-                "และ 'QA Analysis Diagram' ก่อนเข้าสู่ขั้นตอนออกแบบ Test Case และเล่นเว็บจริงด้วย Playwright MCP "
-                "เพื่อสรุป Core End-to-End Business Flows ที่ครบถ้วน, ค้นหาช่องโหว่/เงื่อนไขที่คลุมเครือ/Edge Cases ที่ขาดหายใน Requirement, "
-                "และแนะนำ Flow ลำดับการทำงานที่ต้องให้ Playwright MCP เข้าไปทดสอบจริง"
-            )
-            web_section = "\n### สถานะการสำรวจหน้าเว็บจริง (MCP): ยังไม่ได้รัน (กำลังวิเคราะห์ Flow & Gap ก่อนสร้าง Test Case ตามมาตรฐาน STLC)"
-            matched_desc = "Core Business Flow หรือเงื่อนไขที่ชัดเจนพร้อมนำไปออกแบบ Test Case และรันผ่าน MCP"
-            issue_desc = "ช่องว่าง (Gap), เงื่อนไขที่ยังไม่ชัดเจน, Edge Case หรือจุดเสี่ยงด้าน Business Rules ที่ควรระวังก่อนเขียน Test Case (ภาษาไทย)"
+### Requirements ({len(items)} ข้อ):
+{json.dumps(items, ensure_ascii=False, indent=1)}
 
-        prompt = f"""คุณคือ Expert QA Automation Architect และ Senior System Analyst
-{task_intro}
-
-กฎ: ตอบเป็นภาษาไทยที่กระชับชัดเจน (คงชื่อปุ่ม/ฟิลด์/รหัสหน้าจอ/รหัส REQ ตามจริง) และตอบกลับเป็น JSON เท่านั้น
-
-### Structured Requirements ({len(formatted_reqs)} รายการ):
-{json.dumps(formatted_reqs[:60], ensure_ascii=False, indent=2)}
-{diagram_context}
-{web_section}
-
-ตอบกลับเป็น JSON ตามโครงสร้างนี้เท่านั้น:
-{{
-    "analysis_mode": "{mode_label}",
-    "analysis_summary": "สรุปภาพรวมผลการวิเคราะห์ Flow และความพร้อมก่อนสร้าง Test Case/Automate (ภาษาไทย)",
-    "matched_elements": [
-        "{matched_desc}"
-    ],
-    "discrepancies": [
-        {{
-            "req_code": "รหัส Requirement เช่น FR-CL-01",
-            "issue": "{issue_desc}",
-            "severity": "High | Medium | Low"
-        }}
-    ],
-    "recommendation": "แนวทางการออกแบบ Test Case และลำดับ Flow ที่ควรให้ Playwright MCP เข้าเล่นจริงใน Phase 3 (ภาษาไทย)"
-}}
+ตอบกลับเป็น JSON เท่านั้น:
+{{"flows": [{{"name": "ชื่อ Flow", "req_codes": ["FR-..."], "description": "ลำดับการทำงานโดยย่อ"}}],
+  "discrepancies": [{{"req_code": "รหัสจากรายการด้านบน", "issue": "ปัญหาที่เจาะจง และ Test Case ที่ควรเพิ่ม", "severity": "High | Medium | Low"}}]}}
 """
-        model_name = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-        text_response, usage_metadata = call_gemini(prompt, model_name=model_name)
-
-        if usage_metadata:
             try:
-                from db_ingestion import log_api_usage
-                actual_model = get_actual_model_for_usage(model_name)
-                log_api_usage("Agent_3_Alignment", actual_model, usage_metadata)
-            except Exception as log_err:
-                logger.warning(f"Failed to log API usage in Agent 3: {log_err}")
+                text, usage = call_gemini(prompt, model_name=model_name)
+                if usage:
+                    try:
+                        from db_ingestion import log_api_usage
+                        log_api_usage("Agent_3_Alignment", get_actual_model_for_usage(model_name), usage)
+                    except Exception:
+                        pass
+                data = _extract_json_object(text)
+                return doc, idxs, data if isinstance(data, dict) else {}, None
+            except Exception as e:
+                logger.warning(f"Agent 3 batch for {doc} failed: {e}")
+                return doc, idxs, {}, str(e)
 
-        analysis_result = _extract_json_object(text_response)
-        if isinstance(analysis_result, dict) and not analysis_result.get("analysis_mode"):
-            analysis_result["analysis_mode"] = mode_label
-        return True, analysis_result
+        from concurrent.futures import ThreadPoolExecutor
+        flows, ai_gaps, failed = [], [], 0
+        with ThreadPoolExecutor(max_workers=ALIGN_MAX_WORKERS) as pool:
+            for doc, idxs, data, err in pool.map(review, batches):
+                if err:
+                    failed += 1
+                    continue
+                valid = {reqs[i]["req_code"] for i in idxs}
+                for f in data.get("flows") or []:
+                    if isinstance(f, dict) and f.get("name"):
+                        codes = [c for c in (f.get("req_codes") or []) if c in valid]
+                        flows.append({"name": str(f["name"])[:150], "req_codes": codes,
+                                      "description": str(f.get("description") or "")[:400], "source_doc": doc})
+                for g in data.get("discrepancies") or []:
+                    if not isinstance(g, dict) or not g.get("issue"):
+                        continue
+                    sev = str(g.get("severity") or "Medium").capitalize()
+                    code = str(g.get("req_code") or "").strip()
+                    ai_gaps.append({"req_code": code if code in valid else (code or "-"), "source_doc": doc,
+                                    "category": "analysis", "severity": sev if sev in ("High", "Medium", "Low") else "Medium",
+                                    "issue": str(g["issue"])[:600]})
+
+        t = cov["totals"]
+        sev_rank = {"High": 0, "Medium": 1, "Low": 2}
+        discrepancies = sorted(cov["gaps"] + ai_gaps, key=lambda g: (sev_rank.get(g["severity"], 1), g["source_doc"], g["req_code"]))
+        doc_lines = "; ".join(f"{d['source_doc']}: ครอบคลุม {d['covered']}/{d['requirements']} ข้อ ({d['coverage_percent']}%)"
+                              for d in cov["per_doc"])
+        summary = (f"ข้อกำหนดทั้งหมด {t['requirements']} ข้อ มี Test Case อ้างถึงแล้ว {t['covered']} ข้อ ({t['coverage_percent']}%) "
+                   f"จาก Test Case {t['test_cases']} ข้อ — {doc_lines}. พบ Business Flow {len(flows)} Flow "
+                   f"และประเด็นจากการวิเคราะห์ {len(ai_gaps)} ข้อ")
+        if failed:
+            summary += f" (วิเคราะห์ไม่สำเร็จ {failed}/{len(batches)} ชุด ควรกดวิเคราะห์ใหม่)"
+        uncovered_docs = [d["source_doc"] for d in cov["per_doc"] if d["covered"] == 0]
+        rec = []
+        if uncovered_docs:
+            rec.append("ยังไม่มี Test Case ของเอกสาร " + ", ".join(uncovered_docs)
+                       + " — สร้าง Test Case ใน QA Document Creation แล้วบันทึกเข้า Knowledge Base ก่อนเขียน Automate")
+        if t["uncovered"]:
+            rec.append(f"เพิ่ม Test Case ให้ข้อกำหนดที่ยังไม่ครอบคลุม {t['uncovered']} ข้อ (ระดับ High ก่อน)")
+        rec.append("เขียน Automate ตามลำดับ Flow ด้านบน โดยเริ่มจาก Test Case ของ Flow หลัก แล้วจึงเพิ่ม Negative / Edge Case ตามประเด็นที่พบ")
+
+        report = {
+            "analysis_mode": mode_label,
+            "analysis_summary": summary,
+            "matched_elements": [f"{f['name']} ({' → '.join(f['req_codes'])})" if f["req_codes"] else f["name"] for f in flows],
+            "flows": flows,
+            "discrepancies": discrepancies,
+            "coverage": cov,
+            "recommendation": " / ".join(rec),
+            "batches": len(batches), "failed_batches": failed,
+        }
+        try:
+            save_alignment_report(project_id, report)
+        except Exception as save_err:
+            logger.warning(f"Could not save alignment report: {save_err}")
+        return True, report
 
     except ValueError as ve:
         return False, str(ve)

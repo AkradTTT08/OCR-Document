@@ -1,0 +1,3 @@
+- For production, set strong random 32+ character `SECRET_KEY` and `JWT_SECRET` in `.env`; `*_change_me` placeholders are rejected.
+- Test this file with either `pytest tests/test_master_agent_core.py` or `python -m unittest tests/test_master_agent_core.py -v`.
+- Use `npm` in `svelte-app/`, which has a package-lock.json.

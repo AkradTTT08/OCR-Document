@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { selectedProjectStore } from "./qaHistoryStore.js";
   import { toast } from "./toastStore.js";
+  import { openWithAuth } from "./authDownload.js";
 
   $: selectedProjectObj = $selectedProjectStore;
   $: projectId = selectedProjectObj
@@ -138,8 +139,12 @@
     } catch (_) {}
   }
 
-  function downloadSignoffHtml() {
-    window.open(`/api/platform/release-readiness/${encodeURIComponent(projectId)}/signoff-html`, "_blank");
+  async function downloadSignoffHtml() {
+    try {
+      await openWithAuth(`/api/platform/release-readiness/${encodeURIComponent(projectId)}/signoff-html`);
+    } catch (e) {
+      toast(`เปิดเอกสาร Sign-off ไม่สำเร็จ: ${e.message}`, "error");
+    }
   }
 
   $: if (projectId) {

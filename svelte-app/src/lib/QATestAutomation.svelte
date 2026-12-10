@@ -2,6 +2,7 @@
   import { onMount, createEventDispatcher } from 'svelte';
   import { slide } from 'svelte/transition';
   import { toast } from './toastStore.js';
+  import { downloadWithAuth } from './authDownload.js';
   import { authAllowedMenus, authRole, isMenuAllowedForUser } from './authStore.js';
   import { selectedProjectStore, qaRefinementFeedback } from './qaHistoryStore.js';
   import ProjectSelection from './ProjectSelection.svelte';
@@ -155,9 +156,27 @@
       loadFlowAnalysis(pid),
       loadEcosystemStatus(pid),
       loadSavedStrategy(pid),
+      loadSavedAlignment(pid),
       loadProjectTestCases(pid, false)
     ]);
   }
+
+  async function loadSavedAlignment(projectId) {
+    alignResult = null;
+    try {
+      const res = await fetch(`/api/agent/align?project_id=${projectId}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && data.alignment_report) alignResult = data.alignment_report;
+      }
+    } catch (e) {
+      console.warn('Saved alignment load skipped', e);
+    }
+  }
+
+  let gapFilter = 'all';
+  $: alignGaps = (alignResult?.discrepancies || []).filter(g =>
+    gapFilter === 'all' || (gapFilter === 'coverage' ? g.category === 'coverage' : gapFilter === 'analysis' ? g.category !== 'coverage' : g.severity === gapFilter));
 
   async function loadEcosystemStatus(projectId) {
     try {
@@ -890,10 +909,13 @@
     }
   }
 
-  function downloadAllTests() {
+  async function downloadAllTests() {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
-    if (pid) {
-      window.open(`/api/agent/download-tests/${pid}`, '_blank');
+    if (!pid) return;
+    try {
+      await downloadWithAuth(`/api/agent/download-tests/${pid}`, `playwright_tests_${pid}.zip`);
+    } catch (e) {
+      toast(`ดาวน์โหลดไฟล์ไม่สำเร็จ: ${e.message}`, 'error');
     }
   }
 
@@ -1363,7 +1385,7 @@
               {/if}
               {#if strategyData}
                 <span class="badge badge-cyan">
-                  🎯 แนะนำทำ Automate {strategyData.summary_metrics?.recommended_coverage_percent || 75}% (ROI {strategyData.summary_metrics?.estimated_roi_score || 88}%)
+                  🎯 แนะนำทำ Automate {strategyData.summary_metrics?.recommended_coverage_percent ?? 0}% (ROI {strategyData.summary_metrics?.estimated_roi_score ?? 0}%)
                 </span>
               {/if}
             </div>
@@ -1520,6 +1542,9 @@
                         <div class="eval-badges">
                           <span class="priority-tag prio-{item.priority?.toLowerCase()}">{item.priority}</span>
                           <span class="roi-tag">ROI {item.roi_score}%</span>
+                          {#if item.ai_evaluated === false}
+                            <span class="heuristic-tag" title="AI วิเคราะห์ข้อนี้ไม่สำเร็จ ผลนี้มาจากการประเมินด้วยคำสำคัญ ควรกดวิเคราะห์ใหม่">⚠ ประเมินอัตโนมัติ</span>
+                          {/if}
                           <span class="decision-badge dec-{item.decision?.toLowerCase()}">
                             {item.decision_label || item.decision}
                           </span>
@@ -1740,7 +1765,30 @@
               </h4>
               <div class="align-summary">
                 <p><strong>สรุปผล:</strong> {alignResult.analysis_summary}</p>
+                {#if alignResult.updated_at}
+                  <p class="align-updated">วิเคราะห์เมื่อ {new Date(alignResult.updated_at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })}</p>
+                {/if}
               </div>
+
+              {#if alignResult.coverage?.per_doc?.length}
+                <table class="coverage-table">
+                  <thead>
+                    <tr><th>เอกสาร SRS</th><th>ข้อกำหนด</th><th>มี Test Case</th><th>ความครอบคลุม</th><th>Test Case</th><th>ไม่มี Negative</th></tr>
+                  </thead>
+                  <tbody>
+                    {#each alignResult.coverage.per_doc as d}
+                      <tr>
+                        <td>{d.source_doc}</td>
+                        <td>{d.requirements}</td>
+                        <td>{d.covered}</td>
+                        <td><span class="cov-pill" class:cov-zero={d.coverage_percent === 0} class:cov-full={d.coverage_percent >= 90}>{d.coverage_percent}%</span></td>
+                        <td>{d.test_cases}</td>
+                        <td>{d.no_negative}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              {/if}
 
               {#if alignResult.matched_elements && alignResult.matched_elements.length > 0}
                 <div class="matched-elements-box" style="margin-bottom: 14px;">
@@ -1754,12 +1802,19 @@
               {/if}
 
               <div class="align-issues">
-                <strong>⚠️ จุดต่าง / ช่องว่าง (Discrepancies / Gaps) ที่ควรระวัง:</strong>
+                <strong>⚠️ จุดต่าง / ช่องว่าง (Discrepancies / Gaps) ที่ควรระวัง ({alignResult.discrepancies?.length || 0}):</strong>
                 {#if alignResult.discrepancies && alignResult.discrepancies.length > 0}
-                  <ul>
-                    {#each alignResult.discrepancies as issue}
+                  <div class="gap-filters">
+                    {#each [['all', 'ทั้งหมด'], ['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low'], ['coverage', 'ขาด Test Case'], ['analysis', 'จากการวิเคราะห์ AI']] as [k, label]}
+                      <button type="button" class="gap-filter" class:active={gapFilter === k} on:click={() => (gapFilter = k)}>{label}</button>
+                    {/each}
+                  </div>
+                  <ul class="gap-list">
+                    {#each alignGaps as issue}
                       <li class="issue-item severity-{issue.severity?.toLowerCase() || 'low'}">
-                        <span class="issue-req">[{issue.req_code}]</span> {issue.issue}
+                        <span class="issue-req">[{issue.req_code}]</span>
+                        {#if issue.source_doc}<span class="issue-doc">{issue.source_doc.replace(/_Internal_Signed|\.pdf$/g, '')}</span>{/if}
+                        {issue.issue}
                       </li>
                     {/each}
                   </ul>
@@ -3348,6 +3403,15 @@
     color: #cbd5e1;
   }
 
+  .heuristic-tag {
+    background: rgba(251, 191, 36, 0.16);
+    color: #fcd34d;
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
   .roi-tag {
     background: rgba(56, 189, 248, 0.16);
     color: #7dd3fc;
@@ -4268,6 +4332,87 @@
     margin-bottom: 14px;
     font-size: 13px;
     color: #cbd5e1;
+  }
+
+  .align-updated {
+    font-size: 12px;
+    color: #94a3b8;
+    margin-top: 4px;
+  }
+
+  .coverage-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0 0 14px 0;
+    font-size: 13px;
+    color: #cbd5e1;
+  }
+
+  .coverage-table th,
+  .coverage-table td {
+    border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+    padding: 6px 8px;
+    text-align: left;
+  }
+
+  .coverage-table th {
+    color: #94a3b8;
+    font-weight: 600;
+  }
+
+  .cov-pill {
+    padding: 1px 8px;
+    border-radius: 6px;
+    background: rgba(251, 191, 36, 0.16);
+    color: #fcd34d;
+    font-weight: 600;
+  }
+
+  .cov-pill.cov-zero {
+    background: rgba(248, 113, 113, 0.16);
+    color: #fca5a5;
+  }
+
+  .cov-pill.cov-full {
+    background: rgba(52, 211, 153, 0.16);
+    color: #6ee7b7;
+  }
+
+  .gap-filters {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin: 8px 0;
+  }
+
+  .gap-filter {
+    background: rgba(148, 163, 184, 0.12);
+    color: #cbd5e1;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .gap-filter.active {
+    background: rgba(99, 102, 241, 0.3);
+    border-color: #818cf8;
+    color: #fff;
+  }
+
+  .gap-list {
+    max-height: 520px;
+    overflow-y: auto;
+  }
+
+  .issue-doc {
+    font-size: 11px;
+    color: #94a3b8;
+    background: rgba(148, 163, 184, 0.12);
+    border-radius: 4px;
+    padding: 0 6px;
+    margin-right: 4px;
   }
 
   .align-issues {

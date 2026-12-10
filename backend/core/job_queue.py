@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Generator, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ def submit_background_job(
 ) -> Dict[str, Any]:
     """Submits a callable to the background pool and returns initial job metadata."""
     job_id = f"job_{uuid.uuid4().hex[:12]}"
-    now_iso = datetime.now().isoformat()
+    now_iso = datetime.now(timezone.utc).isoformat()
     record: Dict[str, Any] = {
         "job_id": job_id,
         "job_type": job_type,
@@ -64,7 +64,7 @@ def submit_background_job(
         _prune_old_jobs()
 
     def _update(pct: int, msg: str) -> None:
-        ts = datetime.now().isoformat()
+        ts = datetime.now(timezone.utc).isoformat()
         with _LOCK:
             j = _JOBS.get(job_id)
             if not j:
@@ -77,7 +77,7 @@ def submit_background_job(
                 j["logs"] = j["logs"][-40:]
 
     def _runner() -> None:
-        ts_start = datetime.now().isoformat()
+        ts_start = datetime.now(timezone.utc).isoformat()
         with _LOCK:
             j = _JOBS.get(job_id)
             if not j or j["status"] == "cancelled":
@@ -88,7 +88,7 @@ def submit_background_job(
             j["updated_at"] = ts_start
         try:
             res = fn(_update)
-            ts_done = datetime.now().isoformat()
+            ts_done = datetime.now(timezone.utc).isoformat()
             with _LOCK:
                 j = _JOBS.get(job_id)
                 if j and j["status"] != "cancelled":
@@ -101,7 +101,7 @@ def submit_background_job(
                     j["logs"].append(f"[{ts_done[11:19]}] Completed successfully")
         except Exception as exc:
             logger.error(f"Background job {job_id} failed: {exc}", exc_info=True)
-            ts_err = datetime.now().isoformat()
+            ts_err = datetime.now(timezone.utc).isoformat()
             with _LOCK:
                 j = _JOBS.get(job_id)
                 if j:
