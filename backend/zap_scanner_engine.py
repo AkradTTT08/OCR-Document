@@ -402,7 +402,13 @@ def detect_production_target(target_url: str) -> Dict[str, Any]:
     }
 
 
-def _zap_request(endpoint: str, params: Optional[Dict[str, Any]] = None, timeout: int = 12, bypass_circuit: bool = False) -> Dict[str, Any]:
+def _zap_request(
+    endpoint: str,
+    params: Optional[Dict[str, Any]] = None,
+    timeout: int = 12,
+    bypass_circuit: bool = False,
+    record_failure_on_error: bool = True,
+) -> Dict[str, Any]:
     if not bypass_circuit:
         _ZAP_CIRCUIT_BREAKER.check_allowed()
     api_url, api_key = get_zap_config()
@@ -417,8 +423,47 @@ def _zap_request(endpoint: str, params: Optional[Dict[str, Any]] = None, timeout
         _ZAP_CIRCUIT_BREAKER.record_success()
         return data
     except Exception as err:
-        _ZAP_CIRCUIT_BREAKER.record_failure(f"{type(err).__name__}: {err}")
+        if record_failure_on_error:
+            _ZAP_CIRCUIT_BREAKER.record_failure(f"{type(err).__name__}: {err}")
         raise
+
+
+def _zap_poll_request(
+    endpoint: str,
+    params: Optional[Dict[str, Any]] = None,
+    timeout: int = 8,
+    retries: int = 4,
+    delay_sec: float = 2.5,
+) -> Dict[str, Any]:
+    """Poll ZAP status endpoints with transient retry for Docker DNS or container restarts."""
+    last_err: Optional[Exception] = None
+    for attempt in range(1, max(1, retries) + 1):
+        try:
+            return _zap_request(
+                endpoint,
+                params=params,
+                timeout=timeout,
+                bypass_circuit=(attempt < retries),
+                record_failure_on_error=(attempt == retries),
+            )
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as err:
+            last_err = err
+            logger.warning(
+                "OWASP ZAP poll transient error (%s) attempt %d/%d: %s",
+                endpoint,
+                attempt,
+                retries,
+                err,
+            )
+            if attempt < retries:
+                time.sleep(delay_sec)
+    err_str = str(last_err or "Connection failed")
+    if "NameResolutionError" in err_str or "Failed to resolve" in err_str:
+        raise RuntimeError(
+            "ไม่สามารถติดต่อ OWASP ZAP Container ('owasp_zap') ระหว่างสแกนได้ "
+            f"(ZAP container อาจหยุดทำงานหรือกำลังรีสตาร์ทจากหน่วยความจำเต็ม) — รายละเอียด: {err_str}"
+        ) from last_err
+    raise last_err  # type: ignore[misc]
 
 
 def count_active_zap_jobs() -> int:
@@ -1298,7 +1343,7 @@ def _execute_zap_job_worker(
         while spider_id and time.time() < spider_deadline:
             if _is_job_cancelled(job_id):
                 return
-            st = _zap_request("/JSON/spider/view/status/", {"scanId": spider_id}, timeout=8)
+            st = _zap_poll_request("/JSON/spider/view/status/", {"scanId": spider_id}, timeout=8)
             sp_pct = int(st.get("status") or 0)
             overall = 12 + int(sp_pct * (0.33 if zap_mode == "zap_active" else 0.62))
             job.update({
@@ -1335,7 +1380,7 @@ def _execute_zap_job_worker(
         while time.time() < pscan_deadline:
             if _is_job_cancelled(job_id):
                 return
-            ps = _zap_request("/JSON/pscan/view/recordsToScan/", timeout=8)
+            ps = _zap_poll_request("/JSON/pscan/view/recordsToScan/", timeout=8)
             rem = int(ps.get("recordsToScan") or 0)
             job["pscan_remaining"] = rem
             if rem <= 0:
@@ -1376,7 +1421,7 @@ def _execute_zap_job_worker(
             while ascan_id and time.time() < ascan_deadline:
                 if _is_job_cancelled(job_id):
                     return
-                ast = _zap_request("/JSON/ascan/view/status/", {"scanId": ascan_id}, timeout=8)
+                ast = _zap_poll_request("/JSON/ascan/view/status/", {"scanId": ascan_id}, timeout=8)
                 as_pct = int(ast.get("status") or 0)
                 overall = 55 + int(as_pct * 0.38)
                 job.update({

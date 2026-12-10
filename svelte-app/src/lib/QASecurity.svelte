@@ -9,6 +9,7 @@
   import CustomSelect from "./CustomSelect.svelte";
 
   const qaAgent = QA_AGENT_BY_VIEW.qa_security;
+  const API_BASE = "";
   import SecurityCiCdModal from "./security/SecurityCiCdModal.svelte";
   import SecurityDiffBar from "./security/SecurityDiffBar.svelte";
 
@@ -1097,7 +1098,7 @@ def load_session_blob(raw_bytes):
           payload = {
             spec_text: agentSpecText,
             project_id: currentProjectId,
-            use_ai: useAiSummary
+            use_ai: useAiEnrichment
           };
         } else if (agentSubMode === "auth_matrix") {
           apiUrl = `${API_BASE}/api/qa/security/agent/auth-matrix`;
@@ -1135,7 +1136,7 @@ def load_session_blob(raw_bytes):
         scanResult = data;
         activeOutputTab = "findings";
         fetchSecurityDiff(data);
-        fetchSecurityHistory();
+        loadScanHistory(currentProjectId);
         toast(
           `QA Security Agent เสร็จสิ้น — Quality Gate: ${data.exit_criteria?.gate_status || "DONE"}`,
           data.exit_criteria?.gate_status === "FAIL_BLOCKER" ? "error" : "success"
