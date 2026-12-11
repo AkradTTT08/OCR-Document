@@ -1045,6 +1045,19 @@ def _strategy_decisions(cursor, project_id: str) -> dict:
         return {}
 
 
+KB_TC_PREFIX = "[KB] "
+
+
+def _active_test_case_doc_names(cursor, project_id: str) -> set:
+    """Filenames of the project's active Test Case documents in the Knowledge Base."""
+    cursor.execute("""
+        SELECT original_filename FROM documents
+        WHERE project_id = %s::uuid AND (status = 'Active' OR status IS NULL)
+          AND (doc_category ILIKE '%%test%%' OR original_filename ILIKE '%%test%%case%%')
+    """, (project_id,))
+    return {r[0] for r in cursor.fetchall() if r[0]}
+
+
 def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = False):
     """
     Retrieves or extracts structured Test Cases from across the Spectra QA ecosystem:
@@ -1061,6 +1074,10 @@ def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = Fal
             return False, "Database connection unavailable"
         cursor = conn.cursor()
 
+        # Set when the cached list was read from Test Case documents that have since been
+        # replaced or removed: rebuild from the current documents, keep manual/imported rows.
+        keep_non_document_rows = False
+
         if not force_refresh:
             cursor.execute("""
                 SELECT id, tc_id, req_code, module, title, tc_type, priority, source_doc,
@@ -1071,7 +1088,24 @@ def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = Fal
                 ORDER BY tc_id ASC, created_at ASC
             """, (project_id,))
             existing_rows = cursor.fetchall()
-            if existing_rows:
+
+            cached_doc_names = {str(r[7])[len(KB_TC_PREFIX):] for r in existing_rows
+                                if str(r[7] or "").startswith(KB_TC_PREFIX)}
+            if cached_doc_names:
+                active_doc_names = _active_test_case_doc_names(cursor, project_id)
+                if cached_doc_names != active_doc_names:
+                    logger.info(f"Test case cache for {project_id} is stale (cached {sorted(cached_doc_names)}, "
+                                f"active {sorted(active_doc_names)}); rebuilding from current documents.")
+                    if active_doc_names:
+                        keep_non_document_rows = True
+                    else:
+                        # No Test Case document left: drop its rows, keep manual/imported ones (no AI call).
+                        cursor.execute("DELETE FROM qa_automation_testcases WHERE project_id = %s::uuid AND source_doc LIKE %s",
+                                       (project_id, KB_TC_PREFIX + "%"))
+                        conn.commit()
+                        existing_rows = [r for r in existing_rows if not str(r[7] or "").startswith(KB_TC_PREFIX)]
+
+            if existing_rows and not keep_non_document_rows:
                 tcs = []
                 for r in existing_rows:
                     tcs.append({
@@ -1333,7 +1367,11 @@ def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = Fal
                 })
 
         # Save to DB
-        cursor.execute("DELETE FROM qa_automation_testcases WHERE project_id = %s::uuid", (project_id,))
+        if keep_non_document_rows:
+            cursor.execute("DELETE FROM qa_automation_testcases WHERE project_id = %s::uuid AND source_doc LIKE %s",
+                           (project_id, KB_TC_PREFIX + "%"))
+        else:
+            cursor.execute("DELETE FROM qa_automation_testcases WHERE project_id = %s::uuid", (project_id,))
         saved_tcs = []
         for idx, tc in enumerate(extracted_tcs, 1):
             tc_id = tc.get("tc_id") or f"TC-{idx:03d}"
@@ -1381,6 +1419,11 @@ def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = Fal
             })
 
         conn.commit()
+        if keep_non_document_rows:
+            # Return the rebuilt document rows together with the manual/imported rows that were kept
+            ok_all, all_rows = get_or_extract_project_test_cases(project_id, force_refresh=False)
+            if ok_all:
+                return True, {"test_cases": all_rows.get("test_cases", saved_tcs), "source": "test_case_document"}
         return True, {"test_cases": saved_tcs, "source": "test_case_document" if doc_cases else "extracted"}
     except Exception as e:
         logger.error(f"Error in get_or_extract_project_test_cases: {e}", exc_info=True)

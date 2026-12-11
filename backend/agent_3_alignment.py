@@ -70,6 +70,13 @@ def _load_test_cases(project_id: str) -> list:
             conn.rollback()
             rows = []
         if rows:
+            # Same list QA Automation shows; rebuilt there if its Test Case documents were replaced or removed
+            from agent_playwright_automation import get_or_extract_project_test_cases
+            ok, res = get_or_extract_project_test_cases(project_id, force_refresh=False)
+            if ok and isinstance(res, dict):
+                return [{"tc_id": t.get("tc_id"), "req_code": t.get("req_code") or "", "module": t.get("module") or "",
+                         "title": t.get("title") or "", "type": t.get("type") or "", "source_doc": t.get("source_doc") or ""}
+                        for t in res.get("test_cases", [])]
             return [{"tc_id": r[0], "req_code": r[1] or "", "module": r[2] or "", "title": r[3] or "",
                      "type": r[4] or "", "source_doc": r[5] or ""} for r in rows]
         cur.execute("""SELECT original_filename, full_markdown_content FROM documents
