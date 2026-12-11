@@ -174,9 +174,29 @@
     }
   }
 
-  let gapFilter = 'all';
-  $: alignGaps = (alignResult?.discrepancies || []).filter(g =>
-    gapFilter === 'all' || (gapFilter === 'coverage' ? g.category === 'coverage' : gapFilter === 'analysis' ? g.category !== 'coverage' : g.severity === gapFilter));
+  // Phase 2 result, split by where each item comes from so the page can say so plainly:
+  // coverage = exact counting of Req No. in the Test Cases (no AI); analysis = AI review.
+  let gapFilter = 'uncovered';
+  const isNfrCode = (code) => /^NFR/i.test(String(code || ''));
+  $: covPerReq = alignResult?.coverage?.per_requirement || [];
+  $: covPerDoc = alignResult?.coverage?.per_doc || [];
+  $: covTotals = alignResult?.coverage?.totals || null;
+  // Documents with no Test Case at all are summarised on one line instead of listing every requirement
+  $: docsWithoutTc = new Set(covPerDoc.filter(d => d.requirements > 0 && d.covered === 0).map(d => d.source_doc));
+  $: uncoveredReqs = covPerReq.filter(r => r.test_cases === 0 && !docsWithoutTc.has(r.source_doc));
+  $: positiveOnlyReqs = covPerReq.filter(r => r.test_cases > 0 && r.negative === 0 && !isNfrCode(r.req_code));
+  $: orphanGaps = (alignResult?.discrepancies || []).filter(g => g.category === 'coverage' && !g.source_doc);
+  $: aiGaps = (alignResult?.discrepancies || []).filter(g => g.category !== 'coverage');
+  $: alignFlows = alignResult?.flows?.length
+    ? alignResult.flows
+    : (alignResult?.matched_elements || []).map(m => ({ name: m, req_codes: [], description: '' }));
+  $: gapTabs = [
+    ['uncovered', 'ยังไม่มี Test Case', uncoveredReqs.length],
+    ['positive', 'มีแต่เคส Positive', positiveOnlyReqs.length],
+    ['ai', 'AI แนะนำให้เพิ่ม', aiGaps.length],
+    ...(orphanGaps.length ? [['orphan', 'อ้างรหัสที่ไม่มีใน SRS', orphanGaps.length]] : [])
+  ];
+  const shortDocName = (name) => String(name || '').replace(/_Internal_Signed|\.pdf$/gi, '');
 
   async function loadEcosystemStatus(projectId) {
     try {
@@ -1338,7 +1358,7 @@
           class:done={!!alignResult}
           on:click={() => (activePhase = 2)}
         >
-          2. วิเคราะห์ Flow & Gap Analysis
+          2. ตรวจความครอบคลุม & Flow
         </button>
         <button
           type="button"
@@ -1459,7 +1479,7 @@
                       📄 ส่งแผนไปสร้างเอกสารใน QA Doc Creation
                     </button>
                     <button type="button" class="btn-next-phase" on:click={() => (activePhase = 2)}>
-                      นำแผนที่เลือก ({selectedStrategyReqCodes.length} ข้อ) ไปวิเคราะห์ Flow & Gap (Phase 2) →
+                      นำแผนที่เลือก ({selectedStrategyReqCodes.length} ข้อ) ไปตรวจความครอบคลุม & Flow (Phase 2) →
                     </button>
                   </div>
                 </div>
@@ -1728,19 +1748,23 @@
         <div class="glass-panel">
           <div class="panel-header">
             <div class="header-left-cluster">
-              <h3>Phase 2: วิเคราะห์ Flow การทำงาน & Business Gap Analysis (STLC Test Analysis)</h3>
+              <h3>Phase 2: ตรวจความครอบคลุมของ Test Case & วิเคราะห์ Business Flow</h3>
               {#if alignResult}
-                <span class="badge">✓ วิเคราะห์ Flow & Gap แล้ว</span>
+                <span class="badge">✓ ตรวจแล้ว</span>
               {:else if exploreResult?.file_saved}
-                <span class="badge badge-cyan">พร้อมเทียบกับหน้าเว็บจริง (MCP)</span>
-              {:else}
-                <span class="badge badge-cyan">STLC Pre-Test Analysis</span>
+                <span class="badge badge-cyan">มีผลเล่นเว็บจริง (MCP) ให้เทียบได้</span>
               {/if}
             </div>
           </div>
-          <p class="desc-text">
-            วิเคราะห์ความสอดคล้องของ <strong>Requirements</strong> และผัง <strong>QA Analysis Diagram</strong> ก่อนออกแบบ Test Case และเข้าเล่นเว็บจริงผ่าน MCP เพื่อหาจุดเสี่ยง, ช่องว่าง (Gap), Edge Cases และลำดับ Flow ธุรกิจที่ถูกต้อง (หากรัน MCP ใน Phase 3 แล้ว สามารถกลับมากดวิเคราะห์เทียบกับหน้าเว็บจริงซ้ำได้)
-          </p>
+          <div class="phase2-explainer">
+            <p>ก่อนเขียน Automate ต้องรู้ก่อนว่า <strong>ข้อกำหนด (Requirement) แต่ละข้อมี Test Case รองรับแล้วหรือยัง</strong> Phase นี้ทำ 3 อย่าง:</p>
+            <ol>
+              <li><strong>ตรวจความครอบคลุม</strong> — ระบบนับเอง (ไม่ใช้ AI): จับคู่รหัสข้อกำหนดใน SRS กับช่อง <code>Req No.</code> ของ Test Case ในโครงการ</li>
+              <li><strong>สรุป Business Flow</strong> — AI จัดกลุ่มข้อกำหนดที่ทำงานต่อเนื่องกัน เพื่อใช้เป็นลำดับในการเขียน Automate</li>
+              <li><strong>ชี้สิ่งที่ Test Case ยังขาด</strong> — รวมข้อกำหนดที่ยังไม่มี Test Case, มีแต่เคส Positive และประเด็นที่ AI แนะนำให้เพิ่ม</li>
+            </ol>
+            <p class="phase2-note">ถ้าเล่นเว็บจริงผ่าน MCP ใน Phase 3 แล้ว กลับมากดวิเคราะห์อีกครั้งได้ AI จะเทียบข้อกำหนดกับหน้าเว็บจริงด้วย</p>
+          </div>
 
           <div style="display: flex; gap: 12px; flex-wrap: wrap;">
             <button
@@ -1750,11 +1774,13 @@
               disabled={isAligning || requirements.length === 0}
             >
               {#if isAligning}
-                <div class="spinner-small"></div> กำลังวิเคราะห์ Flow & Business Gaps...
+                <div class="spinner-small"></div> กำลังตรวจความครอบคลุมและวิเคราะห์ Flow...
               {:else if exploreResult?.file_saved}
-                🔍 วิเคราะห์ Flow & เทียบกับหน้าเว็บจริง (Live Web Alignment)
+                🔍 ตรวจใหม่ โดยเทียบกับหน้าเว็บจริง (ผล MCP)
+              {:else if alignResult}
+                🔄 ตรวจใหม่อีกครั้ง
               {:else}
-                🔍 เริ่มวิเคราะห์ Flow & Gap Analysis (ก่อนสร้าง Test Case)
+                🔍 เริ่มตรวจความครอบคลุม & วิเคราะห์ Flow
               {/if}
             </button>
             <button
@@ -1762,82 +1788,198 @@
               class="btn-secondary-sm"
               on:click={() => (activePhase = 3)}
             >
-              ไป Phase 3 (ดึง Test Case & เล่นเว็บจริง MCP) →
+              ไป Phase 3 (ดึง Test Case & เล่นเว็บจริงผ่าน MCP) →
             </button>
           </div>
 
           {#if alignResult}
             <div class="align-result" transition:slide>
               <h4>
-                ผลการวิเคราะห์ Flow & Business Gap
+                ผลการตรวจ
                 {#if alignResult.analysis_mode === 'live_web_alignment'}
-                  (เทียบกับหน้าเว็บจริง MCP)
-                {:else}
-                  (STLC Pre-Test Flow Analysis)
+                  <span class="p2-mode-tag">เทียบกับหน้าเว็บจริง (MCP) ด้วย</span>
                 {/if}
               </h4>
               <div class="align-summary">
-                <p><strong>สรุปผล:</strong> {alignResult.analysis_summary}</p>
+                {#if covTotals}
+                  <p>
+                    ข้อกำหนดทั้งหมด <strong>{covTotals.requirements}</strong> ข้อ —
+                    มี Test Case รองรับแล้ว <strong>{covTotals.covered}</strong> ข้อ ({covTotals.coverage_percent}%),
+                    ยังไม่มี <strong>{covTotals.uncovered}</strong> ข้อ ·
+                    Test Case ในโครงการ {covTotals.test_cases} ข้อ
+                  </p>
+                {:else}
+                  <p>{alignResult.analysis_summary}</p>
+                {/if}
+                {#if alignResult.failed_batches}
+                  <p class="p2-warn">⚠️ AI วิเคราะห์ไม่สำเร็จ {alignResult.failed_batches}/{alignResult.batches} ชุด ส่วนที่ ② และ ③ อาจไม่ครบ — ควรกดตรวจใหม่</p>
+                {/if}
                 {#if alignResult.updated_at}
-                  <p class="align-updated">วิเคราะห์เมื่อ {new Date(alignResult.updated_at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })}</p>
+                  <p class="align-updated">ตรวจเมื่อ {new Date(alignResult.updated_at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })}</p>
                 {/if}
               </div>
 
-              {#if alignResult.coverage?.per_doc?.length}
-                <table class="coverage-table">
-                  <thead>
-                    <tr><th>เอกสาร SRS</th><th>ข้อกำหนด</th><th>มี Test Case</th><th>ความครอบคลุม</th><th>Test Case</th><th>ไม่มี Negative</th></tr>
-                  </thead>
-                  <tbody>
-                    {#each alignResult.coverage.per_doc as d}
-                      <tr>
-                        <td>{d.source_doc}</td>
-                        <td>{d.requirements}</td>
-                        <td>{d.covered}</td>
-                        <td><span class="cov-pill" class:cov-zero={d.coverage_percent === 0} class:cov-full={d.coverage_percent >= 90}>{d.coverage_percent}%</span></td>
-                        <td>{d.test_cases}</td>
-                        <td>{d.no_negative}</td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
+              <!-- ① Coverage: exact counting, no AI -->
+              {#if covPerDoc.length}
+                <section class="p2-section">
+                  <div class="p2-section-head">
+                    <h5>① ความครอบคลุมของ Test Case แยกตามเอกสาร SRS</h5>
+                    <span class="p2-source p2-source-count">ระบบนับเอง · ไม่ใช้ AI</span>
+                  </div>
+                  <p class="p2-hint">นับจากรหัสข้อกำหนดที่ Test Case ระบุไว้ในช่อง <code>Req No.</code> ถ้า Test Case ทดสอบเรื่องนั้นแต่ระบุรหัสอื่น ระบบจะยังนับว่าไม่มี</p>
+                  <table class="coverage-table">
+                    <thead>
+                      <tr><th>เอกสาร SRS</th><th>ข้อกำหนด</th><th>มี Test Case รองรับ</th><th>ครอบคลุม</th><th>จำนวน Test Case</th><th>มีแต่เคส Positive</th></tr>
+                    </thead>
+                    <tbody>
+                      {#each covPerDoc as d}
+                        <tr>
+                          <td>{shortDocName(d.source_doc)}</td>
+                          <td>{d.requirements}</td>
+                          <td>{d.covered}</td>
+                          <td><span class="cov-pill" class:cov-zero={d.coverage_percent === 0} class:cov-full={d.coverage_percent >= 90}>{d.coverage_percent}%</span></td>
+                          <td>{d.test_cases}</td>
+                          <td>{d.no_negative}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                  {#each covPerDoc.filter(d => docsWithoutTc.has(d.source_doc)) as d}
+                    <div class="p2-doc-missing">
+                      <span>📄 <strong>{shortDocName(d.source_doc)}</strong> ยังไม่มี Test Case เลย ({d.requirements} ข้อกำหนด)</span>
+                      <button type="button" class="btn-secondary-sm" on:click={() => navigateToOtherAgent('qa_doc_creation')}>สร้าง Test Case ใน QA Document Creation →</button>
+                    </div>
+                  {/each}
+                </section>
               {/if}
 
-              {#if alignResult.matched_elements && alignResult.matched_elements.length > 0}
-                <div class="matched-elements-box" style="margin-bottom: 14px;">
-                  <strong style="color: #34d399;">✅ Core Flow และองค์ประกอบที่ชัดเจนพร้อมทดสอบ ({alignResult.matched_elements.length}):</strong>
-                  <ul style="margin: 6px 0 0 0; padding-left: 20px; color: #cbd5e1; font-size: 13.5px;">
-                    {#each alignResult.matched_elements as m}
-                      <li>{m}</li>
+              <!-- ② Business flows: AI grouping -->
+              {#if alignFlows.length}
+                <section class="p2-section">
+                  <div class="p2-section-head">
+                    <h5>② Business Flow ที่ AI สรุปจากข้อกำหนด ({alignFlows.length} Flow)</h5>
+                    <span class="p2-source p2-source-ai">AI สรุป</span>
+                  </div>
+                  <p class="p2-hint">AI จัดกลุ่มข้อกำหนดที่ทำงานต่อเนื่องกันตามลำดับการใช้งาน ใช้เป็นลำดับในการเขียน Automate ได้ (ยังไม่ได้ตรวจกับระบบจริง)</p>
+                  <ul class="p2-flow-list">
+                    {#each alignFlows as f}
+                      <li>
+                        <strong>{f.name}</strong>
+                        {#if f.source_doc}<span class="issue-doc">{shortDocName(f.source_doc)}</span>{/if}
+                        {#if f.req_codes?.length}
+                          <div class="p2-flow-codes">{f.req_codes.join(' → ')}</div>
+                        {/if}
+                        {#if f.description}<div class="p2-flow-desc">{f.description}</div>{/if}
+                      </li>
                     {/each}
                   </ul>
-                </div>
+                </section>
               {/if}
 
-              <div class="align-issues">
-                <strong>⚠️ จุดต่าง / ช่องว่าง (Discrepancies / Gaps) ที่ควรระวัง ({alignResult.discrepancies?.length || 0}):</strong>
-                {#if alignResult.discrepancies && alignResult.discrepancies.length > 0}
+              <!-- ③ What the Test Cases still lack -->
+              <section class="p2-section">
+                <div class="p2-section-head">
+                  <h5>③ สิ่งที่ Test Case ยังขาด</h5>
+                </div>
+                {#if covTotals}
                   <div class="gap-filters">
-                    {#each [['all', 'ทั้งหมด'], ['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low'], ['coverage', 'ขาด Test Case'], ['analysis', 'จากการวิเคราะห์ AI']] as [k, label]}
-                      <button type="button" class="gap-filter" class:active={gapFilter === k} on:click={() => (gapFilter = k)}>{label}</button>
+                    {#each gapTabs as [k, label, n]}
+                      <button type="button" class="gap-filter" class:active={gapFilter === k} on:click={() => (gapFilter = k)}>{label} ({n})</button>
                     {/each}
                   </div>
+
+                  {#if gapFilter === 'uncovered'}
+                    <p class="p2-hint"><span class="p2-source p2-source-count">ระบบนับเอง</span> ข้อกำหนดที่ยังไม่มี Test Case ใดระบุรหัสไว้ (ไม่รวมเอกสารที่ยังไม่มี Test Case เลย ซึ่งสรุปไว้ในข้อ ①) — <strong>ควรเพิ่ม Test Case ก่อนเขียน Automate</strong></p>
+                    {#if uncoveredReqs.length}
+                      <ul class="gap-list">
+                        {#each uncoveredReqs as r}
+                          <li class="issue-item severity-{isNfrCode(r.req_code) ? 'medium' : 'high'}">
+                            <span class="issue-req">{r.req_code}</span>
+                            <span class="issue-doc">{shortDocName(r.source_doc)}</span>
+                            {r.title}
+                          </li>
+                        {/each}
+                      </ul>
+                    {:else}
+                      <p class="no-issue">✓ ข้อกำหนดในเอกสารที่มี Test Case แล้ว มี Test Case รองรับครบทุกข้อ</p>
+                    {/if}
+                  {:else if gapFilter === 'positive'}
+                    <p class="p2-hint"><span class="p2-source p2-source-count">ระบบนับเอง</span> มี Test Case แล้ว แต่ทุกเคสเป็น Positive (ยังไม่ทดสอบกรอกผิด / ค่าขอบเขต / การแจ้งเตือน Error) — ควรเพิ่มเคส Negative</p>
+                    {#if positiveOnlyReqs.length}
+                      <ul class="gap-list">
+                        {#each positiveOnlyReqs as r}
+                          <li class="issue-item severity-medium">
+                            <span class="issue-req">{r.req_code}</span>
+                            <span class="issue-doc">{shortDocName(r.source_doc)}</span>
+                            {r.title} <span class="p2-muted">— มี Positive {r.positive} เคส</span>
+                          </li>
+                        {/each}
+                      </ul>
+                    {:else}
+                      <p class="no-issue">✓ ทุกข้อกำหนดที่มี Test Case มีเคส Negative แล้ว</p>
+                    {/if}
+                  {:else if gapFilter === 'ai'}
+                    <p class="p2-hint"><span class="p2-source p2-source-ai">AI</span> อ่านข้อกำหนดเทียบกับหัวข้อ Test Case ที่มี แล้วชี้เงื่อนไข / Edge Case ที่ยังไม่ถูกทดสอบ ระดับความสำคัญ <strong>AI เป็นผู้ประเมิน</strong> — ควรตรวจทานก่อนเพิ่ม</p>
+                    {#if aiGaps.length}
+                      <ul class="gap-list">
+                        {#each aiGaps as g}
+                          <li class="issue-item severity-{g.severity?.toLowerCase() || 'medium'}">
+                            <span class="p2-sev p2-sev-{g.severity?.toLowerCase() || 'medium'}">{g.severity === 'High' ? 'สำคัญมาก' : g.severity === 'Low' ? 'สำคัญน้อย' : 'ปานกลาง'}</span>
+                            <span class="issue-req">{g.req_code}</span>
+                            {#if g.source_doc}<span class="issue-doc">{shortDocName(g.source_doc)}</span>{/if}
+                            {g.issue}
+                          </li>
+                        {/each}
+                      </ul>
+                    {:else}
+                      <p class="no-issue">✓ AI ไม่พบประเด็นเพิ่มเติม</p>
+                    {/if}
+                  {:else if gapFilter === 'orphan'}
+                    <p class="p2-hint"><span class="p2-source p2-source-count">ระบบนับเอง</span> Test Case ที่ระบุรหัสข้อกำหนดซึ่งไม่มีใน SRS ที่สกัดไว้ — อาจพิมพ์รหัสผิด หรือ SRS ยังไม่ได้สกัดข้อนั้น</p>
+                    <ul class="gap-list">
+                      {#each orphanGaps as g}
+                        <li class="issue-item severity-low">
+                          <span class="issue-req">{g.req_code}</span>
+                          {g.issue}
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
+                {:else if alignResult.discrepancies?.length}
+                  <!-- Older saved reports without coverage data -->
                   <ul class="gap-list">
-                    {#each alignGaps as issue}
+                    {#each alignResult.discrepancies as issue}
                       <li class="issue-item severity-{issue.severity?.toLowerCase() || 'low'}">
-                        <span class="issue-req">[{issue.req_code}]</span>
-                        {#if issue.source_doc}<span class="issue-doc">{issue.source_doc.replace(/_Internal_Signed|\.pdf$/g, '')}</span>{/if}
+                        <span class="issue-req">{issue.req_code}</span>
+                        {#if issue.source_doc}<span class="issue-doc">{shortDocName(issue.source_doc)}</span>{/if}
                         {issue.issue}
                       </li>
                     {/each}
                   </ul>
                 {:else}
-                  <p class="no-issue">✓ ไม่พบจุดขัดแย้ง! โครงสร้างและ Flow การทำงานสอดคล้องกับ Requirement</p>
+                  <p class="no-issue">✓ ไม่พบสิ่งที่ Test Case ยังขาด</p>
                 {/if}
-              </div>
+              </section>
 
+              <!-- Next steps, derived from the numbers above -->
               <div class="align-recommendation">
-                <p><strong>💡 แนวทางออกแบบ Test Case & การเล่นผ่าน MCP ใน Phase 3:</strong> {alignResult.recommendation}</p>
+                <p><strong>💡 ขั้นตอนถัดไป</strong></p>
+                {#if covTotals}
+                  <ol class="p2-steps">
+                    {#if docsWithoutTc.size}
+                      <li>สร้าง Test Case ของ {[...docsWithoutTc].map(shortDocName).join(', ')} ใน QA Document Creation แล้วกลับมากด "ตรวจใหม่อีกครั้ง"</li>
+                    {/if}
+                    {#if uncoveredReqs.length}
+                      <li>เพิ่ม Test Case ให้ข้อกำหนดที่ยังไม่มี {uncoveredReqs.length} ข้อ (ดูแท็บ "ยังไม่มี Test Case")</li>
+                    {/if}
+                    {#if positiveOnlyReqs.length}
+                      <li>เพิ่มเคส Negative ให้ {positiveOnlyReqs.length} ข้อกำหนดที่มีแต่เคส Positive</li>
+                    {/if}
+                    <li>ไป Phase 3 ดึง Test Case เข้ามา แล้วเขียน Automate ตามลำดับ Business Flow ในข้อ ②</li>
+                  </ol>
+                {:else}
+                  <p>{alignResult.recommendation}</p>
+                {/if}
               </div>
             </div>
           {/if}
@@ -2302,7 +2444,7 @@
                 class="btn-secondary-sm"
                 on:click={() => (activePhase = 2)}
               >
-                🔍 กลับไป Phase 2 เพื่อเทียบผล MCP กับ Flow & Gap Analysis
+                🔍 กลับไป Phase 2 เพื่อวิเคราะห์ใหม่โดยเทียบกับหน้าเว็บจริง
               </button>
             {/if}
             <button
@@ -4519,6 +4661,187 @@
 
   .align-recommendation strong {
     color: #7dd3fc;
+  }
+
+  /* Phase 2: coverage & flow — plain-language layout */
+  .phase2-explainer {
+    background: rgba(99, 102, 241, 0.06);
+    border: 1px solid rgba(99, 102, 241, 0.22);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin: 0 0 14px;
+    font-size: 13.5px;
+    color: #cbd5e1;
+    line-height: 1.6;
+  }
+
+  .phase2-explainer p {
+    margin: 0;
+  }
+
+  .phase2-explainer ol {
+    margin: 6px 0 6px;
+    padding-left: 22px;
+  }
+
+  .phase2-explainer code,
+  .p2-hint code {
+    background: rgba(15, 23, 42, 0.7);
+    border-radius: 4px;
+    padding: 0 5px;
+    font-size: 12px;
+    color: #c4b5fd;
+  }
+
+  .phase2-note {
+    color: #94a3b8;
+    font-size: 12.5px;
+  }
+
+  .p2-mode-tag {
+    font-size: 12px;
+    font-weight: 500;
+    color: #7dd3fc;
+    margin-left: 6px;
+  }
+
+  .p2-warn {
+    color: #fcd34d;
+    margin-top: 6px !important;
+  }
+
+  .p2-section {
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+  }
+
+  .p2-section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+  }
+
+  .p2-section-head h5 {
+    margin: 0;
+    font-size: 14px;
+    color: #f1f5f9;
+  }
+
+  .p2-source {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: 999px;
+    padding: 1px 9px;
+    margin-right: 4px;
+    white-space: nowrap;
+  }
+
+  .p2-source-count {
+    background: rgba(52, 211, 153, 0.14);
+    color: #6ee7b7;
+    border: 1px solid rgba(52, 211, 153, 0.35);
+  }
+
+  .p2-source-ai {
+    background: rgba(167, 139, 250, 0.14);
+    color: #c4b5fd;
+    border: 1px solid rgba(167, 139, 250, 0.35);
+  }
+
+  .p2-hint {
+    margin: 4px 0 10px;
+    font-size: 12.5px;
+    color: #94a3b8;
+    line-height: 1.55;
+  }
+
+  .p2-doc-missing {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    margin-top: 8px;
+    border-radius: 8px;
+    background: rgba(244, 63, 94, 0.08);
+    border: 1px solid rgba(244, 63, 94, 0.3);
+    font-size: 13px;
+    color: #fecdd3;
+  }
+
+  .p2-flow-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+    max-height: 420px;
+    overflow-y: auto;
+  }
+
+  .p2-flow-list li {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 13px;
+    color: #e2e8f0;
+  }
+
+  .p2-flow-codes {
+    margin-top: 4px;
+    font-family: monospace;
+    font-size: 12px;
+    color: #a5b4fc;
+    word-break: break-word;
+  }
+
+  .p2-flow-desc {
+    margin-top: 3px;
+    font-size: 12.5px;
+    color: #94a3b8;
+  }
+
+  .p2-muted {
+    color: #94a3b8;
+    font-size: 12px;
+  }
+
+  .p2-sev {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 4px;
+    padding: 1px 6px;
+    margin-right: 6px;
+  }
+
+  .p2-sev-high {
+    background: rgba(244, 63, 94, 0.25);
+    color: #fecdd3;
+  }
+
+  .p2-sev-medium {
+    background: rgba(245, 158, 11, 0.25);
+    color: #fde68a;
+  }
+
+  .p2-sev-low {
+    background: rgba(56, 189, 248, 0.22);
+    color: #bae6fd;
+  }
+
+  .p2-steps {
+    margin: 6px 0 0;
+    padding-left: 22px;
   }
 
   .result-header {
