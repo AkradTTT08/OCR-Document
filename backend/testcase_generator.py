@@ -464,7 +464,8 @@ def build_batch_prompt(*, prefix: str, module: dict, batch_ids: List[str], block
                        existing: Optional[Dict[str, List[str]]] = None,
                        planned: Optional[Dict[str, List[str]]] = None,
                        targets: Optional[Dict[str, int]] = None,
-                       uncovered: Optional[Dict[str, List[str]]] = None) -> str:
+                       uncovered: Optional[Dict[str, List[str]]] = None,
+                       required: Optional[Dict[str, List[str]]] = None) -> str:
     """Static prefix + the batch-specific material (menu, requirement passages, related rules)."""
     rule_ids = referenced_rules(blocks, batch_ids)
     req_text = "\n\n".join(
@@ -499,6 +500,16 @@ def build_batch_prompt(*, prefix: str, module: dict, batch_ids: List[str], block
                 note.append("Every planned condition already has a case: find further conditions in the SRS text "
                             "(more Negative, Boundary, status, role or direction cases) and test those.")
         note.append("Return only the NEW cases, plus a coverage_plan listing only the NEW conditions you add.")
+        parts.append("\n".join(note))
+    own_required = {rid: (required or {}).get(rid) for rid in batch_ids if (required or {}).get(rid)}
+    if own_required and not gap_fill:
+        note = ["# CONDITIONS A QA REVIEWER FOUND MISSING (mandatory)",
+                "A review of the previous version of this document found these conditions untested. "
+                "Add each one to coverage_plan for its requirement, copied as written, and write one case for each. "
+                "If the SRS text below contradicts a condition, follow the SRS and state that in the case's Remark."]
+        for rid, conds in own_required.items():
+            note.append(f"## {rid}")
+            note += [f"- {c}" for c in conds]
         parts.append("\n".join(note))
     parts += ["# SRS definitions of the requirements to test", req_text]
     if rule_text:
@@ -575,6 +586,7 @@ def generate_test_case_workbook(
     custom_prompt_section: str = "",
     learned_rules_section: str = "",
     structured_reqs: Optional[List[dict]] = None,
+    required_conditions: Optional[Dict[str, List[str]]] = None,
     fallback_context: str = "",
     updated_by: str = "QA Team",
     on_progress: Optional[Callable[[int, int, str], None]] = None,
@@ -589,7 +601,12 @@ def generate_test_case_workbook(
     batches are skipped and their requirements are reported as uncovered.
     `fallback_context` is only searched for passages of requirements the SRS lacks; it is
     never sent whole.
+    `required_conditions` ({req_id: [condition]}, e.g. gaps a reviewer selected in QA Automation
+    Phase 2) are shown only to the batch that holds that requirement and are added to its
+    coverage plan, so the top-up pass writes a case for any that are still missing.
     """
+    required_conditions = {str(k): [str(c) for c in v if str(c).strip()]
+                           for k, v in (required_conditions or {}).items() if v}
     budget_stopped = {"hit": False}
 
     def can_spend():
@@ -688,7 +705,8 @@ def generate_test_case_workbook(
             text = call_model(build_batch_prompt(prefix=prefix, module=modules[m_idx], batch_ids=batch_ids,
                                                  blocks=blocks, structured_reqs=structured_reqs,
                                                  gap_fill=gap, existing=existing, planned=plan,
-                                                 targets=targets, uncovered=todo if gap else None), 65536)
+                                                 targets=targets, uncovered=todo if gap else None,
+                                                 required=required_conditions), 65536)
             payload = parse_json_payload(text)
             return m_idx, _cases_from_payload(payload), _plan_from_payload(payload), gap
         except Exception as e:
@@ -730,6 +748,19 @@ def generate_test_case_workbook(
 
     # 2) Per-module batches
     run_jobs([(i, b, False) for i, m in enumerate(modules) for b in _chunks(m["req_ids"], BATCH_SIZE)])
+
+    # Reviewer-required conditions join the plan, and get marked covered when a written case names
+    # them, so the top-up pass below targets only the ones still missing.
+    for rid, conds in required_conditions.items():
+        known = plan.setdefault(rid, [])
+        known += [c for c in conds if match_condition(c, known) < 0]
+    for m_idx in cases_by_module:
+        for tc in cases_by_module[m_idx]:
+            rid = primary_id(tc)
+            if rid in required_conditions:
+                ci = match_condition(str(tc.get("Condition", "")), plan.get(rid, []))
+                if ci >= 0:
+                    covered_conds.setdefault(rid, set()).add(ci)
 
     # 2b) End-to-end business flows, one call per functional menu
     if flow_modules:

@@ -133,6 +133,25 @@ class TestGeneration(unittest.TestCase):
         self.assertEqual(vs_ids[:2], ["FR-VS-01", "FR-VS-01, BR-05"])   # SRS order kept after gap fill
         self.assertEqual(vs_ids.count("FR-VS-02"), 5)
 
+    def test_required_conditions_reach_only_their_batch_and_are_topped_up(self):
+        call, calls = self._fake_model()
+        cond = "ส่ง Ezybus ไม่สำเร็จ Mailbox ต้องไม่เปลี่ยน"
+        tg.generate_test_case_workbook(call_model=call, srs_texts=[SRS], project_name="TIFFA",
+                                       project_code="69E", doc_name="TC", today_str="11/12/2026",
+                                       required_conditions={"FR-VS-01": [cond], "FR-XX-99": ["ignored"]})
+        first = [p for p in calls if "# ===== THIS BATCH =====" in p and "# TOP-UP PASS" not in p
+                 and "# END-TO-END FLOW PASS" not in p]
+        vs_batch = next(p for p in first if "ONLY for these requirements: FR-VS-01" in p)
+        sa_batch = next(p for p in first if "ONLY for these requirements: FR-SA-01" in p)
+        self.assertIn("# CONDITIONS A QA REVIEWER FOUND MISSING", vs_batch)
+        self.assertIn(f"## FR-VS-01\n- {cond}", vs_batch)
+        self.assertNotIn(cond, sa_batch)
+        self.assertNotIn("ignored", "".join(calls))
+        # The fake model never writes the reviewer's condition, so the top-up pass must ask for it
+        topups = [p for p in calls if "# TOP-UP PASS" in p and "FR-VS-01: has" in p]
+        self.assertTrue(topups)
+        self.assertIn(f"- {cond}", topups[0])
+
     def test_thin_requirements_are_topped_up_to_their_plan(self):
         call, calls = self._fake_model(plan_size=6, first_pass_cases=2)
         data = tg.generate_test_case_workbook(call_model=call, srs_texts=[SRS], project_name="TIFFA",

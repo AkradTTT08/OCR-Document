@@ -198,6 +198,95 @@
   ];
   const shortDocName = (name) => String(name || '').replace(/_Internal_Signed|\.pdf$/gi, '');
 
+  // Pick AI suggestions to send to QA Document Creation as extra conditions for a new Test Case version.
+  // "srs_unclear" items need an answer from the BA first, so they cannot be sent.
+  let aiDocFilter = '';
+  let selectedAiGapKeys = new Set();
+  let includePositiveOnly = true;
+  let lastAlignResultRef = null;
+  $: if (alignResult !== lastAlignResultRef) {
+    lastAlignResultRef = alignResult;
+    selectedAiGapKeys = new Set();
+    aiDocFilter = '';
+  }
+  $: aiGapsIndexed = aiGaps.map((g, i) => ({ ...g, _key: `${g.source_doc}|${g.req_code}|${i}`, _sendable: g.kind !== 'srs_unclear' }));
+  $: aiGapDocs = [...new Set(aiGaps.map(g => g.source_doc).filter(Boolean))];
+  $: visibleAiGaps = aiGapsIndexed.filter(g => !aiDocFilter || g.source_doc === aiDocFilter);
+  $: selectedAiGaps = aiGapsIndexed.filter(g => selectedAiGapKeys.has(g._key));
+  $: selectedGapDocs = [...new Set(selectedAiGaps.map(g => g.source_doc))];
+  $: sendDoc = selectedGapDocs.length === 1 ? selectedGapDocs[0] : '';
+  $: sendPositiveOnly = sendDoc ? positiveOnlyReqs.filter(r => r.source_doc === sendDoc) : [];
+  $: sendDocName = sendDoc ? nextTestCaseDocName(sendDoc, covPerDoc) : '';
+
+  function toggleAiGap(key) {
+    const next = new Set(selectedAiGapKeys);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    selectedAiGapKeys = next;
+  }
+
+  function setVisibleAiGaps(on) {
+    const next = new Set(selectedAiGapKeys);
+    visibleAiGaps.filter(g => g._sendable).forEach(g => (on ? next.add(g._key) : next.delete(g._key)));
+    selectedAiGapKeys = next;
+  }
+
+  // "[KB] Test Case SEA e-Manifest V.3.md" -> "Test Case SEA e-Manifest V.4"
+  function nextTestCaseDocName(srsDoc, perDoc) {
+    const d = (perDoc || []).find(x => x.source_doc === srsDoc);
+    const names = (d?.tc_sources || []).map(n => String(n).replace(/^\[KB\]\s*/, '').replace(/\.(md|pdf|xlsx|docx)$/i, '').trim());
+    let best = null;
+    for (const n of names) {
+      const m = n.match(/^(.*?\bV\.?\s*)(\d+)$/i);
+      const v = m ? Number(m[2]) : 1;
+      if (!best || v > best.v) best = { n, v, m };
+    }
+    if (!best) return `Test Case ${shortDocName(srsDoc)} V.1`;
+    return best.m ? `${best.m[1]}${best.v + 1}` : `${best.n} V.2`;
+  }
+
+  function sendGapsToDocCreation() {
+    if (!sendDoc) {
+      toast('เลือกข้อแนะนำจากเอกสาร SRS เดียวกัน (Test Case สร้างทีละเอกสาร)', 'warning');
+      return;
+    }
+    if (!canOpenQaDocCreation) {
+      toast('บัญชีของคุณไม่มีสิทธิ์เข้าถึงเมนู QA Document Creation', 'warning');
+      return;
+    }
+    const required = {};
+    const add = (code, cond) => {
+      if (!code || code === '-' || !cond) return;
+      if (!required[code]) required[code] = [];
+      required[code].push(cond);
+    };
+    const findings = [];
+    selectedAiGaps.forEach(g => {
+      const cond = g.missing_condition || g.issue;
+      add(g.req_code, cond);
+      findings.push({ severity: g.severity || 'Medium', source: 'AI แนะนำ', req_code: g.req_code, issue: cond });
+    });
+    if (includePositiveOnly) {
+      sendPositiveOnly.forEach(r => {
+        const cond = `เพิ่มเคส Negative ของ "${r.title}": กรอกข้อมูลผิดรูปแบบ / ไม่ครบ / ค่าเกินขอบเขต และตรวจข้อความแจ้งเตือน Error ตามที่ SRS ระบุ`;
+        add(r.req_code, cond);
+        findings.push({ severity: 'Medium', source: 'มีแต่เคส Positive', req_code: r.req_code, issue: cond });
+      });
+    }
+    const payload = {
+      mode: 'phase2_gaps',
+      project_id: $selectedProjectStore?.id || $selectedProjectStore?.project_id,
+      project_name: $selectedProjectStore?.name || $selectedProjectStore?.project_name || 'Project',
+      doc_type: 'Test Case',
+      doc_name: sendDocName,
+      srs_filename: sendDoc,
+      required_conditions: required,
+      findings
+    };
+    qaRefinementFeedback.set(payload);
+    dispatch('navigate', { view: 'qa_doc_creation', feedback: payload });
+    toast(`ส่ง ${findings.length} เงื่อนไขไปยัง QA Document Creation แล้ว`, 'success');
+  }
+
   async function loadEcosystemStatus(projectId) {
     try {
       const res = await fetch(`/api/agent/ecosystem-status?project_id=${projectId}`);
@@ -1919,18 +2008,61 @@
                       <p class="no-issue">✓ ทุกข้อกำหนดที่มี Test Case มีเคส Negative แล้ว</p>
                     {/if}
                   {:else if gapFilter === 'ai'}
-                    <p class="p2-hint"><span class="p2-source p2-source-ai">AI</span> อ่านข้อกำหนดเทียบกับหัวข้อ Test Case ที่มี แล้วชี้เงื่อนไข / Edge Case ที่ยังไม่ถูกทดสอบ ระดับความสำคัญ <strong>AI เป็นผู้ประเมิน</strong> — ควรตรวจทานก่อนเพิ่ม</p>
+                    <p class="p2-hint"><span class="p2-source p2-source-ai">AI</span> อ่านข้อกำหนดเทียบกับ Test Case ที่มี แล้วชี้เงื่อนไข / Edge Case ที่ยังไม่ถูกทดสอบ ระดับความสำคัญ <strong>AI เป็นผู้ประเมิน และอาจผิดได้</strong> — ติ๊กเฉพาะข้อที่ตรวจแล้วว่าถูก แล้วกดส่งไปสร้าง Test Case ฉบับใหม่</p>
                     {#if aiGaps.length}
+                      {#if aiGapDocs.length > 1}
+                        <div class="gap-filters p2-doc-filters">
+                          <button type="button" class="gap-filter" class:active={!aiDocFilter} on:click={() => (aiDocFilter = '')}>ทุกเอกสาร ({aiGaps.length})</button>
+                          {#each aiGapDocs as d}
+                            <button type="button" class="gap-filter" class:active={aiDocFilter === d} on:click={() => (aiDocFilter = d)}>{shortDocName(d)} ({aiGaps.filter(g => g.source_doc === d).length})</button>
+                          {/each}
+                        </div>
+                      {/if}
+                      <div class="p2-select-tools">
+                        <button type="button" class="p2-link-btn" on:click={() => setVisibleAiGaps(true)}>เลือกทั้งหมดที่แสดง</button>
+                        <button type="button" class="p2-link-btn" on:click={() => setVisibleAiGaps(false)}>ล้างที่เลือก</button>
+                        <span class="p2-muted">เลือกแล้ว {selectedAiGaps.length} ข้อ</span>
+                      </div>
                       <ul class="gap-list">
-                        {#each aiGaps as g}
-                          <li class="issue-item severity-{g.severity?.toLowerCase() || 'medium'}">
-                            <span class="p2-sev p2-sev-{g.severity?.toLowerCase() || 'medium'}">{g.severity === 'High' ? 'สำคัญมาก' : g.severity === 'Low' ? 'สำคัญน้อย' : 'ปานกลาง'}</span>
-                            <span class="issue-req">{g.req_code}</span>
-                            {#if g.source_doc}<span class="issue-doc">{shortDocName(g.source_doc)}</span>{/if}
-                            {g.issue}
+                        {#each visibleAiGaps as g (g._key)}
+                          <li class="issue-item severity-{g.severity?.toLowerCase() || 'medium'} p2-pick" class:p2-picked={selectedAiGapKeys.has(g._key)}>
+                            <label class="p2-pick-row">
+                              <input type="checkbox" checked={selectedAiGapKeys.has(g._key)} disabled={!g._sendable} on:change={() => toggleAiGap(g._key)} aria-label="เลือกข้อแนะนำ {g.req_code}" />
+                              <span>
+                                <span class="p2-sev p2-sev-{g.severity?.toLowerCase() || 'medium'}">{g.severity === 'High' ? 'สำคัญมาก' : g.severity === 'Low' ? 'สำคัญน้อย' : 'ปานกลาง'}</span>
+                                {#if !g._sendable}<span class="p2-ask-ba">SRS ไม่ชัด ต้องถาม BA</span>{/if}
+                                <span class="issue-req">{g.req_code}</span>
+                                {#if g.source_doc}<span class="issue-doc">{shortDocName(g.source_doc)}</span>{/if}
+                                {g.issue}
+                                {#if g.missing_condition}
+                                  <span class="p2-cond">เงื่อนไขที่จะเพิ่ม: {g.missing_condition}</span>
+                                {/if}
+                              </span>
+                            </label>
                           </li>
                         {/each}
                       </ul>
+                      {#if selectedAiGaps.length}
+                        <div class="p2-send-bar" transition:slide>
+                          {#if selectedGapDocs.length > 1}
+                            <p class="p2-send-warn">เลือกมาจาก {selectedGapDocs.length} เอกสาร — Test Case สร้างทีละ SRS ให้เลือกเฉพาะเอกสารเดียว</p>
+                          {:else}
+                            <p>
+                              จะเปิด QA Document Creation เพื่อสร้าง <strong>{sendDocName}</strong> จาก {shortDocName(sendDoc)} ทั้งชุด
+                              และสั่งให้เขียน Test Case เพิ่มตาม {selectedAiGaps.length} เงื่อนไขที่เลือก (ส่งให้เฉพาะข้อกำหนดที่เกี่ยวข้อง) ยังไม่เริ่มสร้างจนกว่าจะกดยืนยันที่หน้านั้น
+                            </p>
+                            {#if sendPositiveOnly.length}
+                              <label class="p2-pick-row p2-send-opt">
+                                <input type="checkbox" bind:checked={includePositiveOnly} />
+                                <span>เพิ่มเคส Negative ให้ {sendPositiveOnly.length} ข้อกำหนดของเอกสารนี้ที่มีแต่เคส Positive ด้วย</span>
+                              </label>
+                            {/if}
+                            <button type="button" class="btn-primary-action" on:click={sendGapsToDocCreation} disabled={!canOpenQaDocCreation}>
+                              ส่งไปสร้าง Test Case ฉบับใหม่ →
+                            </button>
+                          {/if}
+                        </div>
+                      {/if}
                     {:else}
                       <p class="no-issue">✓ AI ไม่พบประเด็นเพิ่มเติม</p>
                     {/if}
@@ -1974,6 +2106,9 @@
                     {/if}
                     {#if positiveOnlyReqs.length}
                       <li>เพิ่มเคส Negative ให้ {positiveOnlyReqs.length} ข้อกำหนดที่มีแต่เคส Positive</li>
+                    {/if}
+                    {#if aiGaps.length}
+                      <li>ตรวจข้อแนะนำในแท็บ "AI แนะนำให้เพิ่ม" ติ๊กข้อที่ถูก แล้วกด "ส่งไปสร้าง Test Case ฉบับใหม่"</li>
                     {/if}
                     <li>ไป Phase 3 ดึง Test Case เข้ามา แล้วเขียน Automate ตามลำดับ Business Flow ในข้อ ②</li>
                   </ol>
@@ -4837,6 +4972,94 @@
   .p2-sev-low {
     background: rgba(56, 189, 248, 0.22);
     color: #bae6fd;
+  }
+
+  .p2-doc-filters {
+    margin-top: 4px;
+  }
+
+  .p2-select-tools {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 6px 0;
+  }
+
+  .p2-link-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    color: #a5b4fc;
+    font-size: 12.5px;
+    cursor: pointer;
+    text-decoration: underline;
+  }
+
+  .p2-pick-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+  }
+
+  .p2-pick-row input[type="checkbox"] {
+    margin-top: 3px;
+    flex-shrink: 0;
+    accent-color: #818cf8;
+  }
+
+  .p2-pick-row input[type="checkbox"]:disabled {
+    cursor: not-allowed;
+  }
+
+  .p2-picked {
+    background: rgba(99, 102, 241, 0.12);
+  }
+
+  .p2-cond {
+    display: block;
+    margin-top: 4px;
+    font-size: 12.5px;
+    color: #c7d2fe;
+  }
+
+  .p2-ask-ba {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    border-radius: 4px;
+    padding: 1px 6px;
+    margin-right: 6px;
+    background: rgba(148, 163, 184, 0.25);
+    color: #e2e8f0;
+  }
+
+  .p2-send-bar {
+    position: sticky;
+    bottom: 0;
+    margin-top: 10px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid rgba(129, 140, 248, 0.45);
+    background: rgba(30, 27, 75, 0.95);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+    color: #e2e8f0;
+  }
+
+  .p2-send-bar p {
+    margin: 0;
+  }
+
+  .p2-send-warn {
+    color: #fde68a;
+  }
+
+  .p2-send-opt {
+    font-size: 12.5px;
   }
 
   .p2-steps {

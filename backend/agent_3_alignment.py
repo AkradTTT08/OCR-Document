@@ -25,7 +25,8 @@ def _extract_json_object(raw_text: str) -> dict:
 
 ALIGN_BATCH_SIZE = 25       # requirements per model call
 ALIGN_MAX_WORKERS = 4
-TC_TITLES_PER_REQ = 8
+TC_TITLES_PER_REQ = 40      # every test case of a requirement, so the reviewer does not flag cases that exist
+TC_EXPECTED_CHARS = 110
 _NFR_RE = re.compile(r"^NFR", re.I)
 _CODE_RE = re.compile(r"\b(?:FR|NFR|IF|REQ|UR|SR)(?:[-_]?[A-Z]{1,8})?[-_]?\d{1,4}\b")
 _NAME_STOP = {"test", "case", "cases", "srs", "pdf", "md", "xlsx", "docx", "internal", "signed", "manifest",
@@ -63,7 +64,7 @@ def _load_test_cases(project_id: str) -> list:
     try:
         cur = conn.cursor()
         try:
-            cur.execute("""SELECT tc_id, req_code, module, title, tc_type, source_doc FROM qa_automation_testcases
+            cur.execute("""SELECT tc_id, req_code, module, title, tc_type, source_doc, expected_result FROM qa_automation_testcases
                            WHERE project_id = %s::uuid ORDER BY tc_id""", (project_id,))
             rows = cur.fetchall()
         except Exception:
@@ -75,16 +76,19 @@ def _load_test_cases(project_id: str) -> list:
             ok, res = get_or_extract_project_test_cases(project_id, force_refresh=False)
             if ok and isinstance(res, dict):
                 return [{"tc_id": t.get("tc_id"), "req_code": t.get("req_code") or "", "module": t.get("module") or "",
-                         "title": t.get("title") or "", "type": t.get("type") or "", "source_doc": t.get("source_doc") or ""}
+                         "title": t.get("title") or "", "type": t.get("type") or "", "source_doc": t.get("source_doc") or "",
+                         "expected": t.get("expected_result") or ""}
                         for t in res.get("test_cases", [])]
             return [{"tc_id": r[0], "req_code": r[1] or "", "module": r[2] or "", "title": r[3] or "",
-                     "type": r[4] or "", "source_doc": r[5] or ""} for r in rows]
+                     "type": r[4] or "", "source_doc": r[5] or "", "expected": r[6] or ""} for r in rows]
         cur.execute("""SELECT original_filename, full_markdown_content FROM documents
                        WHERE project_id = %s::uuid AND (status = 'Active' OR status IS NULL)
                          AND (doc_category ILIKE '%%test%%' OR original_filename ILIKE '%%test%%case%%')""", (project_id,))
         cases = []
         for fname, md in cur.fetchall():
             cases += parse_test_case_tables(md or "", fname)
+        for c in cases:
+            c.setdefault("expected", c.get("expected_result") or "")
         return cases
     finally:
         conn.close()
@@ -99,7 +103,7 @@ def compute_test_coverage(reqs: list, test_cases: list) -> dict:
     by_code = {}
     for i, r in enumerate(reqs):
         by_code.setdefault(r["req_code"], []).append(i)
-    stats = [{"tc_ids": [], "titles": [], "positive": 0, "negative": 0, "e2e": 0} for _ in reqs]
+    stats = [{"tc_ids": [], "titles": [], "positive": 0, "negative": 0, "e2e": 0, "sources": set()} for _ in reqs]
     orphans = []
     for tc in test_cases:
         codes = list(dict.fromkeys(_CODE_RE.findall(str(tc.get("req_code") or ""))))
@@ -115,8 +119,12 @@ def compute_test_coverage(reqs: list, test_cases: list) -> dict:
             for i in idxs:
                 st = stats[i]
                 st["tc_ids"].append(tc.get("tc_id"))
+                if tc.get("source_doc"):
+                    st["sources"].add(str(tc["source_doc"]))
                 if len(st["titles"]) < TC_TITLES_PER_REQ:
-                    st["titles"].append(f"{tc.get('tc_id')} [{tc.get('type') or '-'}] {str(tc.get('title') or '')[:90]}")
+                    exp = re.sub(r"\s+", " ", str(tc.get("expected") or "")).strip()[:TC_EXPECTED_CHARS]
+                    st["titles"].append(f"{tc.get('tc_id')} [{tc.get('type') or '-'}] {str(tc.get('title') or '')[:90]}"
+                                        + (f" => {exp}" if exp else ""))
                 t = str(tc.get("type") or "").lower()
                 st["negative" if ("neg" in t or "boundary" in t or "valid" in t) else "positive"] += 1
                 if "e2e" in str(tc.get("tc_id") or "").lower() or "end-to-end" in str(tc.get("module") or "").lower():
@@ -128,9 +136,10 @@ def compute_test_coverage(reqs: list, test_cases: list) -> dict:
     per_doc, gaps = {}, []
     for r, st in zip(reqs, stats):
         d = per_doc.setdefault(r["source_doc"], {"source_doc": r["source_doc"], "requirements": 0, "covered": 0,
-                                                 "test_cases": set(), "no_negative": 0})
+                                                 "test_cases": set(), "no_negative": 0, "tc_sources": set()})
         d["requirements"] += 1
         d["test_cases"].update(st["tc_ids"])
+        d["tc_sources"].update(st["sources"])
         n = len(st["tc_ids"])
         is_nfr = bool(_NFR_RE.match(r["req_code"]))
         if n:
@@ -149,6 +158,7 @@ def compute_test_coverage(reqs: list, test_cases: list) -> dict:
     docs = []
     for d in per_doc.values():
         d["test_cases"] = len(d["test_cases"])
+        d["tc_sources"] = sorted(d["tc_sources"])   # Test Case documents that cover this SRS
         d["coverage_percent"] = round(d["covered"] / d["requirements"] * 100) if d["requirements"] else 0
         docs.append(d)
     covered = sum(1 for st in stats if st["tc_ids"])
@@ -266,12 +276,17 @@ def run_alignment_analysis(project_id: str, web_state_file: str = None):
                               "steps": r["steps"], "expected_results": r["expected_results"],
                               "existing_test_cases": pr["test_cases"], "test_case_samples": titles[i]})
             prompt = f"""คุณคือ Senior QA Test Analyst ทำ STLC Test Analysis (Flow & Gap) ของเอกสาร "{doc}"
-ข้อมูลแต่ละข้อมี existing_test_cases (จำนวน Test Case ที่มีอยู่จริงในเอกสาร Test Case ของโครงการ) และ test_case_samples (ตัวอย่างหัวข้อ)
+ข้อมูลแต่ละข้อมี existing_test_cases (จำนวน Test Case ที่มีอยู่จริงในเอกสาร Test Case ของโครงการ)
+และ test_case_samples (Test Case ทุกข้อของ Requirement นั้น: รหัส [ประเภท] หัวข้อ => ผลที่คาดหวังโดยย่อ)
 งาน:
 1. flows: ระบุ Business Flow หลักที่ Requirement ชุดนี้ประกอบกัน เรียงลำดับรหัสข้อกำหนดตามลำดับการทำงานจริง
 2. discrepancies: ระบุเฉพาะปัญหาที่เจาะจงและตรวจสอบได้จากเนื้อหา เช่น เงื่อนไข/ค่าขอบเขตที่คลุมเครือหรือขัดกัน,
    ขั้นตอนที่ขาดหาย, Edge Case หรือ Business Rule ที่ Test Case ที่มีอยู่ยังไม่ครอบคลุม (ดูจาก test_case_samples)
    ห้ามรายงานเรื่อง "ยังไม่มี Test Case" (ระบบตรวจแล้ว) ห้ามเขียนข้อความกว้างๆ ที่ใช้ได้กับทุกข้อ
+   ก่อนรายงานเงื่อนไขที่ขาด ให้อ่าน test_case_samples ทุกข้อก่อน ถ้ามี Test Case ที่ทดสอบเงื่อนไขนั้นแล้ว (แม้ใช้คำต่างกัน) ห้ามรายงาน
+   ห้ามคิดฟีเจอร์ที่ข้อกำหนดไม่ได้เขียนไว้ (เช่น การทำงานแบบหลายรายการพร้อมกัน ถ้า SRS ไม่ได้ระบุ)
+   kind: "missing_test" = SRS เขียนชัดแต่ยังไม่มี Test Case ทดสอบ / "srs_unclear" = ข้อกำหนดคลุมเครือหรือขัดกัน ต้องถาม BA ก่อน
+   missing_condition: เฉพาะ kind = missing_test ให้เขียนเงื่อนไขที่ต้องทดสอบเพิ่มเป็นประโยคเดียวที่นำไปเขียน Test Case ได้ทันที
 ตอบภาษาไทย คงรหัส/ชื่อปุ่ม/ฟิลด์ตามจริง
 {diagram}{web_section}
 
@@ -280,7 +295,8 @@ def run_alignment_analysis(project_id: str, web_state_file: str = None):
 
 ตอบกลับเป็น JSON เท่านั้น:
 {{"flows": [{{"name": "ชื่อ Flow", "req_codes": ["FR-..."], "description": "ลำดับการทำงานโดยย่อ"}}],
-  "discrepancies": [{{"req_code": "รหัสจากรายการด้านบน", "issue": "ปัญหาที่เจาะจง และ Test Case ที่ควรเพิ่ม", "severity": "High | Medium | Low"}}]}}
+  "discrepancies": [{{"req_code": "รหัสจากรายการด้านบน", "issue": "ปัญหาที่เจาะจง และ Test Case ที่ควรเพิ่ม", "severity": "High | Medium | Low",
+                         "kind": "missing_test | srs_unclear", "missing_condition": "เงื่อนไขที่ต้องทดสอบเพิ่ม"}}]}}
 """
             try:
                 text, usage = call_gemini(prompt, model_name=model_name)
@@ -316,7 +332,9 @@ def run_alignment_analysis(project_id: str, web_state_file: str = None):
                     code = str(g.get("req_code") or "").strip()
                     ai_gaps.append({"req_code": code if code in valid else (code or "-"), "source_doc": doc,
                                     "category": "analysis", "severity": sev if sev in ("High", "Medium", "Low") else "Medium",
-                                    "issue": str(g["issue"])[:600]})
+                                    "issue": str(g["issue"])[:600],
+                                    "kind": "srs_unclear" if str(g.get("kind") or "").strip() == "srs_unclear" else "missing_test",
+                                    "missing_condition": str(g.get("missing_condition") or "").strip()[:400]})
 
         t = cov["totals"]
         sev_rank = {"High": 0, "Medium": 1, "Low": 2}

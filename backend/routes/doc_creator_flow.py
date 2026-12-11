@@ -21,6 +21,26 @@ bp = Blueprint('doc_creator_flow', __name__)
 from core.config import BASE_DIR, UPLOAD_FOLDER, WIREFRAMES_FOLDER
 from core.auth import get_request_user
 
+MAX_REQUIRED_REQS = 300
+MAX_CONDITIONS_PER_REQ = 20
+MAX_CONDITION_CHARS = 600
+
+
+def _clean_required_conditions(raw) -> dict:
+    """{req_code: [condition, ...]} from QA Automation Phase 2, bounded and stripped of non-text."""
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for code, conds in list(raw.items())[:MAX_REQUIRED_REQS]:
+        code = str(code or '').strip()[:40]
+        if not code or not isinstance(conds, list):
+            continue
+        items = [str(c).strip()[:MAX_CONDITION_CHARS] for c in conds if isinstance(c, str) and str(c).strip()]
+        if items:
+            cleaned[code] = items[:MAX_CONDITIONS_PER_REQ]
+    return cleaned
+
+
 @bp.route('/api/agent/create_document', methods=['POST'])
 def create_document():
     data = request.json
@@ -34,7 +54,8 @@ def create_document():
     source_doc_id = data.get('source_doc_id') or None
     group_name = data.get('group_name', '')
     group_type = data.get('group_type', '')
-    
+    required_conditions = _clean_required_conditions(data.get('required_conditions'))
+
     doc_name = str(doc_name or '').strip()
     if not all([project_id, doc_type, doc_name]):
         return jsonify({'error': 'Missing required fields (project_id, doc_type, doc_name)'}), 400
@@ -102,7 +123,8 @@ def create_document():
         thread = threading.Thread(
             target=create_qa_document_async, 
             args=(gen_id, project_id, doc_type, doc_name, skill_id, reference_document_id, custom_prompt, source_markdown),
-            kwargs={'username': req_user, 'source_doc_id': source_doc_id}
+            kwargs={'username': req_user, 'source_doc_id': source_doc_id,
+                    'required_conditions': required_conditions}
         )
         thread.daemon = True
         thread.start()

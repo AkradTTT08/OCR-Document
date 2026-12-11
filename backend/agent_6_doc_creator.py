@@ -1981,7 +1981,7 @@ class _ProgressCreep:
         return False
 
 
-def create_qa_document_async(gen_id: str, project_id: str, doc_type: str, doc_name: str, skill_id, reference_document_id=None, custom_prompt: str = "", source_markdown: str = "", username: str = None, source_doc_id: str = None):
+def create_qa_document_async(gen_id: str, project_id: str, doc_type: str, doc_name: str, skill_id, reference_document_id=None, custom_prompt: str = "", source_markdown: str = "", username: str = None, source_doc_id: str = None, required_conditions: dict = None):
     """
     Async background version of QA Document Creator that generates Excel, PDF, and Markdown.
     Automatically synthesizes knowledge across ALL project menus (KB, Requirements, Diagrams, QA Consult, Exit Criteria),
@@ -2345,6 +2345,7 @@ You MUST analyze, cross-reference, and synthesize ALL provided Project Knowledge
                     custom_prompt_section=custom_prompt_section,
                     learned_rules_section=learned_rules_section,
                     structured_reqs=tc_structured,
+                    required_conditions=required_conditions or {},
                     fallback_context=(primary_ref_context or "") + (all_docs_section or ""),
                     on_progress=lambda done, total, msg: set_generation_progress(
                         gen_id, 12 + int(73 * done / max(total, 1)), msg),

@@ -41,6 +41,21 @@
   let sourceDocId = null;
   let showFindingsDrawer = false;
 
+  // QA Automation Phase 2 hand-off: conditions a reviewer picked, per requirement code.
+  // Sent as required_conditions so each one reaches only the batch that writes that requirement.
+  let requiredConditions = {};
+  let pendingKbFilename = "";
+  let pendingKbProjectId = null;
+  let kbDocsProjectId = null;
+  // Plain variable, not $: - requiredConditions is set from inside another reactive block,
+  // where a dependent $: statement would not re-run in the same update.
+  let requiredConditionCount = 0;
+  function setRequiredConditions(value) {
+    requiredConditions = value || {};
+    requiredConditionCount = Object.values(requiredConditions).reduce((n, list) => n + (Array.isArray(list) ? list.length : 0), 0);
+  }
+  $: isPhase2Handoff = activeFeedback?.mode === 'phase2_gaps';
+
   $: {
     if ($qaRefinementFeedback && $qaRefinementFeedback !== activeFeedback) {
       activeFeedback = $qaRefinementFeedback;
@@ -48,8 +63,60 @@
     }
   }
 
+  function selectFeedbackProject(fb) {
+    if (fb.project_id && (!$selectedProjectStore || ($selectedProjectStore.id !== fb.project_id && $selectedProjectStore.project_id !== fb.project_id))) {
+      const targetProj = projects.find(p => String(p.id || p.project_id) === String(fb.project_id) || (p.project_code && fb.project_code && p.project_code === fb.project_code));
+      if (targetProj) {
+        selectedProjectStore.set(targetProj);
+      }
+    }
+  }
+
+  function applyPhase2Gaps(fb) {
+    isFormCollapsed = false;
+    selectFeedbackProject(fb);
+    docType = 'Test Case';
+    docName = fb.doc_name || '';
+    sourceGroupName = "";
+    sourceGroupType = "";
+    sourceRawMarkdown = "";
+    sourceDocId = null;
+    selectedSkillIds = [];
+    selectedKbDocIds = [];
+    customPrompt = "";
+    setRequiredConditions(fb.required_conditions);
+    pendingKbFilename = fb.srs_filename || "";
+    pendingKbProjectId = String(fb.project_id || "");
+    showOptionalSettings = true;
+    showFindingsDrawer = true;
+    refinementDirectives = [
+      `[QA Automation Phase 2 - เพิ่มเงื่อนไขที่ QA ตรวจแล้วว่ายังไม่มี Test Case]`,
+      `สร้าง Test Case ฉบับใหม่ให้ครบทุกข้อกำหนดของ SRS ที่เลือกตามมาตรฐานเดิม`,
+      `เงื่อนไขที่ QA เลือกเพิ่มจะแนบไว้ในหัวข้อ "CONDITIONS A QA REVIEWER FOUND MISSING" ของข้อกำหนดที่เกี่ยวข้อง ให้เขียน Test Case แยกหนึ่งเคสต่อหนึ่งเงื่อนไข`
+    ].join('\n');
+    toast(`รับ ${requiredConditionCount} เงื่อนไขจาก Phase 2 แล้ว ตรวจชื่อเอกสารแล้วกดสร้าง`, 'info', 4500);
+  }
+
+  // Select the SRS as the reference document once this project's KB list has loaded,
+  // so the new Test Case version is generated from that SRS only.
+  $: if (pendingKbFilename && kbDocsProjectId && kbDocsProjectId === pendingKbProjectId) {
+    const match = kbDocuments.find(d => (d.original_filename || d.name) === pendingKbFilename);
+    if (match) {
+      selectedKbDocIds = [String(match.doc_id || match.id)];
+    } else {
+      toast(`ไม่พบ ${pendingKbFilename} ในคลังเอกสาร กรุณาเลือก SRS ในช่องเอกสารอ้างอิงเอง`, 'warning', 6000);
+    }
+    pendingKbFilename = "";
+  }
+
   function applyRefinementFeedback(fb) {
     if (!fb) return;
+    if (fb.mode === 'phase2_gaps') {
+      applyPhase2Gaps(fb);
+      return;
+    }
+    setRequiredConditions({});
+    pendingKbFilename = "";
     isFormCollapsed = false;
     
     // 1. Select project if provided
@@ -184,6 +251,8 @@
     sourceRawMarkdown = "";
     sourceDocId = null;
     refinementDirectives = "";
+    setRequiredConditions({});
+    pendingKbFilename = "";
     qaRefinementFeedback.set(null);
     toast('ยกเลิกโหมดปรับปรุงเอกสารแล้ว', 'info');
   }
@@ -373,6 +442,7 @@
       const data = await res.json();
       if (data.success) {
         kbDocuments = data.documents || [];
+        kbDocsProjectId = String(projectId);
       } else {
         kbDocuments = [];
       }
@@ -560,6 +630,12 @@
       return;
     }
 
+    if (requiredConditionCount && selectedKbDocIds.length === 0) {
+      toast('เลือก SRS ในช่องเอกสารอ้างอิงก่อน เพื่อสร้าง Test Case เฉพาะเอกสารนั้น', 'warning', 5000);
+      showOptionalSettings = true;
+      return;
+    }
+
     isGenerating = true;
     try {
       const resolvedGroupName = sourceGroupName || ($activeSidebarGroup && $activeSidebarGroup.group_name) || "";
@@ -585,7 +661,8 @@
         source_doc_id: sourceDocId,
         group_name: resolvedGroupName,
         group_type: resolvedGroupType,
-        username: currentUsername
+        username: currentUsername,
+        required_conditions: requiredConditionCount ? requiredConditions : undefined
       };
 
       const headers = { 'Content-Type': 'application/json' };
@@ -959,11 +1036,11 @@
             <div class="refinement-banner-header">
               <div class="refinement-badge">
                 <span class="pulse-dot" aria-hidden="true"></span>
-                <span>โหมดปรับปรุงเอกสารตามผลตรวจ QA Consult (ล็อกคำสั่งแก้ไขอัตโนมัติ)</span>
+                <span>{isPhase2Handoff ? 'สร้าง Test Case ฉบับใหม่ + เงื่อนไขที่เลือกจาก QA Automation Phase 2' : 'โหมดปรับปรุงเอกสารตามผลตรวจ QA Consult (ล็อกคำสั่งแก้ไขอัตโนมัติ)'}</span>
               </div>
               <div class="refinement-actions">
                 <button type="button" class="btn-findings-toggle" on:click={() => showFindingsDrawer = !showFindingsDrawer}>
-                  {showFindingsDrawer ? 'ซ่อนรายการประเด็น' : `ดูประเด็นข้อผิดพลาด (${activeFeedback.findings?.length || 0} ข้อ)`}
+                  {showFindingsDrawer ? 'ซ่อนรายการประเด็น' : isPhase2Handoff ? `ดูเงื่อนไขที่จะเพิ่ม (${activeFeedback.findings?.length || 0} ข้อ)` : `ดูประเด็นข้อผิดพลาด (${activeFeedback.findings?.length || 0} ข้อ)`}
                 </button>
                 <button type="button" class="btn-clear-refine" on:click={clearRefinementMode}>
                   ยกเลิกโหมดนี้
@@ -972,6 +1049,10 @@
             </div>
             
             <div class="refinement-banner-body">
+              {#if isPhase2Handoff}
+                <div class="refinement-info-chip"><strong>สร้างจาก SRS:</strong> {activeFeedback.srs_filename}</div>
+                <div class="refinement-info-chip"><strong>เงื่อนไขที่เพิ่ม:</strong> {requiredConditionCount} ข้อ ใน {Object.keys(requiredConditions).length} ข้อกำหนด</div>
+              {:else}
               <div class="refinement-info-chip"><strong>เอกสารเดิม:</strong> {activeFeedback.source_filename || activeFeedback.doc_name}</div>
               <div class="refinement-info-chip"><strong>ประเภท:</strong> {activeFeedback.doc_type}</div>
               {#if activeFeedback.exit_criteria_eval}
@@ -982,12 +1063,28 @@
                   </span>
                 </div>
               {/if}
+              {/if}
             </div>
+            {#if isPhase2Handoff}
+              <p class="phase2-handoff-note">ระบบจะสร้าง Test Case ทั้งชุดจาก SRS นี้ใหม่ (ใช้ AI เท่ากับการสร้างปกติ) และส่งแต่ละเงื่อนไขให้เฉพาะข้อกำหนดที่เกี่ยวข้อง ถ้า SRS ขัดกับเงื่อนไข AI จะยึด SRS และบันทึกไว้ในช่อง Remark</p>
+            {/if}
 
             {#if showFindingsDrawer && activeFeedback.findings && activeFeedback.findings.length > 0}
               <div class="findings-drawer" transition:slide>
-                <div class="findings-drawer-title">รายการข้อบกพร่องที่ระบบล็อกไว้เพื่อแก้ไขในรอบนี้ ({activeFeedback.findings.length} ข้อ):</div>
+                <div class="findings-drawer-title">{isPhase2Handoff ? `เงื่อนไขที่จะเพิ่มในฉบับนี้ (${activeFeedback.findings.length} ข้อ):` : `รายการข้อบกพร่องที่ระบบล็อกไว้เพื่อแก้ไขในรอบนี้ (${activeFeedback.findings.length} ข้อ):`}</div>
                 <div class="findings-mini-list">
+                  {#if isPhase2Handoff}
+                    {#each activeFeedback.findings as f, i}
+                      <div class="finding-mini-card sev-{(f.severity || 'medium').toLowerCase()}">
+                        <div class="f-top">
+                          <span class="f-num">#{i+1}</span>
+                          <span class="f-type">[{f.req_code}]</span>
+                          <span class="f-issue">{f.issue}</span>
+                          <span class="f-sev sev-pill-{(f.severity || 'medium').toLowerCase()}">{f.source}</span>
+                        </div>
+                      </div>
+                    {/each}
+                  {:else}
                   {#each activeFeedback.findings as f, i}
                     <div class="finding-mini-card sev-{(f.severity || 'medium').toLowerCase()}">
                       <div class="f-top">
@@ -1004,6 +1101,7 @@
                       {/if}
                     </div>
                   {/each}
+                  {/if}
                 </div>
               </div>
             {/if}
@@ -2965,6 +3063,12 @@
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
+    font-size: 12.5px;
+    color: #cbd5e1;
+  }
+
+  .phase2-handoff-note {
+    margin: 8px 0 0;
     font-size: 12.5px;
     color: #cbd5e1;
   }
