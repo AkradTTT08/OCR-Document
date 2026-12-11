@@ -4,6 +4,7 @@ import re
 import json
 import logging
 import shutil
+import uuid
 from gemini_utils import call_gemini, get_actual_model_for_usage
 from dotenv import load_dotenv
 
@@ -49,6 +50,10 @@ _SAFE_SUBPROCESS_ENV_KEYS = (
     "TERM",
     "LANG",
     "LC_ALL",
+    # Test-account values for generated specs (spectra_auth.ts); never backend secrets
+    "SPECTRA_TEST_BASE_URL",
+    "SPECTRA_TEST_USERNAME",
+    "SPECTRA_TEST_PASSWORD",
 )
 
 
@@ -157,6 +162,8 @@ export default defineConfig({
 def _build_playwright_command(tests_dir: str, clean_rel: str):
     """
     Build a shell=False argument list to invoke Playwright safely without cmd.exe shell parsing.
+    No "--" before the file: Playwright then ignores the file filter and runs every spec in the
+    folder. clean_rel cannot start with "-" (_resolve_test_file), so it cannot be read as a flag.
     Prefers direct `node <cli.js>` invocation when available to bypass Windows .cmd wrappers.
     """
     node_bin = shutil.which("node")
@@ -166,7 +173,7 @@ def _build_playwright_command(tests_dir: str, clean_rel: str):
     ):
         cli_js = os.path.join(tests_dir, rel_cli)
         if node_bin and os.path.isfile(cli_js):
-            return [node_bin, cli_js, "test", "--reporter=list", "--", clean_rel]
+            return [node_bin, cli_js, "test", "--reporter=list,json", clean_rel]
 
     local_pw_bin = os.path.join(
         tests_dir,
@@ -175,24 +182,127 @@ def _build_playwright_command(tests_dir: str, clean_rel: str):
         "playwright.cmd" if os.name == "nt" else "playwright",
     )
     if os.path.isfile(local_pw_bin):
-        return [local_pw_bin, "test", "--reporter=list", "--", clean_rel]
+        return [local_pw_bin, "test", "--reporter=list,json", clean_rel]
     return None
+
+
+# ---------------------------------------------------------------------------
+# Per-test results: read from Playwright's JSON reporter, so a skipped test is
+# never reported as a passed one.
+# ---------------------------------------------------------------------------
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_TC_TITLE_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*?-\d+[A-Za-z]?)\s*:")
+_SUMMARY_RE = re.compile(r"^\s*(\d+)\s+(passed|failed|skipped|flaky|did not run)\b", re.MULTILINE)
+
+
+def _first_line(text: str, limit: int = 300) -> str:
+    for line in _ANSI_RE.sub("", str(text or "")).splitlines():
+        if line.strip():
+            return line.strip()[:limit]
+    return ""
+
+
+def parse_playwright_json_report(report: dict) -> list:
+    """Flatten a Playwright JSON report into one row per test:
+    {title, tc_id, status: passed|failed|skipped|fixme|flaky, reason, duration_ms}."""
+    rows = []
+
+    def walk(suites):
+        for suite in suites or []:
+            for spec in suite.get("specs") or []:
+                title = str(spec.get("title") or "")
+                m = _TC_TITLE_RE.match(title)
+                for t in spec.get("tests") or []:
+                    results = t.get("results") or []
+                    last = results[-1] if results else {}
+                    annotations = (t.get("annotations") or []) + (last.get("annotations") or [])
+                    types = {str(a.get("type") or "").lower() for a in annotations}
+                    note = next((a.get("description") for a in annotations
+                                 if str(a.get("type") or "").lower() in ("fixme", "skip") and a.get("description")), "")
+                    raw = str(t.get("status") or "")
+                    if raw == "skipped" or last.get("status") == "skipped":
+                        status = "fixme" if "fixme" in types else "skipped"
+                        reason = note
+                    elif raw == "unexpected":
+                        status = "failed"
+                        err = last.get("error") or (last.get("errors") or [{}])[0]
+                        reason = _first_line((err or {}).get("message") or last.get("status") or "")
+                    elif raw == "flaky":
+                        status, reason = "flaky", "ผ่านหลังรันซ้ำ"
+                    else:
+                        status, reason = "passed", ""
+                    rows.append({
+                        "title": title,
+                        "tc_id": m.group(1) if m else "",
+                        "status": status,
+                        "reason": reason or "",
+                        "duration_ms": int(last.get("duration") or 0),
+                    })
+            walk(suite.get("suites"))
+
+    walk((report or {}).get("suites"))
+    return rows
+
+
+def summarize_run_results(results: list, output: str = "") -> dict:
+    """Counts per status. Without per-test rows, falls back to the list reporter's summary lines."""
+    counts = {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "fixme": 0, "flaky": 0}
+    if results:
+        for r in results:
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+        counts["total"] = len(results)
+    else:
+        for num, word in _SUMMARY_RE.findall(_ANSI_RE.sub("", output or "")):
+            key = "skipped" if word == "did not run" else word
+            counts[key] = counts.get(key, 0) + int(num)
+        counts["total"] = counts["passed"] + counts["failed"] + counts["skipped"] + counts["fixme"] + counts["flaky"]
+    counts["executed"] = counts["passed"] + counts["failed"] + counts["flaky"]
+    return counts
+
+
+def run_verdict(counts: dict, returncode_ok: bool) -> str:
+    """passed: every test ran and passed · partial: no failures but some were skipped ·
+    not_run: nothing actually ran · failed: at least one failure · error: the run itself broke."""
+    if counts.get("failed"):
+        return "failed"
+    if not counts.get("total"):
+        return "error" if not returncode_ok else "not_run"
+    if not counts.get("executed"):
+        return "not_run"
+    if counts["executed"] < counts["total"]:
+        return "partial"
+    return "passed"
 
 
 def run_playwright_test(filename: str):
     """
-    Agent 5 (Part 1): Test Runner
+    Agent 5 (Part 1): Test Runner. Returns (success, output) where success means
+    "no test failed" (Playwright's exit code). Use run_playwright_test_detailed to
+    tell passed tests from skipped ones.
+    """
+    detail = run_playwright_test_detailed(filename)
+    return detail["success"], detail["output"]
+
+
+def run_playwright_test_detailed(filename: str) -> dict:
+    """
     Executes the generated Playwright test script from PLAYWRIGHT_TESTS_DIR
     using shell=False, strict path/extension validation, code safety checks,
     and a secret-stripped subprocess environment.
+    Returns {success, output, results: [per test], counts, verdict}.
     """
-    if os.environ.get("SPECTRA_ENABLE_PLAYWRIGHT_RUNNER", "true").strip().lower() in ("0", "false", "no", "off"):
-        return False, "Playwright test execution is disabled by server policy (SPECTRA_ENABLE_PLAYWRIGHT_RUNNER=false)"
+    def fail(msg):
+        return {"success": False, "output": msg, "results": [], "counts": summarize_run_results([], ""),
+                "verdict": "error"}
 
+    if os.environ.get("SPECTRA_ENABLE_PLAYWRIGHT_RUNNER", "true").strip().lower() in ("0", "false", "no", "off"):
+        return fail("Playwright test execution is disabled by server policy (SPECTRA_ENABLE_PLAYWRIGHT_RUNNER=false)")
+
+    report_path = None
     try:
         tests_dir, target_file, clean_rel = _resolve_test_file(filename)
         if not os.path.isfile(target_file):
-            return False, f"ไม่พบไฟล์สคริปต์ทดสอบ '{clean_rel}'"
+            return fail(f"ไม่พบไฟล์สคริปต์ทดสอบ '{clean_rel}'")
 
         with open(target_file, "r", encoding="utf-8", errors="replace") as f:
             disk_code = f.read()
@@ -202,10 +312,17 @@ def run_playwright_test(filename: str):
 
         cmd_args = _build_playwright_command(tests_dir, clean_rel)
         if not cmd_args:
-            return False, (
+            return fail(
                 "ยังไม่ได้ติดตั้ง @playwright/test ในโฟลเดอร์รันทดสอบ\n"
                 "กรุณาติดตั้ง @playwright/test และ chromium ใน workspace ทดสอบก่อนใช้งาน"
             )
+
+        report_dir = os.path.join(tests_dir, ".spectra_reports")
+        os.makedirs(report_dir, exist_ok=True)
+        report_path = os.path.join(report_dir, f"run_{uuid.uuid4().hex}.json")
+        env = _build_sanitized_subprocess_env()
+        env["PLAYWRIGHT_JSON_OUTPUT_FILE"] = report_path   # current Playwright
+        env["PLAYWRIGHT_JSON_OUTPUT_NAME"] = report_path   # older Playwright
 
         logger.info(f"Running Playwright test: {clean_rel}")
         process = subprocess.run(
@@ -217,21 +334,35 @@ def run_playwright_test(filename: str):
             encoding="utf-8",
             errors="replace",
             shell=False,
-            env=_build_sanitized_subprocess_env(),
+            env=env,
             timeout=120,
         )
 
         output = ((process.stdout or "") + "\n" + (process.stderr or "")).strip()
         success = process.returncode == 0
-        return success, output
+        results = []
+        try:
+            with open(report_path, "r", encoding="utf-8") as fh:
+                results = parse_playwright_json_report(json.load(fh))
+        except (OSError, ValueError) as rep_err:
+            logger.warning(f"Playwright JSON report not read ({rep_err}); using the summary lines")
+        counts = summarize_run_results(results, output)
+        return {"success": success, "output": output, "results": results, "counts": counts,
+                "verdict": run_verdict(counts, success)}
 
     except ValueError as ve:
-        return False, str(ve)
+        return fail(str(ve))
     except subprocess.TimeoutExpired:
-        return False, "การรันสคริปต์ Playwright หมดเวลา (Timeout เกิน 120 วินาที)"
+        return fail("การรันสคริปต์ Playwright หมดเวลา (Timeout เกิน 120 วินาที)")
     except Exception as e:
         logger.error(f"Error running test {filename}: {e}", exc_info=True)
-        return False, "เกิดข้อผิดพลาดระหว่างการรันสคริปต์ Playwright"
+        return fail("เกิดข้อผิดพลาดระหว่างการรันสคริปต์ Playwright")
+    finally:
+        if report_path:
+            try:
+                os.remove(report_path)
+            except OSError:
+                pass
 
 
 def run_self_healing(filename: str, test_output: str, original_code: str):

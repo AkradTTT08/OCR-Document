@@ -1742,9 +1742,9 @@ def import_test_cases_dataset(project_id: str, rows: list, replace_existing: boo
 
 def synthesize_smart_test_data(project_id: str, web_elements: list = None, target_url: str = "", custom_context: str = ""):
     """
-    Analyzes all Test Cases of the project alongside discovered live DOM input fields (if any)
-    and API Collection endpoints to synthesize concrete, realistic key=value Test Data
-    for Positive, Negative, and Boundary scenarios, persisting them back to the DB.
+    Fills key=value Test Data ONLY for test cases that have none yet, using live DOM input fields
+    (if any), API Collection endpoints and the case's own steps. Test Data that came from the
+    Test Case document or was typed by a user is never overwritten.
     """
     try:
         ok, res = get_or_extract_project_test_cases(project_id, force_refresh=False)
@@ -1776,9 +1776,14 @@ def synthesize_smart_test_data(project_id: str, web_elements: list = None, targe
         except Exception:
             pass
 
-        # Deterministic field-aware test data builder (always succeeds immediately, then optionally enriched by AI)
         field_names = [f["field"] for f in input_fields[:8]]
-        for idx, tc in enumerate(test_cases, 1):
+        targets = [tc for tc in test_cases if not str(tc.get("test_data") or "").strip()]
+        kept = len(test_cases) - len(targets)
+        if not targets:
+            return True, {"test_cases": test_cases, "fields_detected": field_names, "filled": 0, "kept": kept}
+
+        # Deterministic field-aware test data builder (always succeeds immediately, then optionally enriched by AI)
+        for idx, tc in enumerate(targets, 1):
             tc_type = (tc.get("type") or "Positive").lower()
             title_low = (tc.get("title") or "").lower() + " " + (tc.get("module") or "").lower()
             kv_pairs = []
@@ -1836,7 +1841,8 @@ def synthesize_smart_test_data(project_id: str, web_elements: list = None, targe
 บริบทเพิ่มเติม: {custom_context or target_url}
 
 รายการ Test Cases:
-{json.dumps([{"tc_id": t["tc_id"], "title": t["title"], "type": t["type"], "business_rule": t["business_rule"]} for t in test_cases[:20]], ensure_ascii=False, indent=2)}
+{json.dumps([{"tc_id": t["tc_id"], "title": t["title"], "type": t["type"], "test_steps": t.get("test_steps"),
+              "expected_result": t.get("expected_result")} for t in targets[:30]], ensure_ascii=False, indent=2)}
 
 ตอบกลับเป็น JSON Object ที่จับคู่ `tc_id` กับสตริง `test_data` (รูปแบบ `key1=value1, key2=value2`) เท่านั้น:
 {{
@@ -1846,18 +1852,18 @@ def synthesize_smart_test_data(project_id: str, web_elements: list = None, targe
             raw_ai, _ = call_gemini(prompt)
             ai_map = _clean_json_response(raw_ai)
             if isinstance(ai_map, dict):
-                for tc in test_cases:
+                for tc in targets:
                     mapped_val = ai_map.get(tc["tc_id"])
                     if mapped_val and isinstance(mapped_val, str) and len(mapped_val.strip()) > 3:
                         tc["test_data"] = mapped_val.strip()
         except Exception as ai_td_err:
             logger.info(f"Using deterministic field-aware Test Data synthesis: {ai_td_err}")
 
-        # Persist all synthesized test_data values to PostgreSQL
+        # Persist only the values filled in this run
         conn = get_db_connection()
         if conn:
             cur = conn.cursor()
-            for tc in test_cases:
+            for tc in targets:
                 cur.execute(
                     "UPDATE qa_automation_testcases SET test_data = %s WHERE id = %s::uuid AND project_id = %s::uuid",
                     (tc["test_data"], tc["id"], project_id)
@@ -1866,7 +1872,7 @@ def synthesize_smart_test_data(project_id: str, web_elements: list = None, targe
             cur.close()
             conn.close()
 
-        return True, {"test_cases": test_cases, "fields_detected": field_names}
+        return True, {"test_cases": test_cases, "fields_detected": field_names, "filled": len(targets), "kept": kept}
     except Exception as e:
         logger.error(f"Error synthesizing smart test data: {e}", exc_info=True)
         return False, str(e)
@@ -2363,6 +2369,147 @@ def playwright_mcp_interactive_play(
 # 4. MULTI-MODE PLAYWRIGHT SCRIPT GENERATOR (TEST CASE / WEB PLAY / HYBRID)
 # ==============================================================================
 
+# ------------------------------------------------------------------------------
+# Script generation helpers (no I/O, unit-tested)
+# ------------------------------------------------------------------------------
+AUTH_HELPER_FILE = "spectra_auth.ts"
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _script_slug(name: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", str(name or "")).strip("_").lower()
+    return (slug or "suite")[:60]
+
+
+def script_file_name(menu: str, tc_ids: list) -> str:
+    """Stable per set of cases (menu + first/last ID), so regenerating some cases never
+    overwrites the file of other cases: 'Container List', [69E-CLIS-001..008] -> container_list_001_008.spec.ts"""
+    tail = lambda i: _script_slug(str(i).rsplit("-", 1)[-1])[:12]
+    ids = [i for i in tc_ids if i] or ["x"]
+    span = tail(ids[0]) if len(ids) == 1 else f"{tail(ids[0])}_{tail(ids[-1])}"
+    return f"{_script_slug(menu)[:50]}_{span}.spec.ts"
+
+
+def _case_menu(tc: dict) -> str:
+    """Menu a test case belongs to: its module, else the prefix of its ID (69E-CLIS-001 -> 69E-CLIS)."""
+    module = str(tc.get("module") or "").strip()
+    if module:
+        return module
+    tc_id = str(tc.get("tc_id") or "")
+    return tc_id.rsplit("-", 1)[0] if "-" in tc_id else "General"
+
+
+def group_cases_for_scripts(cases: list, batch_size: int = 8) -> list:
+    """[(menu, [cases])] in first-seen menu order, each list at most batch_size long."""
+    by_menu = {}
+    for tc in cases:
+        by_menu.setdefault(_case_menu(tc), []).append(tc)
+    jobs = []
+    for menu, items in by_menu.items():
+        for i in range(0, len(items), max(1, batch_size)):
+            jobs.append((menu, items[i:i + batch_size]))
+    return jobs
+
+
+def tests_written(code: str, tc_ids: list) -> set:
+    """Test case IDs that have a test(...) block whose title starts with that ID."""
+    found = set()
+    for tc_id in tc_ids:
+        pat = r"""\btest(?:\.fixme|\.skip|\.only)?\s*\(\s*['"`]\s*""" + re.escape(str(tc_id)) + r"""(?![\w-])"""
+        if re.search(pat, code or ""):
+            found.add(tc_id)
+    return found
+
+
+def extract_typescript_code(text: str) -> str:
+    """The TypeScript block of a model answer (fenced or bare)."""
+    text = text or ""
+    m = re.search(r"```(?:typescript|ts|javascript|js)?\s*\n(.*?)```", text, re.S)
+    code = (m.group(1) if m else text).strip()
+    if "@playwright/test" not in code:
+        raise ValueError("Model answer has no Playwright test code")
+    return code + "\n"
+
+
+def build_auth_helper(target_url: str) -> str:
+    """Shared login used by every generated spec. Credentials come from the runner's environment,
+    never from the code: SPECTRA_TEST_BASE_URL, SPECTRA_TEST_USERNAME, SPECTRA_TEST_PASSWORD."""
+    safe_url = str(target_url or "").replace("\\", "").replace("'", "")
+    return f"""import {{ test, expect, Page }} from '@playwright/test';
+
+// Generated by Spectra QA. Set these in the backend .env (test account only):
+//   SPECTRA_TEST_BASE_URL, SPECTRA_TEST_USERNAME, SPECTRA_TEST_PASSWORD
+export const BASE_URL = process.env.SPECTRA_TEST_BASE_URL || '{safe_url}';
+
+export async function openApp(page: Page) {{
+  await page.goto(BASE_URL, {{ waitUntil: 'domcontentloaded' }});
+}}
+
+export async function login(page: Page) {{
+  const user = process.env.SPECTRA_TEST_USERNAME;
+  const pass = process.env.SPECTRA_TEST_PASSWORD;
+  test.skip(!user || !pass, 'ตั้งค่า SPECTRA_TEST_USERNAME และ SPECTRA_TEST_PASSWORD ใน .env ของ backend ก่อนรัน');
+  await openApp(page);
+  const passField = page.locator('input[type="password"]').first();
+  const onLoginPage = await passField.waitFor({{ state: 'visible', timeout: 8000 }}).then(() => true).catch(() => false);
+  if (!onLoginPage) return; // already signed in
+  const userField = page.locator('input[type="email"], input[type="text"], input[name*="user" i], input[id*="user" i]').first();
+  await userField.fill(user!);
+  await passField.fill(pass!);
+  const submit = page.locator('button[type="submit"], input[type="submit"]').first();
+  if (await submit.count()) {{
+    await submit.click();
+  }} else {{
+    await passField.press('Enter');
+  }}
+  await expect(passField).toBeHidden({{ timeout: 20000 }});
+}}
+"""
+
+
+def build_script_batch_prompt(menu: str, cases: list, target_url: str, web_context: str = "") -> str:
+    compact = [{k: tc.get(k) for k in ("tc_id", "req_code", "title", "type", "test_steps", "test_data",
+                                       "expected_result", "business_rule") if tc.get(k)} for tc in cases]
+    ids = ", ".join(str(tc.get("tc_id")) for tc in cases)
+    return f"""You are a senior Playwright (TypeScript) automation engineer.
+Write ONE Playwright spec file for the menu "{menu}" of a web system at {target_url}.
+
+# Test cases to automate ({len(cases)}): {ids}
+{json.dumps(compact, ensure_ascii=False, indent=1)}
+
+{web_context}
+
+# Rules (mandatory)
+1. Start with:
+   import {{ test, expect }} from '@playwright/test';
+   import {{ login, openApp, BASE_URL }} from './spectra_auth';
+2. Write exactly one test per test case above, none skipped, titled exactly '<Test Case ID>: <title>'.
+3. Inside test.describe('{menu}', ...) use test.beforeEach(async ({{ page }}) => {{ await login(page); }}).
+   Test cases about the login screen itself go in a separate test.describe that calls openApp(page) instead.
+4. Never call page.goto with a path you made up. Reach screens the way the steps say: click the menu path
+   with the exact labels from the steps (page.getByRole('link' | 'menuitem' | 'button' | 'tab', {{ name: '...' }})
+   or page.getByText('...', {{ exact: true }})).
+5. Locators: use a recorded locator when its label matches; otherwise getByRole / getByLabel / getByPlaceholder /
+   getByText with the exact field, button, column and message text written in the steps and expected result.
+   Never invent CSS classes, ids or name attributes.
+6. Use the Test Data values exactly as given. Assert the Expected Result with expect(...): exact messages,
+   statuses, column headers, enabled/disabled buttons, values.
+7. If a step cannot run in a browser (it needs a reply from an external system, a time window, or data that must
+   already exist), still write the test, call test.fixme(true, '<reason in Thai>') as its first line, and keep
+   the steps that can be written.
+8. A comment above each test: // @tc_id ... @req_code ...
+9. No other imports, no fs / child_process / process control, no eval.
+
+Return only the complete file in one ```typescript code block.
+"""
+
+
 def generate_accurate_playwright_scripts(
     project_id: str,
     mode: str = "hybrid",
@@ -2371,15 +2518,17 @@ def generate_accurate_playwright_scripts(
     web_state_file: str = None,
     recorded_actions: list = None,
     gap_analysis_data: dict = None,
-    target_url: str = ""
+    target_url: str = "",
+    on_progress=None,
 ):
     """
-    Generates Playwright TypeScript (.spec.ts) test suites using Page Object Model (POM):
-    Modes supported:
-    - 'testcase': สร้างจาก Test Case ของระบบโดยตรง (System Test Cases -> Playwright Script)
-    - 'web_play': สร้างจากการเข้า Website และเล่นระบบบน Web ผ่าน Playwright MCP (Recorded Web Actions -> Playwright Script)
-    - 'hybrid': ผสาน Test Case ของระบบ + Recorded Web Play Locators + QA Analysis Diagram + Business Rules
-    Also computes initial Flow & Business Accuracy metrics for every generated suite.
+    Writes Playwright TypeScript specs for EVERY selected test case: cases are grouped by menu,
+    sent to the model in batches (one spec file per batch), and a case the model skipped gets one
+    retry. Cases still missing are returned in "not_generated", never dropped silently.
+    Every spec logs in through a shared spectra_auth.ts helper that reads the test account from
+    the runner's environment. In web_play / hybrid mode the recorded page locators are included.
+    gap_analysis_data is accepted for API compatibility and not used.
+    on_progress(done_batches, total_batches, menu) is called after each model call.
     """
     try:
         # 1. Validate project_id UUID (defense-in-depth) and load Structured Requirements
@@ -2393,14 +2542,6 @@ def generate_accurate_playwright_scripts(
         try:
             conn = get_db_connection()
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT req_code, title, description, steps, expected_results
-                FROM structured_requirements
-                WHERE project_id = %s::uuid
-                ORDER BY req_code ASC
-            """, (canonical_pid,))
-            req_rows = cursor.fetchall()
-
             # Also fetch project default_base_url if target_url not provided
             if not target_url:
                 try:
@@ -2424,29 +2565,18 @@ def generate_accurate_playwright_scripts(
         if not target_url:
             target_url = "http://localhost:5173"
 
-        formatted_reqs = []
-        for r in req_rows:
-            if selected_req_codes and r[0] not in selected_req_codes:
-                continue
-            formatted_reqs.append({
-                "req_code": r[0],
-                "title": r[1],
-                "description": (r[2] or "")[:350],
-                "steps": r[3],
-                "expected_results": r[4]
-            })
-
-        # 2. Load Test Cases if not explicitly passed
+        # 2. Cases the user picked are used as they are. Without a pick, take the cases marked
+        #    selected, narrowed to the strategy's requirement codes when given (any code in Req No.).
         if not selected_test_cases:
             ok_tc, tc_res = get_or_extract_project_test_cases(project_id, force_refresh=False)
             if ok_tc and isinstance(tc_res, dict):
                 selected_test_cases = [tc for tc in tc_res.get("test_cases", []) if tc.get("selected", True)]
-
-        # Filter test cases by selected_req_codes if applicable
-        if selected_req_codes and selected_test_cases:
-            filtered_tc = [tc for tc in selected_test_cases if tc.get("req_code") in selected_req_codes]
-            if filtered_tc:
-                selected_test_cases = filtered_tc
+            if selected_req_codes and selected_test_cases:
+                wanted = {str(c).strip() for c in selected_req_codes}
+                filtered_tc = [tc for tc in selected_test_cases
+                               if wanted & {c.strip() for c in str(tc.get("req_code") or "").split(",")}]
+                if filtered_tc:
+                    selected_test_cases = filtered_tc
 
         # 3. Load Web State & Recorded Actions strictly from confined WEB_STATES_DIR
         web_state = {}
@@ -2462,176 +2592,8 @@ def generate_accurate_playwright_scripts(
             if web_state.get("url"):
                 target_url = web_state.get("url")
 
-        # 4. Load QA Analysis Diagram (Agent 7) for Flow & Sitemap alignment
-        diagram_context = ""
-        try:
-            from agent_7_flow_analyzer import get_project_flow_analysis
-            flow_analysis = get_project_flow_analysis(project_id)
-            if flow_analysis:
-                d_parts = []
-                if flow_analysis.get("sitemap"):
-                    d_parts.append(f"Sitemap Routes: {json.dumps(flow_analysis['sitemap'][:12], ensure_ascii=False)}")
-                if flow_analysis.get("system_flowchart") or flow_analysis.get("activity_diagram"):
-                    fc = flow_analysis.get("system_flowchart") or flow_analysis.get("activity_diagram")
-                    d_parts.append(f"System Flowchart (Mermaid):\n{fc[:2000]}")
-                if d_parts:
-                    diagram_context = "\n".join(d_parts)
-        except Exception:
-            pass
-
-        prompt = f"""
-คุณคือ Principal Playwright Automation Architect
-สร้างสคริปต์ทดสอบอัตโนมัติ Playwright (TypeScript) รูปแบบ **Page Object Model (POM)** ที่พร้อมรันจริง (`npx playwright test`)
-โหมดการสร้างที่ผู้ใช้เลือก: `{mode}` (`testcase` = สร้างจาก Test Case ระบบ, `web_play` = สร้างจากการเล่นเว็บจริงผ่าน Playwright MCP, `hybrid` = ผสาน Test Case + การเล่นเว็บจริง + ผัง Diagram)
-Target Base URL: `{target_url}`
-
-### 1. รายการ Test Cases ของระบบที่ต้องนำไปสร้างเป็น `test(...)` blocks:
-{json.dumps((selected_test_cases or [])[:20], ensure_ascii=False, indent=2)}
-
-### 2. ขั้นตอนการเล่นระบบบนเว็บจริงและ Playwright Locators ที่บันทึกจาก Playwright MCP (Recorded Web Play):
-{json.dumps((recorded_actions or [])[:25], ensure_ascii=False, indent=2)}
-
-### 3. Interactive Elements & Recommended Playwright Locators บนหน้าเว็บจริง:
-{json.dumps((web_state.get('interactive_elements') or [])[:45], ensure_ascii=False, indent=2)}
-
-### 4. Project Requirements & QA Analysis Diagram (Flow การทำงานของลูกค้า):
-Requirements: {json.dumps(formatted_reqs[:15], ensure_ascii=False)}
-Diagram / Sitemap: {diagram_context}
-
-### 5. Gap Analysis (จุดต่างที่ต้องระวัง):
-{json.dumps((gap_analysis_data or {}).get('discrepancies', []), ensure_ascii=False)}
-
-ข้อกำหนดสำคัญของโค้ด Playwright TypeScript ที่สร้าง:
-1. ใช้ `import {{ test, expect, Page }} from '@playwright/test';`
-2. สร้างคลาส **Page Object Model (POM)** ที่รวม Locators ที่ได้จากหน้าเว็บจริง (`getByRole`, `getByLabel`, `getByPlaceholder`, `getByTestId`, `locator`) และเมธอดตาม Flow การทำงานของธุรกิจ
-3. ในแต่ละ `test('TC-XXX: ...', async ({{ page }}) => {{ ... }})` ต้องระบุ Comment กำกับว่าตรงกับ `@tc_id`, `@req_code`, และ `@business_rule` ข้อใด
-4. ต้องมี Assertions (`await expect(...).toBeVisible()`, `toHaveText()`, `toHaveURL()`) ที่ตรวจสอบความถูกต้องตาม Business Expected Result ของลูกค้า
-5. ประเมินคะแนนความแม่นยำของแต่ละไฟล์ (`flow_alignment_score`, `business_compliance_score`, `locator_resilience_score`)
-
-ตอบกลับเป็น JSON เท่านั้น ตามโครงสร้างนี้:
-{{
-  "generation_mode": "{mode}",
-  "target_url": "{target_url}",
-  "suites": [
-    {{
-      "menu_name": "ชื่อโมดูลหรือกลุ่มการทดสอบ",
-      "req_code": "REQ-001",
-      "covered_test_cases": ["TC-001", "TC-002"],
-      "test_count": 2,
-      "file_name": "req001_business_flow.spec.ts",
-      "flow_alignment_score": 95,
-      "business_compliance_score": 94,
-      "locator_resilience_score": 92,
-      "business_flow_summary": "สรุปว่าสคริปต์นี้ตรวจสอบ Flow การทำงานและ Business ของลูกค้าอย่างไร",
-      "code": "โค้ด TypeScript ฉบับสมบูรณ์"
-    }}
-  ]
-}}
-"""
-        result_data = None
-        try:
-            text_response, usage_metadata = call_gemini(prompt)
-            if usage_metadata:
-                try:
-                    from db_ingestion import log_api_usage
-                    log_api_usage("Agent_4_Test_Generator", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage_metadata)
-                except Exception:
-                    pass
-            result_data = _clean_json_response(text_response)
-        except Exception as gen_err:
-            logger.warning(f"Gemini script generation fallback triggered: {gen_err}")
-
-        # Deterministic high-quality POM script fallback if Gemini fails
-        if not result_data or not isinstance(result_data.get("suites"), list) or len(result_data.get("suites")) == 0:
-            tcs_to_use = selected_test_cases or [
-                {
-                    "tc_id": "TC-001",
-                    "req_code": "REQ-001",
-                    "module": "Main Business Flow",
-                    "title": "ตรวจสอบการเข้าถึงหน้าจอหลักและความถูกต้องขององค์ประกอบทางธุรกิจ",
-                    "type": "Positive",
-                    "test_steps": ["เปิดหน้าเว็บเป้าหมาย", "ตรวจสอบโครงสร้างหน้าจอและปุ่มคำสั่งหลัก"],
-                    "expected_result": "หน้าจอโหลดสำเร็จและแสดงองค์ประกอบครบถ้วน",
-                    "business_rule": "ผู้ใช้งานต้องสามารถเข้าถึงและใช้งานฟังก์ชันหลักได้ตามสิทธิ์"
-                }
-            ]
-            recorded_lines = "\n    ".join([a.get("playwright_code", "") for a in (recorded_actions or []) if a.get("playwright_code")])
-            if not recorded_lines:
-                recorded_lines = f"await this.page.goto('{target_url}');\n    await expect(this.page.locator('body')).toBeVisible();"
-
-            test_blocks = []
-            for tc in tcs_to_use[:8]:
-                tc_id = tc.get("tc_id", "TC-001")
-                tc_title = (tc.get("title") or "Verify business scenario").replace("'", "\\'")
-                req_c = tc.get("req_code", "REQ-001")
-                tc_data_str = (tc.get("test_data") or "status=Active").replace("'", "\\'").replace("\n", " ")
-                biz_r = (tc.get("business_rule") or tc.get("expected_result") or "").replace("\n", " ")
-                steps_comments = "\n    ".join([f"// Step: {s}" for s in (tc.get("test_steps") or [])])
-                test_blocks.append(f"""
-  test('{tc_id}: {tc_title}', async ({{ page }}) => {{
-    // @tc_id {tc_id} | @req_code {req_c}
-    // @test_data {tc_data_str}
-    // @business_rule {biz_r}
-    const appPage = new BusinessFlowPage(page);
-    const testData = '{tc_data_str}';
-    {steps_comments}
-    await appPage.navigateAndVerifyLoaded();
-    await appPage.executeRecordedBusinessFlow(testData);
-    await appPage.assertBusinessOutcome();
-  }});""")
-
-            fallback_code = f"""import {{ test, expect, Page }} from '@playwright/test';
-
-/**
- * Spectra QA — Playwright MCP Generated Page Object Model (POM)
- * Mode: {mode.upper()} | Target URL: {target_url}
- */
-export class BusinessFlowPage {{
-  readonly page: Page;
-
-  constructor(page: Page) {{
-    this.page = page;
-  }}
-
-  async navigateAndVerifyLoaded() {{
-    await this.page.goto('{target_url}', {{ waitUntil: 'domcontentloaded' }});
-    await expect(this.page.locator('body')).toBeVisible();
-  }}
-
-  async executeRecordedBusinessFlow(_testData?: string) {{
-    {recorded_lines}
-  }}
-
-  async assertBusinessOutcome() {{
-    await expect(this.page.locator('body')).not.toBeEmpty();
-  }}
-}}
-
-test.describe('Spectra QA Business & Flow Verification Suite', () => {{
-{"".join(test_blocks)}
-}});
-"""
-            result_data = {
-                "generation_mode": mode,
-                "target_url": target_url,
-                "suites": [
-                    {
-                        "menu_name": "Core Business & MCP Verified Suite",
-                        "req_code": tcs_to_use[0].get("req_code", "REQ-001"),
-                        "covered_test_cases": [t.get("tc_id", "TC-001") for t in tcs_to_use[:6]],
-                        "test_count": len(tcs_to_use[:6]),
-                        "file_name": "spectra_business_flow.spec.ts",
-                        "flow_alignment_score": 94,
-                        "business_compliance_score": 92,
-                        "locator_resilience_score": 95,
-                        "business_flow_summary": "สร้างจาก Test Cases ของระบบผสานกับ Playwright MCP Locators บนหน้าเว็บจริง",
-                        "code": fallback_code
-                    }
-                ]
-            }
-
-        # Save generated suites to deterministic PLAYWRIGHT_TESTS_DIR/<project_id>/
-        from agent_5_test_runner import PLAYWRIGHT_TESTS_DIR
+        # 4. Write one .spec.ts per menu batch, covering every selected test case
+        from agent_5_test_runner import PLAYWRIGHT_TESTS_DIR, _validate_playwright_test_code
         os.makedirs(PLAYWRIGHT_TESTS_DIR, exist_ok=True)
         base_tests_dir = os.path.realpath(PLAYWRIGHT_TESTS_DIR)
         project_tests_dir = os.path.realpath(os.path.join(base_tests_dir, canonical_pid))
@@ -2639,39 +2601,117 @@ test.describe('Spectra QA Business & Flow Verification Suite', () => {{
             return False, "Invalid project test directory"
         os.makedirs(project_tests_dir, exist_ok=True)
 
+        cases = [tc for tc in (selected_test_cases or []) if isinstance(tc, dict) and str(tc.get("tc_id") or "").strip()]
+        if not cases:
+            return False, "ยังไม่มี Test Case ที่เลือก กรุณาเลือก Test Case ใน Phase 3 ก่อนสร้างสคริปต์"
+        max_cases = _env_int("AUTOMATION_SCRIPT_MAX_CASES", 500)
+        not_generated = [{"tc_id": tc["tc_id"], "reason": f"เกินจำนวนสูงสุดต่อรอบ ({max_cases} ข้อ)"} for tc in cases[max_cases:]]
+        cases = cases[:max_cases]
+
+        with open(os.path.join(project_tests_dir, AUTH_HELPER_FILE), "w", encoding="utf-8") as f:
+            f.write(build_auth_helper(target_url))
+
+        has_web_locators = bool(recorded_actions or web_state.get("interactive_elements"))
+        web_context = ""
+        if has_web_locators:
+            web_context = (
+                "# Locators recorded on the real page (prefer these when a label matches)\n"
+                + json.dumps((recorded_actions or [])[:25], ensure_ascii=False)
+                + "\n" + json.dumps((web_state.get("interactive_elements") or [])[:45], ensure_ascii=False)
+            )
+
+        def run_batch(job):
+            menu, batch = job
+            try:
+                text, usage = call_gemini(build_script_batch_prompt(menu, batch, target_url, web_context),
+                                          max_output_tokens=65536)
+                if usage:
+                    try:
+                        from db_ingestion import log_api_usage
+                        log_api_usage("Agent_4_Test_Generator", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage)
+                    except Exception:
+                        pass
+                code = extract_typescript_code(text)
+                _validate_playwright_test_code(code)
+                return menu, batch, code, None
+            except Exception as gen_err:
+                logger.warning(f"Script batch '{menu}' failed: {gen_err}")
+                return menu, batch, "", str(gen_err)[:200]
+
+        from concurrent.futures import ThreadPoolExecutor
+        batch_size = _env_int("AUTOMATION_SCRIPT_BATCH_SIZE", 8)
+        workers = _env_int("AUTOMATION_SCRIPT_WORKERS", 4)
+        written = []   # (menu, code, tc_ids written)
+        progress = {"done": 0, "total": 0}
+
+        def run_round(jobs):
+            missing = []
+            progress["total"] += len(jobs)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for menu, batch, code, err in pool.map(run_batch, jobs):
+                    progress["done"] += 1
+                    if on_progress:
+                        try:
+                            on_progress(progress["done"], progress["total"], menu)
+                        except Exception:
+                            pass
+                    ids = [tc["tc_id"] for tc in batch]
+                    got = tests_written(code, ids) if code else set()
+                    if got:
+                        written.append((menu, code, [i for i in ids if i in got]))
+                    missing += [(menu, tc, err) for tc in batch if tc["tc_id"] not in got]
+            return missing
+
+        missing = run_round(group_cases_for_scripts(cases, batch_size))
+        if missing:   # one retry for cases the model skipped or whose batch failed
+            retry_cases = [tc for _, tc, _ in missing]
+            last_err = {tc["tc_id"]: err for _, tc, err in missing}
+            missing = run_round(group_cases_for_scripts(retry_cases, batch_size))
+            not_generated += [{"tc_id": tc["tc_id"],
+                               "reason": "AI ไม่ได้เขียน test ของข้อนี้" + (f" ({err or last_err.get(tc['tc_id'])})" if (err or last_err.get(tc["tc_id"])) else "")}
+                              for _, tc, err in missing]
+
         saved_suites = []
-        for idx, suite in enumerate(result_data.get("suites", []), 1):
-            raw_fname = suite.get("file_name") or f"suite_{idx}_{uuid.uuid4().hex[:6]}.spec.ts"
-            safe_fname = re.sub(r"[^a-zA-Z0-9_.-]", "_", raw_fname).lstrip(".-")
-            if not safe_fname or ".." in safe_fname:
-                safe_fname = f"suite_{idx}_{uuid.uuid4().hex[:6]}.spec.ts"
-            if not safe_fname.endswith(".spec.ts"):
-                safe_fname += ".spec.ts"
-
-            code_str = suite.get("code", "")
-            if code_str.startswith("```"):
-                code_str = re.sub(r"^```(?:typescript|ts)?\s*|\s*```$", "", code_str, flags=re.MULTILINE).strip()
-
-            file_path = os.path.realpath(os.path.join(project_tests_dir, safe_fname))
+        used_names = set()
+        for menu, code, ids in written:
+            fname = script_file_name(menu, ids)
+            n = 2
+            while fname in used_names:
+                fname = script_file_name(menu, ids).replace(".spec.ts", f"_{n}.spec.ts")
+                n += 1
+            used_names.add(fname)
+            file_path = os.path.realpath(os.path.join(project_tests_dir, fname))
             if os.path.commonpath([project_tests_dir, file_path]) != project_tests_dir:
                 continue
             with open(file_path, "w", encoding="utf-8") as f:
-                f.write(code_str)
+                f.write(code)
+            saved_suites.append({
+                "menu_name": menu,
+                "file_name": fname,
+                "saved_path": f"{canonical_pid}/{fname}",
+                "code": code,
+                "covered_test_cases": ids,
+                "test_count": len(ids),
+                "fixme_count": len(re.findall(r"\btest\.fixme\s*\(", code)),
+                "locator_source": "recorded" if has_web_locators else "test_case_text",
+                "business_flow_summary": f"{len(ids)} test จาก Test Case เมนู {menu}",
+            })
 
-            suite["file_name"] = safe_fname
-            suite["code"] = code_str
-            suite["saved_path"] = f"{canonical_pid}/{safe_fname}"
-            suite["flow_alignment_score"] = suite.get("flow_alignment_score") or 93
-            suite["business_compliance_score"] = suite.get("business_compliance_score") or 91
-            suite["locator_resilience_score"] = suite.get("locator_resilience_score") or 94
-            saved_suites.append(suite)
-
+        total = len(cases) + len([x for x in not_generated if "เกินจำนวน" in x["reason"]])
+        done = sum(s["test_count"] for s in saved_suites)
+        if not saved_suites:
+            return False, "AI สร้างสคริปต์ไม่สำเร็จเลย: " + (not_generated[0]["reason"] if not_generated else "ไม่ทราบสาเหตุ")
         return True, {
             "suites": saved_suites,
             "generation_mode": mode,
             "target_url": target_url,
             "project_id": project_id,
-            "message": f"สร้างสคริปต์ Playwright ({len(saved_suites)} ไฟล์) สำเร็จในโหมด {mode}"
+            "auth_helper": AUTH_HELPER_FILE,
+            "total_selected": total,
+            "total_generated": done,
+            "not_generated": not_generated,
+            "locator_source": "recorded" if has_web_locators else "test_case_text",
+            "message": f"สร้าง test {done}/{total} ข้อ ใน {len(saved_suites)} ไฟล์"
         }
     except Exception as e:
         logger.error(f"Error in generate_accurate_playwright_scripts: {e}", exc_info=True)
@@ -2682,6 +2722,88 @@ test.describe('Spectra QA Business & Flow Verification Suite', () => {{
 # 5. BUSINESS & FLOW ACCURACY EVALUATION ENGINE
 # ==============================================================================
 
+_CODE_TEST_RE = re.compile(r"""\btest(?:\.(fixme|skip|only))?\s*\(\s*(['"`])(.+?)\2""")
+_SEMANTIC_LOCATOR_RE = re.compile(r"\.getBy(?:Role|Label|Text|Placeholder|TestId|Title|AltText)\s*\(")
+_CSS_LOCATOR_RE = re.compile(r"\.(?:locator|\$\$?)\s*\(")
+_TC_PREFIX_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*?-\d+[A-Za-z]?)\s*:")
+
+RUN_STATUS_LABELS = {
+    "passed": "ผ่าน", "failed": "ล้มเหลว", "skipped": "ถูกข้าม", "fixme": "fixme (ไม่ได้รัน)",
+    "flaky": "ผ่านหลังรันซ้ำ", "not_run": "ยังไม่ได้รัน", "unknown": "ไม่ทราบผล",
+}
+
+
+def tests_in_code(code: str) -> list:
+    """[{tc_id, title, kind}] for every test(...) / test.fixme(...) / test.skip(...) in a spec."""
+    out = []
+    for kind, _q, title in _CODE_TEST_RE.findall(code or ""):
+        m = _TC_PREFIX_RE.match(title)
+        out.append({"tc_id": m.group(1) if m else "", "title": title, "kind": kind or "test"})
+    return out
+
+
+def locator_stats(code: str) -> dict:
+    """Share of getBy* (role/label/text...) locators versus raw CSS/XPath locator() calls, read from the code."""
+    semantic = len(_SEMANTIC_LOCATOR_RE.findall(code or ""))
+    css = len(_CSS_LOCATOR_RE.findall(code or ""))
+    total = semantic + css
+    return {"semantic": semantic, "css": css, "score": round(semantic / total * 100) if total else None}
+
+
+def _review_assertions_with_ai(file_name: str, code: str, cases: list):
+    """Ask the model, per test, whether its expect(...) checks the case's expected result.
+    Returns (rows_by_tc_id, recommendations) or (None, []) when the model is unavailable.
+    The model gives yes/no per test only: every score is computed here, not by the model."""
+    if not cases:
+        return None, []
+    brief = [{"tc_id": c["tc_id"], "title": c.get("title", ""), "expected_result": c.get("expected_result", "")[:400]}
+             for c in cases[:40]]
+    prompt = f"""คุณคือผู้ตรวจสคริปต์ Playwright อ่านโค้ด `{file_name}` แล้วตอบทีละ test ว่าคำสั่ง expect(...) ของ test นั้น
+ตรวจผลลัพธ์ที่คาดหวัง (expected_result) ของ Test Case จริงหรือไม่
+
+กติกา:
+- ตอบตามโค้ดที่เห็นเท่านั้น คุณไม่รู้ว่า Locator มีอยู่จริงบนหน้าเว็บหรือไม่ ห้ามเดา
+- matches_expected = true เฉพาะเมื่อ expect ตรวจสิ่งที่ expected_result ระบุไว้โดยตรง
+- test ที่เป็น test.fixme / test.skip หรือไม่มี expect ให้ matches_expected = false
+- ไม่ต้องให้คะแนนเป็นเปอร์เซ็นต์
+
+### โค้ด
+```typescript
+{(code or '')[:12000]}
+```
+
+### Test Case ในไฟล์นี้
+{json.dumps(brief, ensure_ascii=False, indent=1)}
+
+ตอบเป็น JSON เท่านั้น:
+{{"tests": [{{"tc_id": "<รหัส>", "assertion": "<expect หลักที่ใช้ตรวจ หรือ ว่าง>", "matches_expected": <true|false>, "note": "<เหตุผลสั้นๆ>"}}],
+ "recommendations": ["<ข้อแนะนำที่ทำได้จริง>"]}}"""
+    try:
+        raw_resp, usage_meta = call_gemini(prompt)
+        if usage_meta:
+            try:
+                from db_ingestion import log_api_usage
+                log_api_usage("Agent_Playwright_Business_Evaluator", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage_meta)
+            except Exception:
+                pass
+        data = _clean_json_response(raw_resp)
+    except Exception as ev_err:
+        logger.warning(f"Assertion review by AI skipped: {ev_err}")
+        return None, []
+    if not isinstance(data, dict) or not isinstance(data.get("tests"), list):
+        return None, []
+    rows = {}
+    for t in data["tests"]:
+        if isinstance(t, dict) and t.get("tc_id"):
+            rows[str(t["tc_id"]).strip()] = {
+                "assertion": str(t.get("assertion") or "")[:300],
+                "matches_expected": t.get("matches_expected") is True,
+                "note": str(t.get("note") or "")[:300],
+            }
+    recs = [str(r)[:300] for r in (data.get("recommendations") or []) if r][:6]
+    return rows, recs
+
+
 def evaluate_automation_business_and_flow_accuracy(
     project_id: str,
     file_name: str,
@@ -2689,170 +2811,135 @@ def evaluate_automation_business_and_flow_accuracy(
     test_output: str = "",
     run_passed: bool = None,
     selected_test_cases: list = None,
-    recorded_actions: list = None
+    recorded_actions: list = None,
+    run_results: list = None,
+    review_with_ai: bool = True,
 ):
     """
-    Evaluates and measures whether the generated/executed Playwright automation script:
-    1. Accurately follows the operational workflow (Flow Alignment Score %)
-    2. Complies with the customer's business requirements & expected outcomes (Business Compliance Score %)
-    3. Uses resilient Playwright locators and passes execution assertions (Locator & Execution Score %)
-    4. Provides a per-Requirement / per-TestCase Traceability & Accuracy Matrix.
+    Accuracy report for one spec file, built from facts:
+    - overall_accuracy_score: tests that passed on the real system / all tests in the file
+      (None when nothing ran, e.g. every test was skipped).
+    - coverage_score: tests that actually ran (passed or failed) / all tests in the file.
+    - locator_resilience_score: getBy* locators versus raw CSS locators, read from the code.
+    - business_compliance_score: tests whose expect(...) checks the case's expected result,
+      judged by AI from the code (None without AI). Not a run result.
+    run_results are the per-test rows from agent_5_test_runner.run_playwright_test_detailed.
+    test_output / run_passed / recorded_actions are kept for API compatibility.
     """
     try:
-        # Fetch project requirements
-        conn = get_db_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT req_code, title, description, steps, expected_results
-            FROM structured_requirements
-            WHERE project_id = %s::uuid
-            ORDER BY req_code ASC LIMIT 25
-        """, (project_id,))
-        reqs = [
-            {"req_code": r[0], "title": r[1], "description": (r[2] or "")[:250], "steps": r[3], "expected_results": r[4]}
-            for r in cursor.fetchall()
-        ]
-        cursor.close()
-        conn.close()
+        from agent_5_test_runner import summarize_run_results, run_verdict
 
-        if not selected_test_cases:
+        code_tests = tests_in_code(code)
+
+        # Test Cases of this file only, looked up by the IDs in the test titles.
+        ids = [t["tc_id"] for t in code_tests if t["tc_id"]]
+        case_by_id = {}
+        for tc in selected_test_cases or []:
+            if isinstance(tc, dict) and tc.get("tc_id") in ids:
+                case_by_id[tc["tc_id"]] = tc
+        if len(case_by_id) < len(set(ids)):
             ok_tc, tc_res = get_or_extract_project_test_cases(project_id, force_refresh=False)
             if ok_tc and isinstance(tc_res, dict):
-                selected_test_cases = tc_res.get("test_cases", [])[:15]
+                for tc in tc_res.get("test_cases", []):
+                    if tc.get("tc_id") in ids and tc["tc_id"] not in case_by_id:
+                        case_by_id[tc["tc_id"]] = tc
 
-        # Static heuristics on code quality & locator resilience
-        has_get_by_role = "getByRole" in (code or "")
-        has_get_by_label = "getByLabel" in (code or "") or "getByPlaceholder" in (code or "") or "getByTestId" in (code or "")
-        expect_count = len(re.findall(r"\bexpect\s*\(", code or ""))
-        test_block_count = len(re.findall(r"\btest\s*\(", code or ""))
+        # Real run results per test.
+        has_run = run_results is not None
+        results = [r for r in (run_results or []) if isinstance(r, dict)]
+        result_by_id = {r.get("tc_id"): r for r in results if r.get("tc_id")}
+        result_by_title = {r.get("title"): r for r in results}
+        counts = summarize_run_results(results, test_output if has_run else "")
+        total = len(code_tests) or counts["total"]
+        verdict = run_verdict(counts, run_passed is not False) if has_run else "not_run"
 
-        prompt = f"""
-คุณคือ Lead QA Automation Auditor ผู้เชี่ยวชาญการวัดผลความแม่นยำของสคริปต์ Automate Test (Business & Flow Accuracy Evaluator)
-จงตรวจสอบและวัดผลสคริปต์ Playwright (TypeScript) ด้านล่างนี้ว่ามีความถูกต้องตาม **Flow การทำงานของระบบ** และ **ตรงกับ Business ของลูกค้า** เพียงใด
+        # Assertion review by AI (code only).
+        review_rows, recommendations = (None, [])
+        if review_with_ai and case_by_id:
+            review_rows, recommendations = _review_assertions_with_ai(
+                file_name, code, [case_by_id[i] for i in dict.fromkeys(ids) if i in case_by_id])
 
-### 1. โค้ดสคริปต์ Playwright (`{file_name}`):
-```typescript
-{(code or '')[:10000]}
-```
+        matrix = []
+        for t in code_tests:
+            case = case_by_id.get(t["tc_id"], {})
+            res = result_by_id.get(t["tc_id"]) or result_by_title.get(t["title"])
+            if res:
+                status = res.get("status", "unknown")
+            elif not has_run:
+                status = "fixme" if t["kind"] in ("fixme", "skip") else "not_run"
+            else:
+                status = "unknown"
+            review = (review_rows or {}).get(t["tc_id"]) if review_rows is not None else None
+            matrix.append({
+                "tc_id": t["tc_id"] or "-",
+                "req_code": case.get("req_code", ""),
+                "scenario_title": case.get("title") or t["title"],
+                "business_expectation": case.get("expected_result") or case.get("business_rule") or "",
+                "script_assertion": (review or {}).get("assertion", ""),
+                "execution_status": status,
+                "execution_label": RUN_STATUS_LABELS.get(status, status),
+                "execution_reason": (res or {}).get("reason", ""),
+                "business_matched": (review or {}).get("matches_expected") if review else None,
+                "flow_matched": status in ("passed", "flaky"),
+                "accuracy_percent": 100 if status in ("passed", "flaky") else (0 if status == "failed" else None),
+                "remark": (review or {}).get("note", ""),
+            })
 
-### 2. ผลลัพธ์การรันสคริปต์จริง (Playwright Test Runner Output):
-สถานะการรัน: {run_passed}
-Output Log:
-{(test_output or 'ยังไม่ได้รัน หรือรันแบบ Static Verification')[:3000]}
+        passed = counts["passed"] + counts["flaky"]
+        executed = counts["executed"]
+        overall = round(passed / total * 100) if (total and executed) else None
+        coverage = round(executed / total * 100) if total else 0
+        reviewed = [m for m in matrix if m["business_matched"] is not None]
+        business = round(sum(1 for m in reviewed if m["business_matched"]) / len(reviewed) * 100) if reviewed else None
+        loc = locator_stats(code)
 
-### 3. Test Cases & Business Rules ของลูกค้า:
-{json.dumps((selected_test_cases or [])[:15], ensure_ascii=False, indent=2)}
+        verdict_map = {
+            "passed": ("VERIFIED", f"ผ่านจริงบนระบบทุก test ({passed}/{total})"),
+            "partial": ("PARTIAL", f"ผ่านจริง {passed} จาก {total} test — อีก {total - executed} test ไม่ได้รัน"),
+            "failed": ("FAILED", f"มี test ล้มเหลว {counts['failed']} จาก {total} test"),
+            "not_run": ("NOT_RUN", "ยังไม่ได้ตรวจกับระบบจริง — ไม่มี test ไหนได้รัน" if has_run else "ยังไม่ได้รันสคริปต์นี้"),
+            "error": ("ERROR", "รันสคริปต์ไม่สำเร็จ — ดู Console Output"),
+        }
+        verdict_status, verdict_label = verdict_map.get(verdict, verdict_map["error"])
 
-### 4. Project Requirements:
-{json.dumps(reqs[:15], ensure_ascii=False, indent=2)}
+        if not has_run:
+            summary = f"ยังไม่มีผลรันของ `{file_name}` คะแนนผ่านจริงจะคำนวณหลังกดรัน"
+        else:
+            summary = (f"`{file_name}` มี {total} test: ผ่าน {passed}, ล้มเหลว {counts['failed']}, "
+                       f"ถูกข้าม {counts['skipped']}, fixme {counts['fixme']}")
+            if counts["skipped"] and not executed:
+                reasons = {r.get("reason") for r in results if r.get("status") == "skipped" and r.get("reason")}
+                if reasons:
+                    summary += f" — สาเหตุที่ข้าม: {next(iter(reasons))}"
+        if business is None and review_with_ai:
+            summary += " · ยังไม่ได้ตรวจ Assertion ด้วย AI"
 
-เกณฑ์การให้คะแนน (0-100):
-- `flow_alignment_score`: ลำดับขั้นตอนในสคริปต์ตรงตาม User Journey / Test Steps / Flowchart ของระบบหรือไม่
-- `business_compliance_score`: Assertions (`expect(...)`) ตรวจสอบเงื่อนไขทางธุรกิจและผลลัพธ์ที่ลูกค้าต้องการครบถ้วนหรือไม่
-- `locator_resilience_score`: ใช้ Playwright Locator ที่แม่นยำและทนทานต่อการเปลี่ยนแปลง UI หรือไม่
-- `coverage_score`: ครอบคลุม Test Cases สำคัญของโมดูลนี้หรือไม่
-- `overall_accuracy_score`: คะแนนความแม่นยำรวม
+        if not recommendations:
+            if has_run and counts["skipped"] and not executed:
+                recommendations.append("ตั้ง SPECTRA_TEST_BASE_URL / SPECTRA_TEST_USERNAME / SPECTRA_TEST_PASSWORD ใน backend/.env แล้วรีสตาร์ท backend ก่อนรันอีกครั้ง")
+            if counts["failed"]:
+                recommendations.append("ดูข้อความ error ของ test ที่ล้มเหลว ถ้าหา Locator ไม่เจอ ให้เล่นเว็บจริงใน Phase 3 แล้วสร้างใหม่ หรือใช้ Self-Healing")
+            if loc["score"] is not None and loc["score"] < 70:
+                recommendations.append("เปลี่ยน page.locator('css') เป็น getByRole / getByLabel เพื่อให้ทนต่อการเปลี่ยนหน้าจอ")
 
-ตอบกลับเป็น JSON เท่านั้น ตามโครงสร้างนี้:
-{{
-  "overall_accuracy_score": 94,
-  "flow_alignment_score": 95,
-  "business_compliance_score": 93,
-  "locator_resilience_score": 92,
-  "coverage_score": 95,
-  "verdict_status": "VERIFIED_BUSINESS_ALIGNED | PARTIAL_ALIGNMENT | NEEDS_REFINEMENT",
-  "verdict_label": "ผ่านเกณฑ์ความแม่นยำตาม Flow และ Business ลูกค้า | สอดคล้องบางส่วน | ควรปรับปรุงสคริปต์เพิ่มเติม",
-  "summary": "สรุปผลการวัดความแม่นยำของ Automate Script เทียบกับ Flow การทำงานและ Business ของลูกค้า (ภาษาไทย 2-3 ประโยค)",
-  "traceability_matrix": [
-    {{
-      "tc_id": "TC-001",
-      "req_code": "REQ-001",
-      "scenario_title": "ชื่อกรณีทดสอบ",
-      "business_expectation": "สิ่งที่ธุรกิจลูกค้าคาดหวัง",
-      "script_assertion": "คำสั่ง expect(...) หรือขั้นตอนในสคริปต์ที่ตรวจสอบเรื่องนี้",
-      "flow_matched": true,
-      "business_matched": true,
-      "execution_status": "PASSED | FAILED | READY",
-      "accuracy_percent": 95,
-      "remark": "คำอธิบายผลการตรวจสอบ"
-    }}
-  ],
-  "flow_verification_steps": [
-    {{
-      "step_no": 1,
-      "expected_flow": "ขั้นตอนตาม Flow ธุรกิจ",
-      "automated_action": "โค้ด Playwright ที่ทำงาน",
-      "business_checkpoint": "จุดตรวจทางธุรกิจ",
-      "status": "MATCHED | PARTIAL | MISSING"
-    }}
-  ],
-  "improvement_recommendations": [
-    "ข้อเสนอแนะเพื่อเพิ่มความแม่นยำของ Automate Script ข้อที่ 1...",
-    "ข้อเสนอแนะข้อที่ 2..."
-  ]
-}}
-"""
-        eval_report = None
-        try:
-            raw_resp, usage_meta = call_gemini(prompt)
-            if usage_meta:
-                try:
-                    from db_ingestion import log_api_usage
-                    log_api_usage("Agent_Playwright_Business_Evaluator", os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"), usage_meta)
-                except Exception:
-                    pass
-            eval_report = _clean_json_response(raw_resp)
-        except Exception as ev_err:
-            logger.warning(f"Gemini accuracy evaluation fallback: {ev_err}")
-
-        if not eval_report or not isinstance(eval_report, dict):
-            base_exec_bonus = 8 if run_passed is True else (-10 if run_passed is False else 0)
-            loc_score = min(98, 82 + (8 if has_get_by_role else 0) + (6 if has_get_by_label else 0))
-            biz_score = min(98, max(70, 84 + min(10, expect_count * 2) + base_exec_bonus))
-            flow_score = min(98, max(72, 86 + min(8, test_block_count * 2) + base_exec_bonus))
-            cov_score = min(96, max(75, 85 + base_exec_bonus))
-            overall = round((flow_score * 0.35) + (biz_score * 0.35) + (loc_score * 0.15) + (cov_score * 0.15))
-
-            t_matrix = []
-            for idx, tc in enumerate((selected_test_cases or [])[:8], 1):
-                t_matrix.append({
-                    "tc_id": tc.get("tc_id", f"TC-{idx:03d}"),
-                    "req_code": tc.get("req_code", f"REQ-{idx:03d}"),
-                    "scenario_title": tc.get("title", f"Scenario {idx}"),
-                    "business_expectation": tc.get("expected_result") or tc.get("business_rule") or "ทำงานถูกต้องตามเกณฑ์ธุรกิจ",
-                    "script_assertion": "await expect(page.locator(...)).toBeVisible()",
-                    "flow_matched": True,
-                    "business_matched": True,
-                    "execution_status": "PASSED" if run_passed is True else ("FAILED" if run_passed is False else "READY"),
-                    "accuracy_percent": overall,
-                    "remark": "ขั้นตอนและ Assertion ตรงตาม Flow และเงื่อนไขทางธุรกิจของลูกค้า"
-                })
-
-            eval_report = {
-                "overall_accuracy_score": overall,
-                "flow_alignment_score": flow_score,
-                "business_compliance_score": biz_score,
-                "locator_resilience_score": loc_score,
-                "coverage_score": cov_score,
-                "verdict_status": "VERIFIED_BUSINESS_ALIGNED" if overall >= 85 else "PARTIAL_ALIGNMENT",
-                "verdict_label": "ผ่านเกณฑ์ความแม่นยำตาม Flow และ Business ลูกค้า" if overall >= 85 else "สอดคล้องบางส่วน ควรเพิ่ม Assertions",
-                "summary": f"สคริปต์ `{file_name}` มีความแม่นยำรวม {overall}% โดยมีความสอดคล้องตามลำดับ Flow การทำงาน {flow_score}% และครอบคลุมเงื่อนไข Business ของลูกค้า {biz_score}% (พบ {expect_count} Assertions ใน {max(1, test_block_count)} Test Scenarios)",
-                "traceability_matrix": t_matrix,
-                "flow_verification_steps": [
-                    {
-                        "step_no": i + 1,
-                        "expected_flow": act.get("description", f"Step {i+1}"),
-                        "automated_action": act.get("playwright_code", "await page.goto(...)"),
-                        "business_checkpoint": "ตรวจสอบการตอบสนองของ UI และสถานะหน้าจอ",
-                        "status": "MATCHED"
-                    }
-                    for i, act in enumerate((recorded_actions or [])[:6])
-                ],
-                "improvement_recommendations": [
-                    "เพิ่ม data-testid ในปุ่มสำคัญที่มีการเปลี่ยนข้อความบ่อยเพื่อความเสถียรระยะยาว",
-                    "ตรวจสอบ Business Assertion ทั้งกรณี Happy Path และ Negative Validation ก่อนส่งมอบ UAT"
-                ]
-            }
+        eval_report = {
+            "overall_accuracy_score": overall,
+            "coverage_score": coverage,
+            "business_compliance_score": business,
+            "locator_resilience_score": loc["score"],
+            "flow_alignment_score": None,
+            "verdict_status": verdict_status,
+            "verdict_label": verdict_label,
+            "summary": summary,
+            "execution": {**counts, "total": total, "verdict": verdict, "has_run": has_run},
+            "locators": loc,
+            "assertions_reviewed": len(reviewed),
+            "traceability_matrix": matrix,
+            "flow_verification_steps": [],
+            "improvement_recommendations": recommendations,
+            "score_basis": "คะแนนผ่านจริง = test ที่ผ่านบนระบบจริง / test ทั้งหมดในไฟล์ (test ที่ถูกข้ามนับเป็นไม่ผ่าน) · "
+                           "Assertion ตรง Expected = AI อ่านโค้ด ไม่ใช่ผลรัน · Locator = นับจากโค้ด",
+        }
 
         # Persist report to DB
         try:
@@ -2866,18 +2953,11 @@ Output Log:
                      verdict_status, summary, traceability_matrix, flow_verification_steps, improvement_recommendations)
                     VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb)
                 """, (
-                    project_id,
-                    file_name,
-                    int(eval_report.get("overall_accuracy_score", 90)),
-                    int(eval_report.get("flow_alignment_score", 90)),
-                    int(eval_report.get("business_compliance_score", 90)),
-                    int(eval_report.get("locator_resilience_score", 90)),
-                    int(eval_report.get("coverage_score", 90)),
-                    eval_report.get("verdict_status", "VERIFIED_BUSINESS_ALIGNED"),
-                    eval_report.get("summary", ""),
-                    json.dumps(eval_report.get("traceability_matrix", []), ensure_ascii=False),
-                    json.dumps(eval_report.get("flow_verification_steps", []), ensure_ascii=False),
-                    json.dumps(eval_report.get("improvement_recommendations", []), ensure_ascii=False)
+                    project_id, file_name, overall, None, business, loc["score"], coverage,
+                    verdict_status, summary,
+                    json.dumps(matrix, ensure_ascii=False),
+                    json.dumps([], ensure_ascii=False),
+                    json.dumps(recommendations, ensure_ascii=False),
                 ))
                 conn.commit()
                 cursor.close()

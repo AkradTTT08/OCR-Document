@@ -1209,27 +1209,33 @@ def run_and_evaluate_playwright_script(project_id: str, file_name: str) -> str:
         file_name: Relative test file path (e.g. '<project_id>/req001_business_flow.spec.ts').
     """
     try:
-        from agent_5_test_runner import run_playwright_test
+        from agent_5_test_runner import run_playwright_test_detailed, _resolve_test_file
         from agent_playwright_automation import evaluate_automation_business_and_flow_accuracy
         resolved_pid, _, _ = _resolve_project(project_id)
-        run_ok, output = run_playwright_test(file_name)
-        tests_dir = os.path.join(os.getcwd(), "tests")
-        code_path = os.path.join(tests_dir, file_name)
+        run = run_playwright_test_detailed(file_name)
         code_str = ""
-        if os.path.exists(code_path):
+        try:
+            _dir, code_path, _rel = _resolve_test_file(file_name)
             with open(code_path, "r", encoding="utf-8") as f:
                 code_str = f.read()
+        except (ValueError, OSError):
+            pass
         eval_ok, eval_report = evaluate_automation_business_and_flow_accuracy(
             project_id=resolved_pid or project_id,
             file_name=file_name,
             code=code_str,
-            test_output=output,
-            run_passed=run_ok
+            test_output=run["output"],
+            run_passed=run["success"],
+            run_results=run["results"],
+            review_with_ai=run["verdict"] not in ("not_run", "error"),
         )
         return json.dumps({
             "status": "SUCCESS",
-            "test_passed": run_ok,
-            "test_output": output,
+            # True only when every test ran on the real system and passed (skipped tests do not count).
+            "test_passed": run["verdict"] == "passed",
+            "run_verdict": run["verdict"],
+            "run_counts": run["counts"],
+            "test_output": run["output"],
             "accuracy_evaluation": eval_report if eval_ok else {"error": eval_report}
         }, indent=2, ensure_ascii=False)
     except Exception as e:

@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>คู่มือการใช้งาน QA Test Automation — Spectra QA</title>
+<style>
+  :root {
+    --bg: #f7f8fa;
+    --paper: #ffffff;
+    --ink: #1f2937;
+    --muted: #5b6474;
+    --line: #e3e6ec;
+    --accent: #4f46e5;
+    --accent-soft: #eef0ff;
+    --ok: #047857;
+    --ok-soft: #e7f6ef;
+    --warn: #92400e;
+    --warn-soft: #fdf3e1;
+    --bad: #b42318;
+    --bad-soft: #fdecea;
+    --code-bg: #0f172a;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Sarabun", "Noto Sans Thai", "Leelawadee UI", "Segoe UI", system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.75;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 270px minmax(0, 1fr);
+    max-width: 1180px;
+    margin: 0 auto;
+  }
+  nav.toc {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 28px 18px 28px 24px;
+    border-right: 1px solid var(--line);
+    font-size: 14px;
+  }
+  nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 4px; }
+  nav.toc .sub { color: var(--muted); font-size: 12.5px; margin-bottom: 18px; }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; }
+  nav.toc li { margin: 2px 0; }
+  nav.toc a {
+    display: block;
+    padding: 4px 10px;
+    border-radius: 6px;
+    color: var(--ink);
+    text-decoration: none;
+  }
+  nav.toc a:hover { background: var(--accent-soft); color: var(--accent); }
+  nav.toc .lvl2 a { padding-left: 24px; color: var(--muted); font-size: 13px; }
+  main { padding: 36px 48px 80px; min-width: 0; }
+  header.cover {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 28px 32px;
+    margin-bottom: 28px;
+  }
+  header.cover h1 { margin: 0 0 6px; font-size: 30px; line-height: 1.3; }
+  header.cover p { margin: 0; color: var(--muted); }
+  header.cover .meta { margin-top: 14px; font-size: 13.5px; color: var(--muted); }
+  section {
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 26px 32px 18px;
+    margin-bottom: 24px;
+  }
+  h2 {
+    font-size: 23px;
+    margin: 0 0 6px;
+    line-height: 1.35;
+    scroll-margin-top: 16px;
+  }
+  h2 .tag {
+    display: inline-block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-radius: 999px;
+    padding: 1px 10px;
+    margin-right: 8px;
+    vertical-align: 3px;
+  }
+  h3 { font-size: 18px; margin: 26px 0 6px; scroll-margin-top: 16px; }
+  h4 { font-size: 16px; margin: 18px 0 4px; }
+  p { margin: 8px 0; }
+  .lead { color: var(--muted); margin-top: 0; }
+  ul, ol { padding-left: 24px; margin: 8px 0; }
+  li { margin: 3px 0; }
+  code, kbd {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 0.88em;
+    background: #f1f3f7;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 0 5px;
+  }
+  .btn {
+    display: inline-block;
+    font-size: 0.9em;
+    font-weight: 600;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid #d6d9ff;
+    border-radius: 6px;
+    padding: 0 7px;
+    white-space: nowrap;
+  }
+  pre {
+    background: var(--code-bg);
+    color: #e2e8f0;
+    border-radius: 10px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    font-size: 13.5px;
+    line-height: 1.6;
+  }
+  pre code { background: none; border: none; padding: 0; color: inherit; }
+  figure { margin: 16px 0 20px; }
+  figure img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+    cursor: zoom-in;
+  }
+  figcaption { font-size: 13.5px; color: var(--muted); margin-top: 6px; }
+  figcaption b { color: var(--ink); }
+  .note, .warn, .tip, .bad {
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin: 12px 0;
+    font-size: 15px;
+  }
+  .note { background: var(--accent-soft); border-left: 4px solid var(--accent); }
+  .tip { background: var(--ok-soft); border-left: 4px solid var(--ok); }
+  .warn { background: var(--warn-soft); border-left: 4px solid #d97706; }
+  .bad { background: var(--bad-soft); border-left: 4px solid var(--bad); }
+  .note b:first-child, .tip b:first-child, .warn b:first-child, .bad b:first-child { margin-right: 4px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 12px 0 16px;
+    font-size: 14.5px;
+  }
+  th, td {
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--line);
+    padding: 8px 10px;
+  }
+  th { background: #f3f4f8; font-weight: 600; }
+  td.cost-yes { color: var(--bad); font-weight: 600; white-space: nowrap; }
+  td.cost-no { color: var(--ok); font-weight: 600; white-space: nowrap; }
+  .flow {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
+    margin: 16px 0 8px;
+  }
+  .flow .step {
+    background: #fafbff;
+    border: 1px solid #dfe2fb;
+    border-radius: 10px;
+    padding: 12px;
+    font-size: 14px;
+    line-height: 1.5;
+    position: relative;
+  }
+  .flow .step b { display: block; color: var(--accent); margin-bottom: 4px; }
+  .flow .step span { color: var(--muted); }
+  .steps { counter-reset: s; list-style: none; padding-left: 0; }
+  .steps > li {
+    counter-increment: s;
+    position: relative;
+    padding-left: 38px;
+    margin: 10px 0;
+  }
+  .steps > li::before {
+    content: counter(s);
+    position: absolute;
+    left: 0;
+    top: 2px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: #fff;
+    font-size: 13.5px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+  }
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.82);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    z-index: 10;
+    cursor: zoom-out;
+  }
+  .lightbox.open { display: flex; }
+  .lightbox img { max-width: 100%; max-height: 100%; border-radius: 8px; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    nav.toc { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--line); }
+    main { padding: 20px 16px 60px; }
+    section, header.cover { padding: 20px 18px; }
+    .flow { grid-template-columns: 1fr; }
+  }
+  @media print {
+    nav.toc, .lightbox { display: none !important; }
+    .layout { display: block; }
+    main { padding: 0; }
+    section { break-inside: auto; border: none; padding: 0 0 12px; }
+    figure { break-inside: avoid; }
+    body { background: #fff; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav class="toc" aria-label="สารบัญ">
+  <div class="brand">QA Test Automation</div>
+  <div class="sub">คู่มือการใช้งาน · Spectra QA</div>
+  <ol>
+    <li><a href="#overview">ภาพรวมและลำดับการทำงาน</a></li>
+    <li><a href="#prepare">สิ่งที่ต้องเตรียมก่อนใช้งาน</a></li>
+    <li><a href="#screen">ส่วนประกอบของหน้าจอ</a></li>
+    <li><a href="#phase1">Phase 1 · วิเคราะห์ Requirement</a></li>
+    <li class="lvl2"><a href="#p1-run">วิเคราะห์และอ่านผล</a></li>
+    <li class="lvl2"><a href="#p1-table">ตารางราย Requirement</a></li>
+    <li><a href="#phase2">Phase 2 · ตรวจความครอบคลุม</a></li>
+    <li class="lvl2"><a href="#p2-coverage">① ความครอบคลุม</a></li>
+    <li class="lvl2"><a href="#p2-flow">② Business Flow</a></li>
+    <li class="lvl2"><a href="#p2-gaps">③ สิ่งที่ยังขาด</a></li>
+    <li><a href="#phase3">Phase 3 · Test Case &amp; เล่นเว็บจริง</a></li>
+    <li class="lvl2"><a href="#p3-oneclick">1-Click Pipeline</a></li>
+    <li class="lvl2"><a href="#p3-studio">คลัง Test Case &amp; Test Data</a></li>
+    <li class="lvl2"><a href="#p3-testdata">เรื่อง Test Data</a></li>
+    <li class="lvl2"><a href="#p3-webplay">เล่นเว็บจริง (Playwright MCP)</a></li>
+    <li><a href="#phase4">Phase 4 · สร้าง Playwright Script</a></li>
+    <li><a href="#phase5">Phase 5 · รันทดสอบ &amp; วัดผล</a></li>
+    <li><a href="#env">ตั้งค่าบัญชีทดสอบ (.env)</a></li>
+    <li><a href="#cost">ปุ่มไหนเรียก AI (มีค่าใช้จ่าย)</a></li>
+    <li><a href="#faq">ปัญหาที่พบบ่อย</a></li>
+  </ol>
+</nav>
+
+<main>
+<header class="cover">
+  <h1>คู่มือการใช้งาน QA Test Automation</h1>
+  <p>ตั้งแต่วิเคราะห์ Requirement จนถึงรัน Playwright Script จริง — ครบทั้ง 5 Phase พร้อมภาพหน้าจอ</p>
+  <div class="meta">โมดูล: QA Test Automation &amp; Playwright MCP Studio (ดร.จักรกฤษณ์ กลไกอัตโนมัติ · SPEC-05) · ภาพตัวอย่างจากโครงการ 69E — TIFFA - Manifest · ปรับปรุงล่าสุด ธันวาคม 2569</div>
+</header>
+
+<!-- ============================ OVERVIEW ============================ -->
+<section id="overview">
+  <h2>ภาพรวมและลำดับการทำงาน</h2>
+  <p class="lead">โมดูลนี้เปลี่ยนเอกสาร SRS และ Test Case ของโครงการให้เป็นสคริปต์ Playwright (<code>.spec.ts</code>) ที่รันได้จริง ทำงานเป็น 5 Phase ต่อกัน แต่ละ Phase ใช้ผลของ Phase ก่อนหน้า</p>
+  <div class="flow">
+    <div class="step"><b>Phase 1</b>วิเคราะห์ Requirement<br><span>ส่วนไหนควรทำ Automate และทำก่อน-หลัง</span></div>
+    <div class="step"><b>Phase 2</b>ตรวจความครอบคลุม<br><span>Requirement ไหนยังไม่มี Test Case</span></div>
+    <div class="step"><b>Phase 3</b>เตรียม Test Case<br><span>เลือกข้อที่จะทำ แก้ Test Data เล่นเว็บจริง</span></div>
+    <div class="step"><b>Phase 4</b>สร้าง Script<br><span>ได้ไฟล์ <code>.spec.ts</code> ครบทุกข้อที่เลือก</span></div>
+    <div class="step"><b>Phase 5</b>รันและวัดผล<br><span>รันจริง ซ่อมสคริปต์ วัดความแม่นยำ</span></div>
+  </div>
+  <p>ถ้าต้องการให้ระบบทำ Phase 3 → 4 ให้ในคลิกเดียว ใช้ <a href="#p3-oneclick">1-Click Pipeline</a> ที่ด้านบนของ Phase 3</p>
+  <div class="note"><b>หลักสำคัญ:</b> สคริปต์ดีได้เท่ากับ Test Case ที่ใช้สร้าง ถ้า Test Case ยังขาดหรือ Test Data ไม่ตรงกับระบบจริง ให้แก้ที่ QA Document Creation หรือในคลัง Test Case ก่อนสร้างสคริปต์</div>
+</section>
+
+<!-- ============================ PREPARE ============================ -->
+<section id="prepare">
+  <h2>สิ่งที่ต้องเตรียมก่อนใช้งาน</h2>
+  <table>
+    <thead><tr><th style="width:30%">สิ่งที่ต้องมี</th><th>ทำที่ไหน</th><th style="width:22%">ใช้ใน</th></tr></thead>
+    <tbody>
+      <tr><td>เอกสาร SRS ในคลังความรู้ของโครงการ</td><td>อัปโหลดใน Discovery &amp; Docs / QA Consult — ระบบใช้เฉพาะเอกสารประเภท SRS ในการสกัด Requirement</td><td>Phase 1, 2</td></tr>
+      <tr><td>เอกสาร Test Case ของโครงการ</td><td>สร้างใน QA Document Creation (หรืออัปโหลดเป็นไฟล์ Test Case เข้าคลังความรู้) ตารางต้องมีช่อง <code>Req No.</code> ที่อ้างรหัส Requirement</td><td>Phase 2, 3, 4</td></tr>
+      <tr><td>Target Site ของโครงการ (URL ระบบที่จะทดสอบ)</td><td>หน้า <b>การจัดการโครงการ (Project Management)</b> — ติดดาว ★ ให้ Site ที่ใช้เป็นค่าเริ่มต้น</td><td>Phase 3, 4</td></tr>
+      <tr><td>บัญชีทดสอบของระบบเป้าหมาย</td><td>ไฟล์ <code>backend/.env</code> (ดู <a href="#env">ตั้งค่าบัญชีทดสอบ</a>)</td><td>Phase 5</td></tr>
+      <tr><td>Playwright และ Chromium บนเครื่องที่รัน backend</td><td>รันครั้งเดียว: <code>npm install</code> ในโฟลเดอร์ <code>backend/playwright_tests</code> แล้วติดตั้ง Chromium</td><td>Phase 5</td></tr>
+    </tbody>
+  </table>
+  <pre><code>cd backend/playwright_tests
+npm install
+npx playwright install chromium</code></pre>
+  <div class="warn"><b>ข้อจำกัดด้านความปลอดภัย:</b> ระบบไม่อนุญาตให้เปิด URL ที่เป็นเครื่องภายใน เช่น <code>localhost</code>, <code>127.0.0.1</code>, <code>192.168.x.x</code> ต้องใช้ URL ของระบบทดสอบที่เข้าถึงได้ เช่น <code>https://ezysuite-test.tiffaedi.com/</code></div>
+</section>
+
+<!-- ============================ SCREEN ============================ -->
+<section id="screen">
+  <h2>ส่วนประกอบของหน้าจอ</h2>
+  <p class="lead">เปิดเมนู <b>QA Test Automation</b> จากแถบซ้าย แล้วเลือกโครงการ</p>
+  <figure>
+    <img src="images/01-overview.jpg" alt="หน้าแรกของ QA Test Automation">
+    <figcaption><b>ภาพที่ 1</b> หน้าแรกของโมดูล</figcaption>
+  </figure>
+  <ul>
+    <li><b>แถบบนสุด</b> — <span class="btn">เปลี่ยนโครงการ</span>, สถานะ Playwright MCP, เลือก Browser Engine (Chromium / Firefox / WebKit) และ <span class="btn">ตั้งค่า &amp; ดู MCP Tools</span> สำหรับเชื่อมต่อ AI Client ภายนอก</li>
+    <li><b>การ์ด 4 ใบ</b> — สรุปข้อมูลจากโมดูลอื่น: QA Consult &amp; KB (จำนวนเอกสารและ Requirement), QA Document Creation (จำนวน Test Case ที่พร้อมดึง และปุ่ม <span class="btn">ซิงค์ Test Case</span>), QA Analysis Diagram และ Spectra Agents Bridge</li>
+    <li><b>แท็บ Phase 1–5</b> — กดเพื่อสลับ Phase หรือกด <span class="btn">แสดงทุก Phase</span> เพื่อดูต่อกันในหน้าเดียว</li>
+  </ul>
+</section>
+
+<!-- ============================ PHASE 1 ============================ -->
+<section id="phase1">
+  <h2><span class="tag">Phase 1</span>วิเคราะห์ Requirement &amp; วางแผนกลยุทธ์การทำ Automate</h2>
+  <p class="lead">AI อ่าน Requirement จากเอกสาร SRS แล้วบอกว่าข้อไหนควรทำ Automate เต็มรูปแบบ ข้อไหนทำเฉพาะจุด และข้อไหนไม่คุ้มที่จะเขียน พร้อมแผนการทำเป็นระยะ</p>
+
+  <h3 id="p1-run">วิเคราะห์และอ่านผล</h3>
+  <ol class="steps">
+    <li>กด <span class="btn">🔄 สกัด Requirement จากเอกสาร</span> ถ้ายังไม่มี Requirement หรือเอกสาร SRS มีการเปลี่ยนแปลง ระบบจะแยก Requirement ออกมาเป็นรายข้อ (ตัวอย่าง: 3 ไฟล์ 170 ข้อ)</li>
+    <li>(ไม่บังคับ) พิมพ์สิ่งที่ต้องการให้ AI เน้นในช่องด้านขวา เช่น "เน้นการส่งข้อมูลเข้า Ezybus"</li>
+    <li>กด <span class="btn">⚡ วิเคราะห์ Requirement &amp; วางแผน Automate</span> แล้วรอ AI ประมวลผล ผลจะถูกบันทึกไว้ เปิดหน้านี้ครั้งหน้าก็ยังอยู่</li>
+  </ol>
+  <figure>
+    <img src="images/02-phase1-strategy.jpg" alt="Phase 1 สรุปแผนกลยุทธ์">
+    <figcaption><b>ภาพที่ 2</b> สรุปแผนกลยุทธ์ พร้อมปุ่มส่งแผนไปสร้างเอกสาร และปุ่มไป Phase 2</figcaption>
+  </figure>
+  <p>ผลที่ได้มี 3 ส่วน:</p>
+  <ul>
+    <li><b>สรุปแผนกลยุทธ์</b> — ย่อหน้าเดียวบอกภาพรวมและกลุ่มเมนูที่ควรเริ่มก่อน</li>
+    <li><b>การ์ดสรุป 4 ใบ</b> — 🟢 ควรทำ Automate เต็มรูปแบบ, 🟡 ทำเฉพาะจุดหลัก, ⚪ ไม่จำเป็นต้องเขียน และสัดส่วน Coverage ที่เหมาะสม</li>
+    <li><b>Roadmap 3 ระยะ</b> — ระยะที่ 1 Core Business &amp; Smoke (P0), ระยะที่ 2 Regression &amp; Negative (P1), ระยะที่ 3 Integration และตรวจ UX ด้วยคน (P2–P3) แต่ละระยะระบุรหัส Requirement เป้าหมาย</li>
+  </ul>
+  <figure>
+    <img src="images/03-phase1-roadmap.jpg" alt="การ์ดสรุปและ Roadmap">
+    <figcaption><b>ภาพที่ 3</b> การ์ดสรุปจำนวน Requirement แต่ละกลุ่ม และ Roadmap 3 ระยะ</figcaption>
+  </figure>
+  <p>ปุ่มใต้สรุป:</p>
+  <ul>
+    <li><span class="btn">📄 ส่งแผนไปสร้างเอกสารใน QA Doc Creation</span> — นำแผนไปจัดทำเป็นเอกสาร Test Strategy / Test Plan</li>
+    <li><span class="btn">นำแผนที่เลือก (N ข้อ) ไปตรวจความครอบคลุม &amp; Flow (Phase 2) →</span> — ไป Phase ถัดไป</li>
+  </ul>
+
+  <h3 id="p1-table">ตารางวิเคราะห์ราย Requirement</h3>
+  <p>เลื่อนลงจะพบการ์ดของ Requirement ทุกข้อ แต่ละข้อบอก Priority (P0–P3), ROI, เหตุผลและผลกระทบต่อธุรกิจ, ข้อดี, ข้อเสีย/ข้อควรระวัง และแนวทางที่แนะนำ กรองได้ด้วยปุ่ม <span class="btn">ทั้งหมด</span> <span class="btn">ควรทำ Automate</span> <span class="btn">ทำเฉพาะจุด</span> <span class="btn">ไม่จำเป็นต้องเขียน</span></p>
+  <figure>
+    <img src="images/04-phase1-per-requirement.jpg" alt="ตารางวิเคราะห์ราย Requirement">
+    <figcaption><b>ภาพที่ 4</b> การ์ดราย Requirement — ติ๊กช่องหน้ารหัสเพื่อเลือกข้อที่จะอยู่ในแผน</figcaption>
+  </figure>
+  <p>ช่องติ๊กหน้ารหัส Requirement คือ "แผนที่เลือก" ค่าเริ่มต้นจะเลือกกลุ่มที่ควรทำและทำเฉพาะจุด ถ้าตอนสร้างสคริปต์ไม่ได้เลือก Test Case เอง ระบบจะใช้รายการนี้กรอง Test Case ให้</p>
+  <figure>
+    <img src="images/05-phase1-requirements.jpg" alt="รายการ Requirement จากเอกสาร SRS">
+    <figcaption><b>ภาพที่ 5</b> เอกสารต้นทาง — กดชื่อไฟล์เพื่อกรองเฉพาะเอกสาร หรือค้นหาด้วยรหัส/ชื่อ กดลูกศรด้านขวาเพื่อดูรายละเอียดของข้อ</figcaption>
+  </figure>
+</section>
+
+<!-- ============================ PHASE 2 ============================ -->
+<section id="phase2">
+  <h2><span class="tag">Phase 2</span>ตรวจความครอบคลุมของ Test Case &amp; วิเคราะห์ Business Flow</h2>
+  <p class="lead">ก่อนเขียน Automate ต้องรู้ว่า Requirement แต่ละข้อมี Test Case รองรับแล้วหรือยัง กด <span class="btn">🔄 ตรวจใหม่อีกครั้ง</span> เมื่อมีการเพิ่มหรือแก้เอกสาร Test Case</p>
+  <figure>
+    <img src="images/06-phase2-top.jpg" alt="Phase 2 หน้าแรก">
+    <figcaption><b>ภาพที่ 6</b> คำอธิบาย 3 งานของ Phase 2 และสรุปผลการตรวจล่าสุด</figcaption>
+  </figure>
+  <p>แถบสรุปบอกตัวเลขรวม เช่น "ข้อกำหนดทั้งหมด 170 ข้อ — มี Test Case รองรับแล้ว 72 ข้อ (42%)" และเวลาที่ตรวจล่าสุด ผลแบ่งเป็น 3 ส่วน:</p>
+
+  <h3 id="p2-coverage">① ความครอบคลุมแยกตามเอกสาร SRS (ระบบนับเอง ไม่ใช้ AI)</h3>
+  <figure>
+    <img src="images/07-phase2-coverage.jpg" alt="ตารางความครอบคลุม">
+    <figcaption><b>ภาพที่ 7</b> ตารางความครอบคลุมต่อเอกสาร และปุ่มไปสร้าง Test Case ให้เอกสารที่ยังไม่มี</figcaption>
+  </figure>
+  <ul>
+    <li>ระบบจับคู่รหัส Requirement ใน SRS กับช่อง <code>Req No.</code> ของ Test Case ถ้า Test Case ทดสอบเรื่องนั้นแต่ระบุรหัสผิด ระบบจะนับว่ายังไม่มี</li>
+    <li>คอลัมน์ "มีแต่เคส Positive" คือ Requirement ที่ยังไม่มีเคส Negative</li>
+    <li>เอกสารที่ยังไม่มี Test Case เลยจะมีแถบสีแดงพร้อมปุ่ม <span class="btn">สร้าง Test Case ใน QA Document Creation →</span></li>
+  </ul>
+
+  <h3 id="p2-flow">② Business Flow ที่ AI สรุป</h3>
+  <p>AI จัดกลุ่ม Requirement ที่ทำงานต่อเนื่องกันตามลำดับการใช้งาน เช่น สร้างเอกสาร → ตรวจสอบ → ส่งเข้า Ezybus → ดาวน์โหลด XML ใช้เป็นลำดับในการเขียน Automate แบบ E2E ส่วนนี้ AI สรุปจากเอกสาร ยังไม่ได้ตรวจกับระบบจริง</p>
+
+  <h3 id="p2-gaps">③ สิ่งที่ Test Case ยังขาด</h3>
+  <p>มี 3 แท็บ: <span class="btn">ยังไม่มี Test Case</span>, <span class="btn">มีแต่เคส Positive</span> และ <span class="btn">AI แนะนำให้เพิ่ม</span></p>
+  <figure>
+    <img src="images/08-phase2-ai-suggestions.jpg" alt="แท็บ AI แนะนำให้เพิ่ม">
+    <figcaption><b>ภาพที่ 8</b> แท็บ AI แนะนำให้เพิ่ม — กรองตามเอกสารได้ แต่ละข้อบอกระดับความสำคัญ รหัส Requirement และเงื่อนไขที่ควรเพิ่ม</figcaption>
+  </figure>
+  <ol class="steps">
+    <li>อ่านข้อแนะนำ แล้วติ๊กเฉพาะข้อที่ตรวจแล้วว่าถูก (AI อาจผิดได้)</li>
+    <li>แถบด้านล่างจะบอกว่าจะสร้าง Test Case ฉบับใหม่ของเอกสารไหน เช่น "Test Case SRS_e-Manifest_AirManifest_v1.0 V.1"</li>
+    <li>กด <span class="btn">ส่งไปสร้าง Test Case ฉบับใหม่ →</span> ระบบจะเปิด QA Document Creation และเตรียมคำสั่งไว้ให้ ยังไม่เริ่มสร้างจนกว่าจะกดยืนยันในหน้านั้น</li>
+  </ol>
+  <figure>
+    <img src="images/09-phase2-send.jpg" alt="ส่งข้อแนะนำไปสร้าง Test Case">
+    <figcaption><b>ภาพที่ 9</b> เลือกแล้ว 2 ข้อ — แถบด้านล่างบอกชื่อ Test Case ฉบับที่จะสร้าง</figcaption>
+  </figure>
+  <div class="tip"><b>ลำดับที่แนะนำ:</b> สร้าง Test Case ให้เอกสารที่ยังไม่มี → เพิ่มเคส Negative → ส่งข้อแนะนำที่ถูกต้อง → กลับมากด "ตรวจใหม่อีกครั้ง" → ไป Phase 3</div>
+</section>
+
+<!-- ============================ PHASE 3 ============================ -->
+<section id="phase3">
+  <h2><span class="tag">Phase 3</span>ดึง Test Case ระบบ &amp; เล่นเว็บจริง (Playwright MCP)</h2>
+  <p class="lead">เลือก Test Case ที่จะทำเป็นสคริปต์ ตรวจ Test Data และ (ถ้าต้องการ) ให้ระบบเปิดเว็บจริงเพื่อเก็บ Locator ของหน้าจอ</p>
+
+  <h3 id="p3-oneclick">1-Click Autonomous Flow &amp; Smart Test Data Pipeline</h3>
+  <p>ทำ 4 ขั้นต่อกันในคลิกเดียว และทำงานเบื้องหลัง ปิดหน้าแล้วกลับมาดูความคืบหน้าได้</p>
+  <figure>
+    <img src="images/10-phase3-oneclick.jpg" alt="แบนเนอร์ 1-Click">
+    <figcaption><b>ภาพที่ 10</b> แบนเนอร์ 1-Click — ช่อง URL ดึง Target Site ★ ของโครงการมาให้ และมีปุ่มสลับ Site</figcaption>
+  </figure>
+  <ol class="steps">
+    <li><b>เลือกเว็บที่จะทดสอบ</b> — ช่อง URL ดึง Site ที่ติดดาว ★ จากหน้าจัดการโครงการมาให้ กดปุ่ม <span class="btn">TEST</span> / <span class="btn">DEV</span> เพื่อสลับ หรือพิมพ์ URL เอง</li>
+    <li><b>กรอก Username / Password</b> ของบัญชีทดสอบ ใช้ตอนเล่นเว็บในขั้นที่ ① เพื่อให้เข้าไปเก็บ Locator ของหน้าหลังล็อกอินได้ ระบบไม่บันทึกค่านี้</li>
+    <li><b>ตรวจรายการตรวจก่อนเริ่ม</b> (ภาพที่ 11) แล้วกด <span class="btn">🚀 วิเคราะห์เว็บ + สังเคราะห์ Test Data + เจนสคริปต์อัตโนมัติ (1-Click)</span></li>
+  </ol>
+  <figure>
+    <img src="images/11-phase3-checklist.jpg" alt="รายการตรวจก่อนเริ่ม">
+    <figcaption><b>ภาพที่ 11</b> รายการตรวจก่อนเริ่ม 3 ข้อ และตัวเลือก "ตรวจ Phase 2 ใหม่ด้วย"</figcaption>
+  </figure>
+  <table>
+    <thead><tr><th style="width:26%">รายการ</th><th>✅ พร้อม</th><th>⚠️ เตือน (เริ่มได้ แต่มีกล่องยืนยัน)</th><th>⛔ ปุ่มกดไม่ได้</th></tr></thead>
+    <tbody>
+      <tr><td>เว็บที่จะทดสอบ</td><td>URL ถูกต้อง</td><td>ไม่ได้ใส่ URL → ข้ามขั้น ①</td><td>localhost / IP ภายใน / URL ผิดรูปแบบ</td></tr>
+      <tr><td>บัญชีสำหรับเล่นเว็บ (ขั้น ①)</td><td>กรอกครบ</td><td>ไม่ได้กรอก → เล่นได้แค่หน้า Login</td><td>กรอกช่องเดียว</td></tr>
+      <tr><td>บัญชีที่ Script ใช้ตอนรัน (Phase 5)</td><td>ตั้งใน <code>backend/.env</code> แล้ว</td><td>ยังไม่ได้ตั้ง หรือ URL ใน .env ไม่ตรงกับช่อง URL</td><td>—</td></tr>
+    </tbody>
+  </table>
+  <p>ระหว่างทำงานจะมีหน้าจอความคืบหน้า 4 ขั้น:</p>
+  <figure>
+    <img src="images/14-phase3-progress.jpg" alt="ความคืบหน้า 1-Click" style="max-width:600px">
+    <figcaption><b>ภาพที่ 12</b> ความคืบหน้าทีละขั้น — ขั้นสร้าง Script มีแถบบอกจำนวนครั้งที่เรียก AI</figcaption>
+  </figure>
+  <table>
+    <thead><tr><th style="width:30%">ขั้น</th><th>สิ่งที่ทำ</th></tr></thead>
+    <tbody>
+      <tr><td>① เล่นเว็บจริงและเก็บ Locator</td><td>เปิดเว็บ ล็อกอิน (ถ้ากรอกบัญชี) ดึงปุ่ม/ช่องกรอกจริง บอกผลเช่น "1 หน้า, 9 ขั้นตอน, 6 Locator" หรือ "ได้แค่หน้า Login"</td></tr>
+      <tr><td>② เติม Test Data ให้ข้อที่ยังว่าง</td><td>เติมเฉพาะข้อที่ Test Data ว่าง ข้อที่มีข้อมูลแล้วไม่ถูกแก้</td></tr>
+      <tr><td>③ ตรวจความครอบคลุม (Phase 2)</td><td>ใช้รายงาน Phase 2 ที่บันทึกไว้ (ข้าม ⏭️) ถ้าติ๊ก "ตรวจ Phase 2 ใหม่ด้วย" จะรันใหม่</td></tr>
+      <tr><td>④ สร้าง Playwright Script</td><td>สร้างจาก Test Case ที่เลือก ชุดละ 8 ข้อ เสร็จแล้วหน้าจอจะไปที่ Phase 4 พร้อมผล</td></tr>
+    </tbody>
+  </table>
+  <div class="note"><b>หมายเหตุ:</b> ถ้ากดซ้ำระหว่างที่รอบเดิมยังทำงาน ระบบจะแสดงรอบเดิมแทนการเริ่มใหม่ สถานะเก็บในหน่วยความจำของ backend ถ้ารีสตาร์ท backend ระหว่างทำงาน รอบนั้นจะหายไป</div>
+
+  <h3>โหมดการสร้างสคริปต์</h3>
+  <ul>
+    <li><b>โหมดที่ 1 · Test Case ของระบบ</b> — แปลง Steps และ Expected Result ของ Test Case เป็นสคริปต์ Locator มาจากชื่อปุ่ม/ฟิลด์ในข้อความ</li>
+    <li><b>โหมดที่ 2 · เล่นเว็บจริง</b> — ใช้ขั้นตอนที่บันทึกได้จากการเล่นเว็บ</li>
+    <li><b>โหมดที่ 3 · Hybrid (แนะนำ)</b> — ใช้ Test Case เป็นเกณฑ์ และใช้ Locator ที่เก็บจากเว็บจริงเมื่อมี</li>
+  </ul>
+
+  <h3 id="p3-studio">คลัง Test Case &amp; Test Data Studio</h3>
+  <p>รวม Test Case ทั้งหมดของโครงการ (ตัวอย่าง: เลือกแล้ว 395 จาก 459 ข้อ) ค่าเริ่มต้นจะเลือกข้อที่เอกสารระบุว่า Automate ได้</p>
+  <figure>
+    <img src="images/12-phase3-studio.jpg" alt="คลัง Test Case">
+    <figcaption><b>ภาพที่ 13</b> แถบเครื่องมือ ช่องค้นหา ตัวกรอง และการ์ด Test Case พร้อมช่อง Test Data</figcaption>
+  </figure>
+  <table>
+    <thead><tr><th style="width:36%">ปุ่ม</th><th>ใช้ทำอะไร</th></tr></thead>
+    <tbody>
+      <tr><td><span class="btn">✨ AI เติม Test Data ให้ข้อที่ยังว่าง</span></td><td>ให้ AI เติม Test Data เฉพาะข้อที่ยังว่าง ข้อที่มีอยู่แล้วไม่ถูกแก้</td></tr>
+      <tr><td><span class="btn">📥 นำเข้า CSV/JSON</span></td><td>นำเข้า Test Data หรือ Test Case จากไฟล์ เหมาะกับข้อมูลจริงที่ทีม QA เตรียมไว้</td></tr>
+      <tr><td><span class="btn">📤 ส่งออก CSV</span></td><td>ดาวน์โหลดรายการทั้งหมดไปแก้ใน Excel แล้วนำเข้ากลับ</td></tr>
+      <tr><td><span class="btn">+ เพิ่ม Test Case เอง</span></td><td>เพิ่มข้อที่ไม่มีในเอกสาร</td></tr>
+      <tr><td><span class="btn">🔄 ดึง/สกัด Test Case ใหม่จากทุก Agent</span></td><td>ล้างคลังแล้วดึงใหม่จากเอกสารทั้งหมด</td></tr>
+      <tr><td><span class="btn">⚡ สร้าง Playwright Script จาก Test Case ที่เลือก</span></td><td>สร้างสคริปต์ทันที (ทางลัดไป Phase 4)</td></tr>
+    </tbody>
+  </table>
+  <div class="bad"><b>ระวัง:</b> <span class="btn">🔄 ดึง/สกัด Test Case ใหม่จากทุก Agent</span> ลบรายการทั้งหมดแล้วสร้างใหม่จากเอกสาร Test Data ที่แก้ไว้ Test Case ที่เพิ่มเองหรือนำเข้า และการติ๊กเลือกจะหายไป ถ้าแก้ไว้เยอะ ให้กด <span class="btn">📤 ส่งออก CSV</span> เก็บไว้ก่อน (ถ้าแค่แก้เอกสาร Test Case ไม่ต้องกดปุ่มนี้ ระบบตรวจพบและอัปเดตให้เองเมื่อเปิดหน้า)</div>
+  <p>ในการ์ด Test Case แต่ละข้อ: ติ๊กช่องหน้ารหัสเพื่อเลือก/ไม่เลือก แก้ Test Data ในช่อง <code>key=value</code> แล้วกด <span class="btn">💾 บันทึก</span> หรือ <span class="btn">🗑️ ลบ</span> เพื่อลบข้อนั้น ใช้ปุ่ม <span class="btn">ทั้งหมด</span> <span class="btn">Positive</span> <span class="btn">Negative</span> <span class="btn">✓ เลือกทั้งหมด</span> <span class="btn">ล้างที่เลือก</span> เพื่อกรองและเลือกหลายข้อ</p>
+
+  <h3 id="p3-testdata">เรื่อง Test Data ที่ควรรู้</h3>
+  <p>Test Data ในคลังมาจากเอกสาร Test Case ซึ่ง AI สร้างตอนทำเอกสาร ไม่ใช่ข้อมูลที่มีอยู่จริงในระบบทดสอบ ระบบยังค้นหาข้อมูลจริงในระบบเป้าหมายเองไม่ได้ แบ่งได้ 4 แบบ:</p>
+  <table>
+    <thead><tr><th style="width:24%">ประเภท</th><th style="width:30%">ตัวอย่าง</th><th>ควรทำอย่างไร</th></tr></thead>
+    <tbody>
+      <tr><td>ค่าที่พิมพ์กรอก</td><td><code>Vessel Name: '!!!@@@###'</code>, เลขเกินความยาว</td><td>ใช้ได้เลย ถ้าเป็นเคสสร้างเอกสาร ต้องไม่ซ้ำกันในแต่ละรอบ</td></tr>
+      <tr><td>รายการที่ต้องมีอยู่ก่อน</td><td><code>RCN: Valid-RCN-001</code>, เอกสารสถานะ Draft</td><td>แทนด้วยข้อมูลจริงในระบบทดสอบ (นำเข้า CSV) หรือให้ test สร้างข้อมูลเองก่อน</td></tr>
+      <tr><td>ข้อความที่ระบบต้องแสดง</td><td><code>Invalid Format</code>, <code>Required field missing</code></td><td>ตรวจกับระบบจริงก่อน อาจเป็นข้อความที่ AI แต่งขึ้น</td></tr>
+      <tr><td>ขึ้นกับเวลาหรือสถานะ</td><td>ETA &lt; 12 ชม., รอผลตอบกลับจาก TCD/MD</td><td>เตรียมข้อมูลก่อนรัน สคริปต์มักทำเครื่องหมาย <code>test.fixme</code> ไว้</td></tr>
+    </tbody>
+  </table>
+  <div class="warn"><b>อย่าใส่รหัสผ่านจริงในช่อง Test Data:</b> ช่องนี้เก็บในฐานข้อมูลและถูกส่งให้ AI ตอนสร้างสคริปต์ บัญชีที่ใช้ล็อกอินให้ตั้งใน <code>backend/.env</code> เท่านั้น</div>
+
+  <h3 id="p3-webplay">ส่ง Playwright MCP เข้าเล่นเว็บจริง</h3>
+  <p>ใช้เมื่อต้องการเก็บ Locator ของหน้าจอจริงโดยไม่สร้างสคริปต์ทันที</p>
+  <figure>
+    <img src="images/13-phase3-webplay.jpg" alt="กล่องเล่นเว็บจริง">
+    <figcaption><b>ภาพที่ 14</b> กล่องเล่นเว็บจริง — URL, Username, Password และช่องสั่งงาน</figcaption>
+  </figure>
+  <ol class="steps">
+    <li>ตรวจ URL (ใช้ช่องเดียวกับ 1-Click) และกรอก Username / Password</li>
+    <li>(ไม่บังคับ) บอก Flow ที่ต้องการในช่องสั่งงาน เช่น "ล็อกอินแล้วเข้าเมนู Container List กดค้นหา"</li>
+    <li>กด <span class="btn">▶️ ส่ง Playwright MCP เข้าเล่นระบบบนเว็บจริง</span> ผลจะแสดงขั้นตอนที่บันทึก Locator ที่พบ และภาพหน้าจอ</li>
+    <li>กด <span class="btn">ไป Phase 4 (สร้าง Playwright Script .spec.ts) →</span></li>
+  </ol>
+  <div class="note"><b>ขอบเขตของการเล่นเว็บ:</b> ตัวเล่นเว็บกรอกข้อมูลได้ไม่เกิน 4 ช่อง ตรวจปุ่ม และตามลิงก์ได้ 2 ลิงก์ต่อรอบ เหมาะกับการเก็บ Locator ของหน้าหลัก ไม่ใช่การเดินทุกเมนู</div>
+</section>
+
+<!-- ============================ PHASE 4 ============================ -->
+<section id="phase4">
+  <h2><span class="tag">Phase 4</span>สร้าง Automate Script มาตรฐาน Playwright TypeScript</h2>
+  <p class="lead">สร้าง <code>.spec.ts</code> ครบทุก Test Case ที่เลือก แบ่งไฟล์ตามเมนู ไฟล์ละไม่เกิน 8 ข้อ</p>
+  <figure>
+    <img src="images/15-phase4-start.jpg" alt="Phase 4 เลือกโหมด">
+    <figcaption><b>ภาพที่ 15</b> เลือกแหล่งข้อมูลแล้วกดสร้าง</figcaption>
+  </figure>
+  <ol class="steps">
+    <li>เลือกโหมด: Test Case ระบบ / เล่นเว็บจริง / Hybrid</li>
+    <li>กด <span class="btn">🚀 สร้าง Playwright Automate Script (.spec.ts)</span> ปุ่มจะบอกจำนวน test และจำนวนครั้งที่เรียก AI ระหว่างรอ (ประมาณ 1 ครั้งต่อ 8 ข้อ ทำพร้อมกัน 4 ชุด)</li>
+    <li>อ่านกล่องสรุปผล (ภาพที่ 16)</li>
+  </ol>
+  <figure>
+    <img src="images/16-phase4-summary.jpg" alt="สรุปผลการสร้างสคริปต์">
+    <figcaption><b>ภาพที่ 16</b> กล่องสรุป รายการข้อที่ยังสร้างไม่ได้ และการ์ดไฟล์ (ภาพตัวอย่างนี้แสดง 3 ไฟล์จริงที่สร้างไว้แล้ว)</figcaption>
+  </figure>
+  <p>กล่องสรุปบอก:</p>
+  <ul>
+    <li><b>สร้างได้กี่ข้อจากที่เลือก</b> เช่น "สร้าง test ได้ 24/26 ข้อ ใน 3 ไฟล์"</li>
+    <li><b>จำนวน <code>test.fixme</code></b> — ข้อที่ AI เห็นว่ารันอัตโนมัติไม่ได้ทั้งหมด (ต้องเตรียมข้อมูลหรือพึ่งระบบภายนอก) จะไม่ถูกนับเป็นผ่านหรือไม่ผ่าน</li>
+    <li><b>คำเตือนเรื่อง Locator</b> — ถ้าไม่ได้เล่นเว็บจริงก่อน Locator มาจากข้อความใน Test Case และยังไม่ได้ตรวจกับหน้าจริง</li>
+    <li><b>▸ ยังสร้างไม่ได้ N ข้อ</b> — กดเพื่อดูรายการและเหตุผล แล้วกด <span class="btn">🔁 สร้างใหม่เฉพาะ N ข้อนี้</span> ระบบสร้างเฉพาะข้อที่ขาดและรวมกับผลเดิม</li>
+  </ul>
+  <p>การ์ดแต่ละไฟล์แสดงชื่อเมนู จำนวน test ชื่อไฟล์ รหัส Test Case ที่ครอบคลุม และจำนวน fixme กดการ์ดเพื่อเปิดโค้ด</p>
+  <figure>
+    <img src="images/17-phase4-code.jpg" alt="โค้ดสคริปต์">
+    <figcaption><b>ภาพที่ 17</b> โค้ดของไฟล์ที่เลือก แก้ได้ในหน้าจอแล้วกด "บันทึกการแก้ไขโค้ด"</figcaption>
+  </figure>
+  <p>โครงสร้างของทุกไฟล์:</p>
+  <ul>
+    <li>import <code>login</code>, <code>openApp</code>, <code>BASE_URL</code> จากไฟล์กลาง <code>spectra_auth.ts</code> ซึ่งอ่านบัญชีจาก <code>.env</code> ไม่มีรหัสผ่านอยู่ในโค้ด</li>
+    <li>1 Test Case = 1 <code>test(...)</code> ชื่อขึ้นต้นด้วยรหัส เช่น <code>'69E-CLIS-001: ...'</code> และมี Tag <code>@tc_id</code> / <code>@req_code</code> โยงกลับไปที่ Test Case</li>
+    <li>ชื่อไฟล์ตามเมนูและช่วงรหัส เช่น <code>container_list_001_008.spec.ts</code></li>
+  </ul>
+  <p>ไฟล์ถูกบันทึกที่ <code>backend/playwright_tests/&lt;project_id&gt;/</code> ดาวน์โหลดทั้งหมดได้จากปุ่ม <span class="btn">📦 ดาวน์โหลดสคริปต์ทั้งหมด (.zip)</span> ด้านบน</p>
+  <div class="warn"><b>สร้างหลายรอบ:</b> ถ้าแต่ละรอบเลือก Test Case ไม่เหมือนกัน ชื่อไฟล์จะต่างกันและไฟล์ของรอบเก่ายังอยู่ ทำให้มี test ซ้ำในโฟลเดอร์ ควรลบไฟล์เก่าก่อนสร้างชุดใหม่ทั้งหมด</div>
+</section>
+
+<!-- ============================ PHASE 5 ============================ -->
+<section id="phase5">
+  <h2><span class="tag">Phase 5</span>รันทดสอบ, ซ่อมแซมอัตโนมัติ &amp; วัดผลความแม่นยำ</h2>
+  <p class="lead">รันไฟล์ที่เลือกใน Phase 4 ด้วย Playwright จริงบนเครื่อง backend</p>
+  <figure>
+    <img src="images/18-phase5-start.jpg" alt="Phase 5">
+    <figcaption><b>ภาพที่ 18</b> ปุ่มรันและปุ่มวัดผลความแม่นยำ</figcaption>
+  </figure>
+  <ol class="steps">
+    <li>ใน Phase 4 กดการ์ดไฟล์ที่ต้องการ แล้วกด <span class="btn">▶️ รันสคริปต์นี้ &amp; วัดผลความแม่นยำ →</span> หรือมาที่ Phase 5 แล้วกด <span class="btn">▶️ รันสคริปต์ทดสอบ &amp; วัดผลความแม่นยำ (Run &amp; Evaluate)</span></li>
+    <li>ระบบรันเฉพาะไฟล์นั้น แล้วแสดงผลจาก Playwright ในกล่อง Console Output</li>
+    <li>ถ้ามี test ไม่ผ่าน จะมีปุ่ม <span class="btn">🛠️ ซ่อมแซมสคริปต์ด้วย Agent 5 (Self-Healing &amp; Auto-Save)</span> ให้ AI อ่าน error แล้วแก้โค้ดและบันทึกให้ พร้อมบอกสาเหตุและสิ่งที่แก้</li>
+    <li>กด <span class="btn">📊 วัดผลความแม่นยำเทียบ Flow &amp; Business ลูกค้า</span> เพื่อดูคะแนนโดยไม่ต้องรันใหม่</li>
+  </ol>
+  <figure>
+    <img src="images/19-phase5-output.jpg" alt="ผลการรัน">
+    <figcaption><b>ภาพที่ 19</b> ผลการรันจริงของ <code>container_list_001_008.spec.ts</code> ขณะที่ยังไม่ได้ตั้งบัญชีใน .env — ทั้ง 8 test ถูกข้าม (skipped)</figcaption>
+  </figure>
+  <div class="bad"><b>อ่านผลให้ครบ:</b> ป้าย "✓ Test Execution Passed" ขึ้นเมื่อไม่มี test ล้มเหลว รวมถึงกรณีที่ทุก test ถูกข้าม (เช่นภาพที่ 19 ที่บรรทัดสุดท้ายเป็น <code>8 skipped</code>) ให้ดูบรรทัดสรุปท้าย Console เสมอว่า passed / failed / skipped กี่ข้อ</div>
+  <h3>รายงานความแม่นยำ (Accuracy Scorecard)</h3>
+  <p>AI ประเมินสคริปต์เทียบกับ Test Case และ Business Rule ได้คะแนน 4 ด้าน:</p>
+  <ul>
+    <li>🎯 ความแม่นยำรวม (Overall Accuracy)</li>
+    <li>🔄 ความถูกต้องตาม Flow การทำงาน (Flow Alignment)</li>
+    <li>💼 ความตรงกับ Business ลูกค้า (Business Compliance)</li>
+    <li>🛡️ ความเสถียรของ Locator (Locator Resilience) — ใช้ <code>getByRole</code> / <code>getByLabel</code> / <code>getByTestId</code> มากแค่ไหน</li>
+  </ul>
+  <p>พร้อมตารางรายข้อ Test Case ↔ Business Rule ↔ Assertion ในสคริปต์ และข้อเสนอแนะ ส่งรายงานไปทำเอกสารได้ด้วยปุ่มส่งไป QA Doc Creation</p>
+  <div class="bad"><b>ข้อจำกัดของคะแนนในเวอร์ชันปัจจุบัน:</b> คะแนนนี้ AI ประเมินจากการอ่านโค้ด ไม่ได้ตรวจว่า Locator มีอยู่จริงบนหน้าเว็บหรือ Test Data ใช้ได้จริง และนับกรณีที่ทุก test ถูกข้ามว่า "รันผ่าน" คะแนนจึงอาจสูงเกินจริง (เช่น 80–90%) แม้ไม่มี test ไหนได้รันกับระบบจริงเลย ให้ใช้ผล passed / failed / skipped ใน Console เป็นตัวตัดสิน</div>
+</section>
+
+<!-- ============================ ENV ============================ -->
+<section id="env">
+  <h2>ตั้งค่าบัญชีทดสอบ (.env)</h2>
+  <p class="lead">สคริปต์ทุกไฟล์ล็อกอินผ่าน <code>spectra_auth.ts</code> ซึ่งอ่านค่าจาก <code>backend/.env</code> เพื่อไม่ให้รหัสผ่านอยู่ในไฟล์ <code>.spec.ts</code></p>
+  <pre><code>SPECTRA_TEST_BASE_URL=https://ezysuite-test.tiffaedi.com/
+SPECTRA_TEST_USERNAME=&lt;บัญชีทดสอบ&gt;
+SPECTRA_TEST_PASSWORD=&lt;รหัสผ่านบัญชีทดสอบ&gt;</code></pre>
+  <ul>
+    <li>ใช้บัญชีทดสอบโดยเฉพาะ ไม่ใช้บัญชีส่วนตัว</li>
+    <li>แก้ไฟล์แล้วต้องรีสตาร์ท backend</li>
+    <li>ถ้าไม่ตั้ง ทุก test ที่ต้องล็อกอินจะถูกข้ามพร้อมข้อความ "ตั้งค่า SPECTRA_TEST_USERNAME และ SPECTRA_TEST_PASSWORD ใน .env ของ backend ก่อนรัน"</li>
+    <li>รายการตรวจใน 1-Click จะบอกว่าตั้งค่าแล้วหรือยัง (ไม่แสดงค่า)</li>
+  </ul>
+</section>
+
+<!-- ============================ COST ============================ -->
+<section id="cost">
+  <h2>ปุ่มไหนเรียก AI (มีค่าใช้จ่าย)</h2>
+  <table>
+    <thead><tr><th>ปุ่ม / การทำงาน</th><th style="width:16%">เรียก AI</th><th>หมายเหตุ</th></tr></thead>
+    <tbody>
+      <tr><td>Phase 1 · สกัด Requirement จากเอกสาร</td><td class="cost-yes">ใช่</td><td>ทำเมื่อเอกสาร SRS เปลี่ยน</td></tr>
+      <tr><td>Phase 1 · วิเคราะห์ Requirement &amp; วางแผน</td><td class="cost-yes">ใช่</td><td>ผลถูกบันทึก ไม่ต้องกดซ้ำ</td></tr>
+      <tr><td>Phase 2 · ตรวจใหม่อีกครั้ง</td><td class="cost-yes">ใช่ (ส่วน ② และ ③)</td><td>ส่วน ① ระบบนับเอง</td></tr>
+      <tr><td>Phase 3 · AI เติม Test Data ให้ข้อที่ยังว่าง</td><td class="cost-yes">ใช่</td><td>เฉพาะข้อที่ว่าง</td></tr>
+      <tr><td>Phase 3 · เล่นเว็บจริง</td><td class="cost-yes">ใช่ (1 ครั้ง)</td><td>สรุปผลการเล่นเว็บ</td></tr>
+      <tr><td>1-Click Pipeline</td><td class="cost-yes">ใช่</td><td>ขั้น ① + ④ (และ ③ ถ้าติ๊กตรวจใหม่)</td></tr>
+      <tr><td>Phase 4 · สร้าง Script</td><td class="cost-yes">ใช่</td><td>ประมาณ 1 ครั้งต่อ 8 Test Case</td></tr>
+      <tr><td>Phase 5 · รันและวัดผล / วัดผลความแม่นยำ / Self-Healing</td><td class="cost-yes">ใช่</td><td>การรันเองไม่เรียก AI ส่วนการวัดผลและการซ่อมเรียก</td></tr>
+      <tr><td>ค้นหา กรอง เลือก Test Case, บันทึก Test Data, นำเข้า/ส่งออก CSV, ดาวน์โหลด .zip</td><td class="cost-no">ไม่</td><td></td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ============================ FAQ ============================ -->
+<section id="faq">
+  <h2>ปัญหาที่พบบ่อย</h2>
+  <h4>ช่อง URL ขึ้น ⛔ "เป็นเครื่องภายใน ระบบไม่อนุญาตให้เปิด"</h4>
+  <p>URL เป็น localhost หรือ IP ภายใน ให้เลือก Target Site ของโครงการ หรือแก้ Site ในหน้าจัดการโครงการแล้วรีเฟรชหน้า</p>
+  <h4>ขั้น ① บอก "ได้แค่หน้า Login"</h4>
+  <p>ไม่ได้กรอก Username / Password หรือกรอกแล้วล็อกอินไม่ผ่าน ตรวจบัญชีแล้วรันใหม่</p>
+  <h4>รันแล้วทุก test ถูกข้าม (skipped)</h4>
+  <p>ยังไม่ได้ตั้งบัญชีใน <code>backend/.env</code> หรือตั้งแล้วแต่ยังไม่ได้รีสตาร์ท backend</p>
+  <h4>test ล้มเหลวเพราะหาปุ่ม/ช่องไม่เจอ</h4>
+  <p>Locator ที่สร้างจากข้อความใน Test Case ไม่ตรงกับหน้าจอจริง ใช้ Self-Healing, แก้โค้ดในหน้าจอ หรือเล่นเว็บจริงด้วยบัญชีที่ล็อกอินได้ก่อนแล้วสร้างใหม่ด้วยโหมด Hybrid</p>
+  <h4>Phase 2 บอกว่า Requirement ไม่มี Test Case ทั้งที่มี</h4>
+  <p>Test Case ระบุรหัสในช่อง <code>Req No.</code> ไม่ตรงกับรหัสใน SRS แก้รหัสในเอกสาร Test Case แล้วกดตรวจใหม่</p>
+  <h4>Test Data หายหลังกดปุ่มดึง Test Case ใหม่</h4>
+  <p>ปุ่ม 🔄 ดึง/สกัด Test Case ใหม่ สร้างคลังใหม่จากเอกสาร ให้นำเข้า CSV ที่ส่งออกไว้กลับเข้ามา</p>
+  <h4>มี test ซ้ำในโฟลเดอร์สคริปต์</h4>
+  <p>เกิดจากสร้างหลายรอบโดยเลือก Test Case ต่างกัน ลบไฟล์เก่าใน <code>backend/playwright_tests/&lt;project_id&gt;/</code> แล้วสร้างใหม่</p>
+</section>
+</main>
+</div>
+
+<div class="lightbox" id="lightbox" role="dialog" aria-label="ภาพขยาย"><img alt=""></div>
+<script>
+  // Click an image to view it larger; click again (or press Esc) to close.
+  const box = document.getElementById('lightbox');
+  const big = box.querySelector('img');
+  document.querySelectorAll('figure img').forEach(img => {
+    img.addEventListener('click', () => { big.src = img.src; big.alt = img.alt; box.classList.add('open'); });
+  });
+  box.addEventListener('click', () => box.classList.remove('open'));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') box.classList.remove('open'); });
+</script>
+</body>
+</html>

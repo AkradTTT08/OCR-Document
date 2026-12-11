@@ -1,5 +1,5 @@
 <script>
-  import { onMount, createEventDispatcher } from 'svelte';
+  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
   import { slide } from 'svelte/transition';
   import { toast } from './toastStore.js';
   import { downloadWithAuth } from './authDownload.js';
@@ -80,6 +80,9 @@
   let isRunningTest = false;
   let runTestSuccess = null;
   let runTestOutput = null;
+  let runTestVerdict = null;   // passed | partial | not_run | failed | error (from the real run)
+  let runTestCounts = null;    // {total, passed, failed, skipped, fixme, executed}
+  let runTestResults = null;   // one row per test from Playwright's JSON report
   let runTestError = null;
 
   let isHealing = false;
@@ -110,6 +113,8 @@
     }
   });
 
+  onDestroy(() => stopPipelinePolling());
+
   function selectProject(p) {
     selectedProjectStore.set(p);
   }
@@ -128,14 +133,22 @@
       selectedTestSuite = null;
       runTestSuccess = null;
       runTestOutput = null;
+      runTestVerdict = null;
+      runTestCounts = null;
+      runTestResults = null;
       runTestError = null;
       healResult = null;
       healError = null;
       accuracyReport = null;
       expandedReqId = null;
       selectedDocFilter = 'ALL';
-      exploreUrl = $selectedProjectStore?.default_base_url || '';
+      exploreUrl = '';
+      projectSites = [];
+      projectDefaultUrl = '';
+      loadProjectSites(pid);
       loadProjectWorkspace(pid);
+      resumePipelineJob(pid);
+      loadTestAccountStatus();
     }
   }
 
@@ -147,9 +160,6 @@
   }
 
   async function loadProjectWorkspace(pid) {
-    if (!exploreUrl && $selectedProjectStore?.default_base_url) {
-      exploreUrl = $selectedProjectStore.default_base_url;
-    }
     await Promise.all([
       loadRequirements(pid),
       loadProjectDocuments(pid),
@@ -472,24 +482,25 @@
     if (!pid) return;
     isSynthesizingData = true;
     try {
-      toast('กำลังใช้ AI สังเคราะห์ Test Data (key=value) ให้ตรงกับฟิลด์หน้าเว็บ คลัง API และประเภท Test Case...', 'info');
+      toast('กำลังเติม Test Data ให้ข้อที่ยังว่าง...', 'info');
       const res = await fetch('/api/agent/project-testcases/synthesize-data', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: pid,
           web_elements: exploreResult?.interactive_elements || [],
-          target_url: exploreUrl || $selectedProjectStore?.default_base_url || '',
+          target_url: exploreUrl || projectDefaultUrl || '',
           custom_context: playInstructions || ''
         })
       });
       const data = await res.json();
       if (res.ok && data.success) {
         projectTestCases = data.test_cases || projectTestCases;
-        toast(
-          `สังเคราะห์ Test Data สำเร็จ ${data.synthesized_count || projectTestCases.length} ข้อ (${data.engine || 'Smart Engine'})`,
-          'success'
-        );
+        if (data.filled) {
+          toast(`เติม Test Data ให้ ${data.filled} ข้อที่ยังว่าง (ไม่แตะ ${data.kept || 0} ข้อที่มีข้อมูลจากเอกสารแล้ว)`, 'success', 5000);
+        } else {
+          toast(`ทุกข้อมี Test Data อยู่แล้ว (${data.kept || 0} ข้อ) ไม่ได้เปลี่ยนอะไร`, 'info', 5000);
+        }
       } else {
         toast(data.error || 'ไม่สามารถสังเคราะห์ Test Data ได้', 'error');
       }
@@ -615,67 +626,227 @@
     toast('ส่งออกไฟล์ Test Data (.csv) เรียบร้อยแล้ว', 'success');
   }
 
+  // ---- One-Click pipeline: runs as a background job on the server; the page polls its steps ----
+  let pipelineJob = null;
+  let pipelineRerunAlign = false;
+  let pipelinePollTimer = null;
+  let pipelinePollPid = null;
+
+  const PIPELINE_ICONS = { pending: '○', running: '⏳', done: '✅', skipped: '⏭️', failed: '❌' };
+
+  function stopPipelinePolling() {
+    if (pipelinePollTimer) clearTimeout(pipelinePollTimer);
+    pipelinePollTimer = null;
+    pipelinePollPid = null;
+  }
+
+  function pipelineElapsed(job) {
+    if (!job) return '';
+    const end = job.finished_at || Date.now() / 1000;
+    const s = Math.max(0, Math.round(end - job.created_at));
+    return s >= 60 ? `${Math.floor(s / 60)} นาที ${s % 60} วินาที` : `${s} วินาที`;
+  }
+
+  function applyPipelineResult(data) {
+    if (Array.isArray(data.test_cases) && data.test_cases.length > 0) {
+      projectTestCases = data.test_cases;
+    }
+    if (data.web_state) {
+      const ws = data.web_state;
+      exploreResult = {
+        title: ws.title || 'Target Web Application',
+        url: ws.url || exploreUrl,
+        browser_engine: ws.browser_engine || mcpBrowserType,
+        mcp_protocol: ws.mcp_protocol || 'Playwright MCP v1',
+        interactive_elements: ws.interactive_elements || [],
+        recorded_actions: ws.recorded_actions || [],
+        mcp_tool_calls: ws.mcp_tool_calls || [],
+        screenshot_url: ws.screenshot_url || null,
+        screenshot_filename: ws.screenshot_filename || null,
+        file_saved: data.file_saved,
+        total_crawled_pages: ws.total_crawled_pages || 1,
+        total_elements_all: ws.total_interactive_elements_across_pages || (ws.interactive_elements || []).length,
+        ai_analysis: ws.ai_analysis
+      };
+    }
+    if (data.alignment_report) {
+      alignResult = data.alignment_report;
+    }
+    if (data.test_script) {
+      generateResult = data.test_script;
+      if (generateResult.suites && generateResult.suites.length > 0) {
+        selectedTestSuite = generateResult.suites[0];
+      }
+      activePhase = 4;
+    }
+  }
+
+  async function pollPipelineJob(pid, jobId, applyWhenDone = true) {
+    pipelinePollPid = pid;
+    try {
+      const res = await fetch(`/api/agent/autonomous-pipeline/${encodeURIComponent(jobId)}?project_id=${encodeURIComponent(pid)}`);
+      if (pipelinePollPid !== pid) return;            // project changed while waiting
+      if (!res.ok) {
+        if (res.status === 404) { isRunningAutonomous = false; stopPipelinePolling(); return; }
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      pipelineJob = data.job;
+      if (pipelineJob.status === 'running') {
+        isRunningAutonomous = true;
+        pipelinePollTimer = setTimeout(() => pollPipelineJob(pid, jobId, applyWhenDone), 2000);
+        return;
+      }
+      isRunningAutonomous = false;
+      stopPipelinePolling();
+      if (pipelineJob.status === 'done') {
+        if (applyWhenDone && pipelineJob.result) {
+          applyPipelineResult(pipelineJob.result);
+          toast(pipelineJob.result.test_script?.message || '1-Click ทำงานเสร็จแล้ว', 'success');
+          loadEcosystemStatus(pid);
+        }
+      } else if (applyWhenDone) {
+        toast(pipelineJob.error || '1-Click ทำงานไม่สำเร็จ', 'error');
+      }
+    } catch (e) {
+      console.error(e);
+      if (pipelinePollPid !== pid) return;
+      // keep trying: a short network blip should not lose a long running job
+      pipelinePollTimer = setTimeout(() => pollPipelineJob(pid, jobId, applyWhenDone), 5000);
+    }
+  }
+
+  async function resumePipelineJob(pid) {
+    stopPipelinePolling();
+    pipelineJob = null;
+    isRunningAutonomous = false;
+    try {
+      const res = await fetch(`/api/agent/autonomous-pipeline/latest?project_id=${encodeURIComponent(pid)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.job) {
+        pipelineJob = data.job;
+        // a job still running when the page opened: follow it and show its result at the end
+        if (data.job.status === 'running') pollPipelineJob(pid, data.job.job_id, true);
+      }
+    } catch (e) {
+      console.error('Failed to read pipeline status', e);
+    }
+  }
+
+  // ---- Target sites set for the project in Admin > Project Management ----
+  // Read fresh from the server: the selected project kept in the browser can hold an old URL.
+  let projectSites = [];
+  let projectDefaultUrl = '';
+
+  async function loadProjectSites(pid) {
+    try {
+      const res = await fetch('/api/projects');
+      if (!res.ok) return;
+      const data = await res.json();
+      const p = (data.projects || []).find(x => String(x.id || x.project_id) === String(pid));
+      if (!p || pid !== lastLoadedPid) return;
+      projectSites = (p.site_urls || []).filter(s => s && s.url);
+      const def = projectSites.find(s => s.is_default) || projectSites[0];
+      projectDefaultUrl = def?.url || p.default_base_url || '';
+      if (!exploreUrl) exploreUrl = projectDefaultUrl;   // keep what the user already typed
+    } catch (e) {
+      console.error('Failed to load project target sites', e);
+    }
+  }
+
+  // ---- 1-Click pre-start checks ----
+  let testAccountStatus = null;   // { base_url_set, base_url, username_set, password_set } from backend/.env
+
+  async function loadTestAccountStatus() {
+    try {
+      const res = await fetch('/api/agent/test-account-status');
+      testAccountStatus = res.ok ? await res.json() : null;
+    } catch (e) {
+      testAccountStatus = null;
+    }
+  }
+
+  // Mirrors the backend SSRF rule: local and private addresses are refused.
+  function checkPipelineUrl(raw) {
+    const value = String(raw || '').trim();
+    if (!value) return { level: 'warn', text: 'ไม่ได้ใส่ URL — จะข้ามขั้น ① และใช้ Locator จากข้อความใน Test Case อย่างเดียว' };
+    let u;
+    try { u = new URL(value); } catch (e) { return { level: 'error', text: 'URL ไม่ถูกต้อง — ต้องขึ้นต้นด้วย https:// หรือ http://' }; }
+    if (!['http:', 'https:'].includes(u.protocol)) return { level: 'error', text: 'ใช้ได้เฉพาะ http:// หรือ https://' };
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const isPrivate = h === 'localhost' || h.endsWith('.localhost') || h === '0.0.0.0' || h === '::1'
+      || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)
+      || /^172\.(1[6-9]|2\d|3[01])\./.test(h) || /^f[cd][0-9a-f]{2}:/.test(h) || /^fe80:/.test(h);
+    if (isPrivate) return { level: 'error', text: `${u.host} เป็นเครื่องภายใน ระบบไม่อนุญาตให้เปิด — ใส่ URL ของระบบที่จะทดสอบ เช่น https://ezysuite-test.example.com` };
+    return { level: 'ok', text: `จะเปิด ${u.host}` };
+  }
+
+  function checkPipelineLogin(user, pass, urlLevel) {
+    if (urlLevel !== 'ok') return { level: 'muted', text: 'ใช้เมื่อมี URL' };
+    if (user && pass) return { level: 'ok', text: `เข้าสู่ระบบด้วย ${user} ก่อนเล่นเว็บ (ไม่ถูกบันทึก)` };
+    if (user || pass) return { level: 'warn', text: 'กรอกให้ครบทั้ง Username และ Password' };
+    return { level: 'warn', text: 'ไม่ได้กรอก — จะเล่นได้แค่หน้า Login' };
+  }
+
+  function checkTestAccount(st, url) {
+    if (!st) return { level: 'muted', text: 'ยังอ่านสถานะจาก backend/.env ไม่ได้ — จะตรวจอีกครั้งตอนกดเริ่ม' };
+    const missing = [!st.base_url_set && 'SPECTRA_TEST_BASE_URL', !st.username_set && 'SPECTRA_TEST_USERNAME', !st.password_set && 'SPECTRA_TEST_PASSWORD'].filter(Boolean);
+    if (missing.length) return { level: 'warn', text: `ยังไม่ได้ตั้ง ${missing.join(', ')} ใน backend/.env — สร้าง Script ได้ แต่ตอนรันใน Phase 5 ทุก test จะถูกข้าม` };
+    try {
+      if (url && new URL(st.base_url).host !== new URL(url).host) {
+        return { level: 'warn', text: `ตั้งไว้แล้ว แต่ SPECTRA_TEST_BASE_URL (${new URL(st.base_url).host}) ไม่ตรงกับ URL ด้านบน — Script จะรันกับ ${new URL(st.base_url).host}` };
+      }
+    } catch (e) { /* compare only when both parse */ }
+    return { level: 'ok', text: `ตั้งไว้แล้ว — Script จะ login ที่ ${st.base_url}` };
+  }
+
+  $: pipelineUrlCheck = checkPipelineUrl(exploreUrl);
+  $: pipelineLoginCheck = checkPipelineLogin(exploreUsername, explorePassword, pipelineUrlCheck.level);
+  $: pipelineAccountCheck = checkTestAccount(testAccountStatus, exploreUrl);
+  $: pipelineBlocked = pipelineUrlCheck.level === 'error' || (pipelineLoginCheck.level === 'warn' && !!(exploreUsername || explorePassword));
+
+  const CHECK_ICONS = { ok: '✅', warn: '⚠️', error: '⛔', muted: '–' };
+
   async function runAutonomousPipeline() {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
-    if (!pid) return;
+    if (!pid || isRunningAutonomous) return;
+    if (pipelineBlocked) {
+      toast(pipelineUrlCheck.level === 'error' ? pipelineUrlCheck.text : pipelineLoginCheck.text, 'error');
+      return;
+    }
+    if (!testAccountStatus) await loadTestAccountStatus();
+    const accountCheck = checkTestAccount(testAccountStatus, exploreUrl);
+    const warnings = [pipelineUrlCheck, pipelineLoginCheck, accountCheck].filter(c => c.level === 'warn').map(c => '• ' + c.text);
+    if (warnings.length && !window.confirm(`เริ่ม 1-Click ทั้งที่ยังมีเรื่องต้องรู้:\n\n${warnings.join('\n')}\n\nเริ่มต่อเลยไหม?`)) return;
     isRunningAutonomous = true;
     try {
-      toast('กำลังรันระบบอัตโนมัติครบวงจร: สำรวจเว็บจริง → สังเคราะห์ Test Data ตามฟิลด์ → วิเคราะห์ Flow → สร้างสคริปต์ Playwright...', 'info');
       const res = await fetch('/api/agent/autonomous-pipeline', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: pid,
-          url: exploreUrl || $selectedProjectStore?.default_base_url || '',
+          url: exploreUrl || projectDefaultUrl || '',
           username: exploreUsername,
           password: explorePassword,
           play_instructions: playInstructions,
-          browser_type: mcpBrowserType
+          browser_type: mcpBrowserType,
+          rerun_alignment: pipelineRerunAlign
         })
       });
       const data = await res.json();
-      if (res.ok && data.success) {
-        if (Array.isArray(data.test_cases) && data.test_cases.length > 0) {
-          projectTestCases = data.test_cases;
-        }
-        if (data.web_state) {
-          const ws = data.web_state;
-          exploreResult = {
-            title: ws.title || 'Target Web Application',
-            url: ws.url || exploreUrl,
-            browser_engine: ws.browser_engine || mcpBrowserType,
-            mcp_protocol: ws.mcp_protocol || 'Playwright MCP v1',
-            interactive_elements: ws.interactive_elements || [],
-            recorded_actions: ws.recorded_actions || [],
-            mcp_tool_calls: ws.mcp_tool_calls || [],
-            screenshot_url: ws.screenshot_url || null,
-            screenshot_filename: ws.screenshot_filename || null,
-            file_saved: data.web_state_file,
-            total_crawled_pages: ws.total_crawled_pages || 1,
-            total_elements_all: ws.total_interactive_elements_across_pages || (ws.interactive_elements || []).length,
-            ai_analysis: ws.ai_analysis
-          };
-        }
-        if (data.alignment_report) {
-          alignResult = data.alignment_report;
-        }
-        if (data.test_script) {
-          generateResult = data.test_script;
-          if (generateResult.suites && generateResult.suites.length > 0) {
-            selectedTestSuite = generateResult.suites[0];
-          }
-          activePhase = 4;
-        }
-        toast('วิเคราะห์ Flow + สังเคราะห์ Test Data + สร้างสคริปต์ Playwright (.spec.ts) สำเร็จครบวงจร!', 'success');
-        loadEcosystemStatus(pid);
-      } else {
-        toast(data.error || 'ไม่สามารถรัน Autonomous Pipeline ได้', 'error');
+      if (!res.ok || !data.job_id) {
+        isRunningAutonomous = false;
+        toast(data.error || 'ไม่สามารถเริ่ม 1-Click ได้', 'error');
+        return;
       }
+      if (data.already_running) toast('1-Click ของโปรเจกต์นี้กำลังทำงานอยู่ — แสดงความคืบหน้าของรอบเดิม', 'info');
+      stopPipelinePolling();
+      pollPipelineJob(pid, data.job_id, true);
     } catch (e) {
       console.error(e);
-      toast('เกิดข้อผิดพลาดในการเชื่อมต่อ Autonomous Pipeline', 'error');
-    } finally {
       isRunningAutonomous = false;
+      toast('เกิดข้อผิดพลาดในการเชื่อมต่อ Autonomous Pipeline', 'error');
     }
   }
 
@@ -964,7 +1135,7 @@
   }
 
   // Phase 4: Multi-Mode Test Script Generation (From Test Cases, From Live Web Play, or Hybrid)
-  async function startTestGeneration(customMode = null) {
+  async function startTestGeneration(customMode = null, mergeWith = null, casesOverride = null) {
     if (customMode) generationMode = customMode;
     isGenerating = true;
     generateResult = null;
@@ -978,22 +1149,36 @@
         body: JSON.stringify({
           project_id: pid,
           mode: generationMode,
-          selected_test_cases: selectedTestCasesList,
+          // Read the flags directly: a $: list may not have caught up when this runs from a click handler
+          selected_test_cases: casesOverride || (projectTestCases || []).filter(tc => tc.selected),
           selected_req_codes: selectedStrategyReqCodes,
           web_state_file: exploreResult?.file_saved,
           recorded_actions: exploreResult?.recorded_actions || [],
           gap_analysis: alignResult || {},
-          target_url: exploreUrl || $selectedProjectStore?.default_base_url || 'http://localhost:5173'
+          target_url: exploreUrl || projectDefaultUrl || ''
         })
       });
       const data = await res.json();
       if (res.ok && data.success) {
         generateResult = data.test_script;
+        if (mergeWith?.suites) {
+          // Re-run of the cases a previous run missed: keep that run's files in the list
+          const fresh = generateResult;
+          const names = new Set((fresh.suites || []).map(x => x.file_name));
+          generateResult = {
+            ...fresh,
+            suites: [...mergeWith.suites.filter(x => !names.has(x.file_name)), ...(fresh.suites || [])],
+            total_selected: mergeWith.total_selected,
+            total_generated: (mergeWith.total_generated || 0) + (fresh.total_generated || 0),
+            message: `สร้างเพิ่ม ${fresh.total_generated || 0} test รวมเป็น ${(mergeWith.total_generated || 0) + (fresh.total_generated || 0)}/${mergeWith.total_selected} ข้อ`
+          };
+        }
         if (generateResult.suites && generateResult.suites.length > 0) {
           selectedTestSuite = generateResult.suites[0];
         }
         activePhase = 4;
-        toast(`สร้างสคริปต์ Playwright สำเร็จ (${generateResult.suites?.length || 1} ไฟล์)`, 'success');
+        toast(generateResult.message || `สร้างสคริปต์ Playwright สำเร็จ (${generateResult.suites?.length || 0} ไฟล์)`,
+          generateResult.not_generated?.length ? 'warning' : 'success', 6000);
       } else {
         generateError = data.error || 'ไม่สามารถสร้างสคริปต์ทดสอบได้';
         toast(generateError, 'error');
@@ -1042,10 +1227,32 @@
   }
 
   // Phase 5: Execute Test & Evaluate Flow + Business Accuracy
+  const fmtPct = (v) => (v === null || v === undefined ? '—' : `${v}%`);
+  const barPct = (v) => (v === null || v === undefined ? 0 : Math.max(0, Math.min(100, v)));
+  const RUN_PILL = {
+    passed: { cls: 'ok', text: '✓ ผ่าน' },
+    flaky: { cls: 'ok', text: '✓ ผ่าน (รันซ้ำ)' },
+    failed: { cls: 'bad', text: '✕ ล้มเหลว' },
+    skipped: { cls: 'muted', text: '⏭ ถูกข้าม' },
+    fixme: { cls: 'muted', text: '⏸ fixme' },
+    not_run: { cls: 'muted', text: '– ยังไม่ได้รัน' },
+    unknown: { cls: 'muted', text: '? ไม่ทราบผล' }
+  };
+
+  function runCountsText(c) {
+    if (!c) return '';
+    const parts = [`ผ่าน ${c.passed + (c.flaky || 0)}`, `ล้มเหลว ${c.failed}`, `ถูกข้าม ${c.skipped}`];
+    if (c.fixme) parts.push(`fixme ${c.fixme}`);
+    return `${parts.join(' · ')} จาก ${c.total} test`;
+  }
+
   async function startTestExecution() {
     isRunningTest = true;
     runTestSuccess = null;
     runTestOutput = null;
+    runTestVerdict = null;
+    runTestCounts = null;
+    runTestResults = null;
     runTestError = null;
     healResult = null;
     healError = null;
@@ -1068,15 +1275,19 @@
       if (res.ok) {
         runTestSuccess = data.success;
         runTestOutput = data.output;
-        if (data.accuracy_report) {
-          accuracyReport = data.accuracy_report;
-        }
-        toast(
-          runTestSuccess
-            ? 'รันสคริปต์ Playwright ผ่านสำเร็จ พร้อมประเมินความแม่นยำแล้ว'
-            : 'รันสคริปต์พบจุดที่ต้องปรับปรุง สามารถกด Self-Healing เพื่อให้ AI ซ่อมโค้ดได้',
-          runTestSuccess ? 'success' : 'warning'
-        );
+        runTestVerdict = data.verdict || (data.success ? 'passed' : 'failed');
+        runTestCounts = data.counts || null;
+        runTestResults = Array.isArray(data.results) ? data.results : null;
+        accuracyReport = data.accuracy_report || null;
+        const c = runTestCounts;
+        const msg = {
+          passed: `ผ่านจริงทุก test (${c?.passed}/${c?.total})`,
+          partial: `ผ่านจริง ${c?.passed}/${c?.total} — ที่เหลือถูกข้าม ไม่ได้ตรวจ`,
+          not_run: `ยังไม่ได้ตรวจกับระบบจริง — ทั้ง ${c?.total || 0} test ถูกข้าม (ดูสาเหตุในตาราง)`,
+          failed: `มี test ล้มเหลว ${c?.failed} ข้อ — กด Self-Healing ให้ AI ช่วยแก้ได้`,
+          error: 'รันสคริปต์ไม่สำเร็จ — ดู Console Output'
+        }[runTestVerdict] || 'รันเสร็จแล้ว';
+        toast(msg, runTestVerdict === 'passed' ? 'success' : (runTestVerdict === 'failed' || runTestVerdict === 'error' ? 'error' : 'warning'), 7000);
       } else {
         runTestError = data.error || 'Failed to run test';
       }
@@ -1103,6 +1314,7 @@
           code: selectedTestSuite?.code || generateResult?.code || '',
           test_output: runTestOutput || '',
           run_passed: runTestSuccess,
+          run_results: runTestResults,   // null = not run yet: no pass score is given
           selected_test_cases: selectedTestCasesList,
           recorded_actions: exploreResult?.recorded_actions || []
         })
@@ -1110,7 +1322,12 @@
       const data = await res.json();
       if (res.ok && data.success) {
         accuracyReport = data.accuracy_report;
-        toast(`ประเมินความแม่นยำสำเร็จ: คะแนนรวม ${accuracyReport.overall_accuracy_score}%`, 'success');
+        toast(
+          accuracyReport.overall_accuracy_score === null || accuracyReport.overall_accuracy_score === undefined
+            ? `${accuracyReport.verdict_label} — ยังไม่มีคะแนนผ่านจริง`
+            : `ผ่านจริง ${accuracyReport.overall_accuracy_score}% (${accuracyReport.verdict_label})`,
+          accuracyReport.overall_accuracy_score === null || accuracyReport.overall_accuracy_score === undefined ? 'warning' : 'success'
+        );
       } else {
         toast(data.error || 'ไม่สามารถประเมินความแม่นยำได้', 'error');
       }
@@ -1158,6 +1375,25 @@
     }
   }
 
+  // Generate again only for the cases the last run could not write (other files and the selection are kept)
+  function regenerateMissingScripts() {
+    const missing = new Set((generateResult?.not_generated || []).map(m => m.tc_id));
+    if (!missing.size) return;
+    const cases = (projectTestCases || []).filter(tc => missing.has(tc.tc_id));
+    startTestGeneration(generationMode, generateResult, cases);
+  }
+
+  // Same grouping as the backend (per menu, AUTOMATION_SCRIPT_BATCH_SIZE = 8): one AI call per group
+  function scriptBatchCount(cases) {
+    const perMenu = {};
+    (cases || []).forEach(tc => {
+      const id = String(tc.tc_id || '');
+      const menu = tc.module || (id.includes('-') ? id.slice(0, id.lastIndexOf('-')) : 'General');
+      perMenu[menu] = (perMenu[menu] || 0) + 1;
+    });
+    return Object.values(perMenu).reduce((n, c) => n + Math.ceil(c / 8), 0);
+  }
+
   // Cross-Agent Handoff Actions
   function sendStrategyOrReportToDocCreation(mode = 'strategy') {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
@@ -1185,7 +1421,7 @@
         issue: `[${m.tc_id} / ${m.req_code}] ${m.scenario_title} (ความแม่นยำ ${m.accuracy_percent}%)`,
         recommendation: m.remark || m.business_expectation
       }));
-      rawMd = `# รายงานผลการวัดความแม่นยำ Automate Test (${pName})\n\n- คะแนนความแม่นยำรวม: ${accuracyReport.overall_accuracy_score}%\n- ความถูกต้องตาม Flow: ${accuracyReport.flow_alignment_score}%\n- ความตรงตาม Business ลูกค้า: ${accuracyReport.business_compliance_score}%\n\n${accuracyReport.summary}`;
+      rawMd = `# รายงานผลการวัดความแม่นยำ Automate Test (${pName})\n\n- ผลรัน: ${accuracyReport.verdict_label || '-'}\n- ผ่านจริงบนระบบ: ${fmtPct(accuracyReport.overall_accuracy_score)}\n- ได้รันจริง: ${fmtPct(accuracyReport.coverage_score)}\n- Assertion ตรง Expected Result (AI อ่านโค้ด): ${fmtPct(accuracyReport.business_compliance_score)}\n- Locator แบบ getBy*: ${fmtPct(accuracyReport.locator_resilience_score)}\n\n${accuracyReport.summary}`;
     }
 
     const payload = {
@@ -2149,30 +2385,126 @@
                 <span class="badge badge-cyan">Auto Flow + Auto Test Data</span>
               </div>
               <p>
-                ให้ระบบทำงานอัตโนมัติครบวงจรในคลิกเดียว: สำรวจหน้าเว็บจริงด้วย Playwright MCP → สกัด DOM Inputs & API Schema → สังเคราะห์ Test Data (<code>key=value</code>) สำหรับ Positive / Negative / Boundary → วิเคราะห์ Flow Alignment → สร้างโค้ด <code>.spec.ts</code> พร้อมรัน
+                ทำ 4 ขั้นในคลิกเดียว: ① เล่นเว็บจริงและเก็บ Locator → ② เติม Test Data ให้ข้อที่ยังว่าง (ข้อที่มีอยู่แล้วไม่ถูกแก้) → ③ ตรวจความครอบคลุม Phase 2 (ใช้รายงานที่บันทึกไว้) → ④ สร้างไฟล์ <code>.spec.ts</code> จาก Test Case ที่เลือก — ทำงานเบื้องหลัง ปิดหน้านี้แล้วกลับมาดูความคืบหน้าได้
               </p>
             </div>
             <div class="auto-pipeline-controls">
               <input
                 type="text"
                 bind:value={exploreUrl}
-                placeholder="ระบุ Target URL สำหรับสำรวจเว็บและสร้าง Flow อัตโนมัติ (เช่น http://localhost:5173)..."
+                placeholder="ระบุ Target URL สำหรับสำรวจเว็บและสร้าง Flow อัตโนมัติ (เช่น https://staging.example.com)..."
                 aria-label="Target URL สำหรับ Autonomous Pipeline"
                 class="url-input auto-url-input"
+                list="project-target-sites"
               />
+              <datalist id="project-target-sites">
+                {#each projectSites as site}
+                  <option value={site.url}>{site.env_type}{site.is_default ? ' (ค่าเริ่มต้น)' : ''}</option>
+                {/each}
+              </datalist>
               <button
                 type="button"
                 class="btn-primary-action"
                 on:click={runAutonomousPipeline}
-                disabled={isRunningAutonomous}
+                disabled={isRunningAutonomous || pipelineBlocked}
               >
                 {#if isRunningAutonomous}
-                  <div class="spinner-small"></div> กำลังวิเคราะห์ Flow + สร้าง Test Data & Script...
+                  <div class="spinner-small"></div> กำลังทำงาน — ดูความคืบหน้าด้านล่าง
                 {:else}
                   🚀 วิเคราะห์เว็บ + สังเคราะห์ Test Data + เจนสคริปต์อัตโนมัติ (1-Click)
                 {/if}
               </button>
             </div>
+            {#if projectSites.length}
+              <div class="pipeline-sites" aria-label="Target Sites ของโปรเจกต์">
+                <span>Target Sites ของโปรเจกต์:</span>
+                {#each projectSites as site}
+                  <button
+                    type="button"
+                    class="pipeline-site"
+                    class:is-active={exploreUrl === site.url}
+                    on:click={() => (exploreUrl = site.url)}
+                    disabled={isRunningAutonomous}
+                    title={site.url}
+                  >
+                    <b>{site.env_type}</b> {site.url}{site.is_default ? ' ★' : ''}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+            <div class="pipeline-login-row">
+              <input
+                type="text"
+                bind:value={exploreUsername}
+                placeholder="Username สำหรับ Login เว็บที่จะทดสอบ"
+                aria-label="Username สำหรับ Login (1-Click)"
+                autocomplete="off"
+                class="url-input"
+                disabled={isRunningAutonomous}
+              />
+              <input
+                type="password"
+                bind:value={explorePassword}
+                placeholder="Password"
+                aria-label="Password สำหรับ Login (1-Click)"
+                autocomplete="new-password"
+                class="url-input"
+                disabled={isRunningAutonomous}
+              />
+            </div>
+            <ul class="pipeline-checklist" aria-label="ตรวจก่อนเริ่ม 1-Click">
+              <li class="chk-{pipelineUrlCheck.level}">
+                <span aria-hidden="true">{CHECK_ICONS[pipelineUrlCheck.level]}</span>
+                <b>เว็บที่จะทดสอบ:</b> {pipelineUrlCheck.text}
+              </li>
+              <li class="chk-{pipelineLoginCheck.level}">
+                <span aria-hidden="true">{CHECK_ICONS[pipelineLoginCheck.level]}</span>
+                <b>บัญชีสำหรับเล่นเว็บ (ขั้น ①):</b> {pipelineLoginCheck.text}
+              </li>
+              <li class="chk-{pipelineAccountCheck.level}">
+                <span aria-hidden="true">{CHECK_ICONS[pipelineAccountCheck.level]}</span>
+                <b>บัญชีที่ Script ใช้ตอนรัน (Phase 5):</b> {pipelineAccountCheck.text}
+              </li>
+            </ul>
+            <label class="pipeline-rerun">
+              <input type="checkbox" bind:checked={pipelineRerunAlign} disabled={isRunningAutonomous} />
+              ตรวจ Phase 2 ใหม่ด้วย (ปกติใช้รายงานที่บันทึกไว้ — ประหยัด AI)
+            </label>
+            {#if pipelineJob}
+              <div class="pipeline-progress" class:is-failed={pipelineJob.status === 'failed'} transition:slide>
+                <div class="pipeline-progress-head">
+                  <strong>
+                    {#if pipelineJob.status === 'running'}กำลังทำงาน
+                    {:else if pipelineJob.status === 'done'}รอบล่าสุดเสร็จแล้ว
+                    {:else}รอบล่าสุดไม่สำเร็จ{/if}
+                  </strong>
+                  <span>เริ่ม {new Date(pipelineJob.created_at * 1000).toLocaleTimeString('th-TH')} · ใช้เวลา {pipelineElapsed(pipelineJob)}</span>
+                </div>
+                <ol class="pipeline-steps">
+                  {#each pipelineJob.steps as st, i (st.key)}
+                    <li class="pipeline-step step-{st.status}">
+                      <span class="pipeline-step-icon" aria-hidden="true">{PIPELINE_ICONS[st.status] || '○'}</span>
+                      <div class="pipeline-step-body">
+                        <div class="pipeline-step-label">{i + 1}. {st.label}</div>
+                        {#if st.detail}<div class="pipeline-step-detail">{st.detail}</div>{/if}
+                        {#if st.key === 'scripts' && st.status === 'running' && pipelineJob.progress}
+                          <div class="pipeline-bar" role="progressbar" aria-valuemin="0" aria-valuemax={pipelineJob.progress.total} aria-valuenow={pipelineJob.progress.done}>
+                            <div class="pipeline-bar-fill" style="width: {Math.round(pipelineJob.progress.done / Math.max(1, pipelineJob.progress.total) * 100)}%"></div>
+                          </div>
+                          <div class="pipeline-step-detail">เรียก AI แล้ว {pipelineJob.progress.done}/{pipelineJob.progress.total} ครั้ง (ชุดละ 8 Test Case) · ล่าสุด: {pipelineJob.progress.label}</div>
+                        {/if}
+                      </div>
+                    </li>
+                  {/each}
+                </ol>
+                {#if pipelineJob.status === 'failed' && pipelineJob.error}
+                  <div class="pipeline-error">{pipelineJob.error}</div>
+                {/if}
+                {#if pipelineJob.status === 'done' && !generateResult && pipelineJob.result}
+                  <button type="button" class="pipeline-show" on:click={() => applyPipelineResult(pipelineJob.result)}>แสดงผลรอบนี้ใน Phase 4</button>
+                {/if}
+              </div>
+            {/if}
           </div>
 
           <!-- Mode Selector Tabs -->
@@ -2229,12 +2561,12 @@
                     class="btn-secondary-sm"
                     on:click={synthesizeSmartTestData}
                     disabled={isSynthesizingData}
-                    title="ให้ AI วิเคราะห์ฟิลด์จากหน้าเว็บ คลัง API และ Requirement เพื่อสร้าง Test Data (key=value) อัตโนมัติ"
+                    title="เติม Test Data (key=value) เฉพาะข้อที่ยังว่าง ข้อที่มีข้อมูลจากเอกสารหรือที่แก้เองจะไม่ถูกเขียนทับ"
                   >
                     {#if isSynthesizingData}
-                      <div class="spinner-small"></div> กำลังสังเคราะห์ Test Data...
+                      <div class="spinner-small"></div> กำลังเติม Test Data...
                     {:else}
-                      ✨ AI สังเคราะห์ Test Data ตามฟิลด์จริง
+                      ✨ AI เติม Test Data ให้ข้อที่ยังว่าง
                     {/if}
                   </button>
                   <button
@@ -2278,7 +2610,11 @@
                     on:click={() => startTestGeneration('testcase')}
                     disabled={isGenerating || selectedTestCasesList.length === 0}
                   >
-                    ⚡ สร้าง Playwright Script จาก Test Case ที่เลือก ({selectedTestCasesList.length})
+                    {#if isGenerating}
+                      <div class="spinner-small"></div> กำลังสร้าง {selectedTestCasesList.length} test (AI {scriptBatchCount(selectedTestCasesList)} ครั้ง อาจใช้เวลาหลายนาที)...
+                    {:else}
+                      ⚡ สร้าง Playwright Script จาก Test Case ที่เลือก ({selectedTestCasesList.length})
+                    {/if}
                   </button>
                 </div>
               </div>
@@ -2439,7 +2775,7 @@
                   <input
                     type="text"
                     bind:value={exploreUrl}
-                    placeholder="Target Website URL (เช่น http://localhost:5173 หรือ https://example.com)"
+                    placeholder="Target Website URL (เช่น https://staging.example.com — ระบบไม่อนุญาต localhost / IP ภายใน)"
                     aria-label="Target Website URL"
                     class="url-input"
                     style="flex: 2.5;"
@@ -2602,7 +2938,7 @@
             <div class="header-left-cluster">
               <h3>Phase 4: สร้าง Automate Script มาตรฐาน Playwright TypeScript (Page Object Model)</h3>
               {#if generateResult}
-                <span class="badge">✓ สร้างสคริปต์สำเร็จ ({generateResult.suites?.length || 1} ไฟล์)</span>
+                <span class="badge">✓ {generateResult.total_generated ?? ''}{generateResult.total_selected ? `/${generateResult.total_selected} test` : ''} ใน {generateResult.suites?.length || 0} ไฟล์</span>
               {/if}
             </div>
             {#if generateResult}
@@ -2612,7 +2948,7 @@
             {/if}
           </div>
           <p class="desc-text">
-            สร้างสคริปต์ Playwright (`.spec.ts`) รูปแบบ Page Object Model (POM) พร้อมฝัง <strong>Business Assertions</strong> และ <strong>Traceability Tags (`@tc_id`, `@req_code`, `@business_rule`)</strong> เพื่อใช้วัดผลความถูกต้อง
+            สร้างสคริปต์ Playwright (`.spec.ts`) ครบทุก Test Case ที่เลือก แบ่งไฟล์ตามเมนู (ชุดละไม่เกิน 8 ข้อ) ทุกไฟล์ Login ผ่าน <code>spectra_auth.ts</code> ร่วมกัน และมี Tag <code>@tc_id</code> / <code>@req_code</code> โยงกลับไปที่ Test Case
           </p>
 
           <div class="gen-mode-bar">
@@ -2636,7 +2972,7 @@
               disabled={isGenerating}
             >
               {#if isGenerating}
-                <div class="spinner-small"></div> กำลังสร้างโค้ด Playwright POM...
+                <div class="spinner-small"></div> กำลังสร้าง {selectedTestCasesList.length} test (AI {scriptBatchCount(selectedTestCasesList)} ครั้ง)...
               {:else}
                 🚀 สร้าง Playwright Automate Script (.spec.ts)
               {/if}
@@ -2645,6 +2981,33 @@
 
           {#if generateResult}
             <div class="align-result" transition:slide>
+              {#if generateResult.total_selected}
+                <div class="p4-summary">
+                  <p>
+                    <strong>สร้าง test ได้ {generateResult.total_generated}/{generateResult.total_selected} ข้อ</strong> ใน {generateResult.suites?.length || 0} ไฟล์
+                    {#if generateResult.suites?.some(s => s.fixme_count)}
+                      — มี {generateResult.suites.reduce((n, s) => n + (s.fixme_count || 0), 0)} test ที่ AI ทำเครื่องหมาย <code>test.fixme</code> (ต้องเตรียมข้อมูลหรือพึ่งระบบภายนอก รันอัตโนมัติไม่ได้ทั้งหมด)
+                    {/if}
+                  </p>
+                  {#if generateResult.locator_source === 'test_case_text'}
+                    <p class="p4-warn">Locator สร้างจากชื่อปุ่ม / ฟิลด์ / ข้อความใน Test Case ยังไม่ได้ตรวจกับหน้าเว็บจริง — รันครั้งแรกอาจต้องแก้ Locator บางจุด (ถ้าเล่นเว็บจริงใน Phase 3 ก่อน ระบบจะใช้ Locator ที่บันทึกได้)</p>
+                  {/if}
+                  <p class="p2-muted">ก่อนรัน: ตั้งค่าบัญชีทดสอบใน <code>backend/.env</code> — <code>SPECTRA_TEST_BASE_URL</code>, <code>SPECTRA_TEST_USERNAME</code>, <code>SPECTRA_TEST_PASSWORD</code> (ถ้าไม่ตั้ง test จะถูก skip)</p>
+                  {#if generateResult.not_generated?.length}
+                    <details class="p4-missing">
+                      <summary>ยังสร้างไม่ได้ {generateResult.not_generated.length} ข้อ</summary>
+                      <button type="button" class="btn-secondary-sm p4-retry" on:click={regenerateMissingScripts} disabled={isGenerating}>
+                        🔁 สร้างใหม่เฉพาะ {generateResult.not_generated.length} ข้อนี้
+                      </button>
+                      <ul>
+                        {#each generateResult.not_generated as m}
+                          <li><span class="issue-req">{m.tc_id}</span> {m.reason}</li>
+                        {/each}
+                      </ul>
+                    </details>
+                  {/if}
+                </div>
+              {/if}
               {#if generateResult.suites}
                 <div class="suite-list">
                   {#each generateResult.suites as suite}
@@ -2662,12 +3025,11 @@
                         <span class="test-count">{suite.test_count} Tests</span>
                       </div>
                       <div class="suite-meta">
-                        <span>{suite.req_code}</span> • <span>{suite.file_name}</span>
+                        <span>{suite.file_name}</span>
                       </div>
                       <div class="suite-mini-scores">
-                        <span>Flow: <strong>{suite.flow_alignment_score || 94}%</strong></span>
-                        <span>Business: <strong>{suite.business_compliance_score || 92}%</strong></span>
-                        <span>Locator: <strong>{suite.locator_resilience_score || 94}%</strong></span>
+                        <span>{(suite.covered_test_cases || []).slice(0, 3).join(', ')}{(suite.covered_test_cases || []).length > 3 ? ' …' : ''}</span>
+                        {#if suite.fixme_count}<span>fixme: <strong>{suite.fixme_count}</strong></span>{/if}
                       </div>
                     </div>
                   {/each}
@@ -2723,20 +3085,21 @@
           <div class="panel-header">
             <div class="header-left-cluster">
               <h3>Phase 5: รันทดสอบ, ซ่อมแซมอัตโนมัติ (Self-Healing) & วัดผลความแม่นยำตาม Flow และ Business ลูกค้า</h3>
-              {#if runTestSuccess === true}
-                <span class="badge">✓ Test Execution Passed</span>
-              {:else if runTestSuccess === false}
-                <span class="badge badge-danger">✕ Test Failed (พร้อมซ่อมด้วย Self-Healing)</span>
-              {/if}
-              {#if accuracyReport}
-                <span class="badge badge-cyan">
-                  🎯 ความแม่นยำรวม {accuracyReport.overall_accuracy_score}% ({accuracyReport.verdict_label || accuracyReport.verdict_status})
-                </span>
+              {#if runTestVerdict === 'passed'}
+                <span class="badge">✓ ผ่านจริงทุก test ({runTestCounts?.passed}/{runTestCounts?.total})</span>
+              {:else if runTestVerdict === 'partial'}
+                <span class="badge badge-warn">◐ ผ่านจริง {runTestCounts?.passed}/{runTestCounts?.total} — ที่เหลือไม่ได้รัน</span>
+              {:else if runTestVerdict === 'not_run'}
+                <span class="badge badge-warn">⚠ ยังไม่ได้ตรวจกับระบบจริง — ถูกข้ามทั้ง {runTestCounts?.total || 0} test</span>
+              {:else if runTestVerdict === 'failed'}
+                <span class="badge badge-danger">✕ ล้มเหลว {runTestCounts?.failed} test (ซ่อมด้วย Self-Healing ได้)</span>
+              {:else if runTestVerdict === 'error'}
+                <span class="badge badge-danger">✕ รันสคริปต์ไม่สำเร็จ</span>
               {/if}
             </div>
           </div>
           <p class="desc-text">
-            รันสคริปต์ Playwright จริงและประเมินว่าสคริปต์ที่สร้างขึ้นมีความถูกต้องตาม <strong>ลำดับ Flow การทำงานของระบบ</strong> และตรงตาม <strong>เงื่อนไขทางธุรกิจ (Business Rules & Expected Results)</strong> ของลูกค้ากี่เปอร์เซ็นต์
+            รันไฟล์ที่เลือกด้วย Playwright จริง แล้วสรุป <strong>ผลรันราย test</strong> (ผ่าน / ล้มเหลว / ถูกข้าม) — คะแนน "ผ่านจริง" นับเฉพาะ test ที่ได้รันและผ่านบนระบบจริง ส่วนการตรวจ Assertion ด้วย AI เป็นการอ่านโค้ด ไม่ใช่ผลรัน
           </p>
 
           <div class="execution-action-bar">
@@ -2787,7 +3150,7 @@
             <div class="accuracy-scorecard" transition:slide>
               <div class="scorecard-header">
                 <div>
-                  <h4>📊 รายงานการวัดผลความแม่นยำของ Automate Script (Flow & Business Accuracy Scorecard)</h4>
+                  <h4>📊 รายงานผลการรันและความแม่นยำของสคริปต์ — {accuracyReport.verdict_label || accuracyReport.verdict_status}</h4>
                   <p>{accuracyReport.summary}</p>
                 </div>
                 <div class="scorecard-actions">
@@ -2797,75 +3160,86 @@
                 </div>
               </div>
 
-              <!-- 4 Core Accuracy Gauges -->
+              <!-- 4 gauges: two from the real run, two read from the code -->
               <div class="accuracy-metrics-grid">
                 <div class="acc-gauge-card primary">
-                  <span class="acc-label">🎯 ความแม่นยำรวม (Overall Accuracy)</span>
-                  <span class="acc-score">{accuracyReport.overall_accuracy_score}%</span>
-                  <div class="acc-bar"><div class="acc-fill" style="width: {accuracyReport.overall_accuracy_score}%;"></div></div>
-                  <span class="acc-sub">{accuracyReport.verdict_label || 'ผ่านเกณฑ์มาตรฐาน QA'}</span>
+                  <span class="acc-label">🎯 ผ่านจริงบนระบบ</span>
+                  <span class="acc-score">{fmtPct(accuracyReport.overall_accuracy_score)}</span>
+                  <div class="acc-bar"><div class="acc-fill" style="width: {barPct(accuracyReport.overall_accuracy_score)}%;"></div></div>
+                  <span class="acc-sub">{accuracyReport.execution ? runCountsText(accuracyReport.execution) : accuracyReport.verdict_label}</span>
                 </div>
 
                 <div class="acc-gauge-card">
-                  <span class="acc-label">🔄 ความถูกต้องตาม Flow การทำงาน (Flow Alignment)</span>
-                  <span class="acc-score">{accuracyReport.flow_alignment_score}%</span>
-                  <div class="acc-bar"><div class="acc-fill" style="width: {accuracyReport.flow_alignment_score}%;"></div></div>
-                  <span class="acc-sub">เทียบกับ User Journey, Test Steps & Sitemap</span>
+                  <span class="acc-label">▶️ ได้รันจริง</span>
+                  <span class="acc-score">{fmtPct(accuracyReport.coverage_score)}</span>
+                  <div class="acc-bar"><div class="acc-fill" style="width: {barPct(accuracyReport.coverage_score)}%;"></div></div>
+                  <span class="acc-sub">test ที่ถูกข้ามหรือ fixme นับว่ายังไม่ได้ตรวจ</span>
                 </div>
 
                 <div class="acc-gauge-card">
-                  <span class="acc-label">💼 ความตรงกับ Business ลูกค้า (Business Compliance)</span>
-                  <span class="acc-score">{accuracyReport.business_compliance_score}%</span>
-                  <div class="acc-bar"><div class="acc-fill" style="width: {accuracyReport.business_compliance_score}%;"></div></div>
-                  <span class="acc-sub">เทียบกับ Expected Results & Business Rules</span>
+                  <span class="acc-label">💼 Assertion ตรง Expected Result</span>
+                  <span class="acc-score">{fmtPct(accuracyReport.business_compliance_score)}</span>
+                  <div class="acc-bar"><div class="acc-fill" style="width: {barPct(accuracyReport.business_compliance_score)}%;"></div></div>
+                  <span class="acc-sub">
+                    {accuracyReport.business_compliance_score === null || accuracyReport.business_compliance_score === undefined
+                      ? 'ยังไม่ได้ตรวจ (ไม่เรียก AI เมื่อไม่มี test ที่รันได้)'
+                      : `AI อ่านโค้ด ${accuracyReport.assertions_reviewed || 0} test · ไม่ใช่ผลรัน`}
+                  </span>
                 </div>
 
                 <div class="acc-gauge-card">
-                  <span class="acc-label">🛡️ ความแม่นยำและเสถียรของ Locator (Locator Resilience)</span>
-                  <span class="acc-score">{accuracyReport.locator_resilience_score}%</span>
-                  <div class="acc-bar"><div class="acc-fill" style="width: {accuracyReport.locator_resilience_score}%;"></div></div>
-                  <span class="acc-sub">Playwright getByRole / getByLabel / getByTestId</span>
+                  <span class="acc-label">🛡️ Locator แบบ getBy*</span>
+                  <span class="acc-score">{fmtPct(accuracyReport.locator_resilience_score)}</span>
+                  <div class="acc-bar"><div class="acc-fill" style="width: {barPct(accuracyReport.locator_resilience_score)}%;"></div></div>
+                  <span class="acc-sub">
+                    {accuracyReport.locators ? `getBy* ${accuracyReport.locators.semantic} · CSS ${accuracyReport.locators.css} (นับจากโค้ด ไม่ได้ตรวจกับหน้าเว็บ)` : 'นับจากโค้ด'}
+                  </span>
                 </div>
               </div>
+              {#if accuracyReport.score_basis}
+                <p class="acc-basis">ที่มาของตัวเลข: {accuracyReport.score_basis}</p>
+              {/if}
 
-              <!-- Requirement & Test Case Business Traceability Matrix -->
               {#if accuracyReport.traceability_matrix && accuracyReport.traceability_matrix.length > 0}
                 <div class="trace-matrix-section">
-                  <h5>🔗 ตารางตรวจสอบความถูกต้องรายข้อ (Test Case ↔ Business Rule ↔ Script Assertion Traceability)</h5>
+                  <h5>🔗 ผลรายข้อ (Test Case ↔ ผลรันจริง ↔ Assertion ในสคริปต์)</h5>
                   <div class="trace-table-wrap">
                     <table class="trace-table">
                       <thead>
                         <tr>
                           <th>TC / Req ID</th>
-                          <th>กรณีทดสอบ (Scenario)</th>
-                          <th>สิ่งที่ธุรกิจลูกค้าคาดหวัง (Business Expectation)</th>
-                          <th>การตรวจสอบในสคริปต์ (Script Assertion)</th>
-                          <th>ตรงตาม Flow</th>
-                          <th>ตรงตาม Business</th>
-                          <th>ความแม่นยำ</th>
+                          <th>กรณีทดสอบ</th>
+                          <th>ผลที่คาดหวัง (Expected Result)</th>
+                          <th>Assertion ในสคริปต์</th>
+                          <th>ผลรันจริง</th>
+                          <th>Assertion ตรง Expected?</th>
                         </tr>
                       </thead>
                       <tbody>
                         {#each accuracyReport.traceability_matrix as row}
+                          {@const pill = RUN_PILL[row.execution_status] || (row.flow_matched ? RUN_PILL.passed : RUN_PILL.unknown)}
                           <tr>
                             <td>
                               <span class="tc-id-badge">{row.tc_id}</span>
-                              <span class="req-code">{row.req_code}</span>
+                              {#if row.req_code}<span class="req-code">{row.req_code}</span>{/if}
                             </td>
                             <td><strong>{row.scenario_title}</strong></td>
                             <td>{row.business_expectation}</td>
-                            <td><code class="inline-code">{row.script_assertion}</code></td>
+                            <td>{#if row.script_assertion}<code class="inline-code">{row.script_assertion}</code>{:else}<span class="muted-dash">—</span>{/if}</td>
                             <td>
-                              <span class="match-pill" class:ok={row.flow_matched}>
-                                {row.flow_matched ? '✓ ตรงตาม Flow' : '⚠ ตรวจสอบ'}
-                              </span>
+                              <span class="run-pill {pill.cls}">{pill.text}</span>
+                              {#if row.execution_reason}<div class="run-reason">{row.execution_reason}</div>{/if}
                             </td>
                             <td>
-                              <span class="match-pill" class:ok={row.business_matched}>
-                                {row.business_matched ? '✓ ตรง Business' : '⚠ ตรวจสอบ'}
-                              </span>
+                              {#if row.business_matched === true}
+                                <span class="match-pill ok">✓ ตรง</span>
+                              {:else if row.business_matched === false}
+                                <span class="match-pill">✕ ไม่ตรง</span>
+                              {:else}
+                                <span class="muted-dash">ยังไม่ได้ตรวจ</span>
+                              {/if}
+                              {#if row.remark}<div class="run-reason">{row.remark}</div>{/if}
                             </td>
-                            <td><strong style="color: #34d399;">{row.accuracy_percent}%</strong></td>
                           </tr>
                         {/each}
                       </tbody>
@@ -2891,7 +3265,7 @@
           {#if runTestOutput}
             <div class="align-result" transition:slide>
               <h4>ผลลัพธ์การรันสคริปต์ (Playwright Runner Console Output)</h4>
-              <div class="code-preview-container" style={runTestSuccess ? 'border-color: rgba(16, 185, 129, 0.45);' : 'border-color: rgba(239, 68, 68, 0.45);'}>
+              <div class="code-preview-container" style={runTestVerdict === 'passed' ? 'border-color: rgba(16, 185, 129, 0.45);' : (runTestVerdict === 'failed' || runTestVerdict === 'error' ? 'border-color: rgba(239, 68, 68, 0.45);' : 'border-color: rgba(245, 158, 11, 0.45);')}>
                 <pre class="code-preview"><code>{runTestOutput}</code></pre>
               </div>
             </div>
@@ -3310,6 +3684,11 @@
     background: rgba(239, 68, 68, 0.18);
     color: #f87171;
     border-color: rgba(239, 68, 68, 0.4);
+  }
+  .badge-warn {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+    border-color: rgba(245, 158, 11, 0.4);
   }
 
   .desc-text {
@@ -4276,6 +4655,44 @@
     background: rgba(16, 185, 129, 0.06);
   }
 
+  .acc-basis {
+    margin: 8px 0 0;
+    font-size: 12px;
+    color: #94a3b8;
+  }
+  .run-pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    white-space: nowrap;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    color: #cbd5e1;
+  }
+  .run-pill.ok {
+    border-color: rgba(16, 185, 129, 0.5);
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.12);
+  }
+  .run-pill.bad {
+    border-color: rgba(239, 68, 68, 0.5);
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.12);
+  }
+  .run-pill.muted {
+    color: #94a3b8;
+  }
+  .run-reason {
+    margin-top: 4px;
+    font-size: 11.5px;
+    color: #94a3b8;
+    max-width: 260px;
+    overflow-wrap: anywhere;
+  }
+  .muted-dash {
+    color: #64748b;
+    font-size: 12px;
+  }
   .acc-label {
     font-size: 12px;
     color: #cbd5e1;
@@ -4974,6 +5391,40 @@
     color: #bae6fd;
   }
 
+  .p4-summary {
+    margin-bottom: 12px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(15, 23, 42, 0.5);
+    font-size: 13px;
+    color: #e2e8f0;
+  }
+
+  .p4-summary p {
+    margin: 0 0 6px;
+  }
+
+  .p4-warn {
+    color: #fde68a;
+  }
+
+  .p4-missing summary {
+    cursor: pointer;
+    color: #fca5a5;
+  }
+
+  .p4-retry {
+    margin-top: 6px;
+  }
+
+  .p4-missing ul {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    max-height: 200px;
+    overflow: auto;
+  }
+
   .p2-doc-filters {
     margin-top: 4px;
   }
@@ -5317,6 +5768,188 @@
     line-height: 1.5;
   }
 
+  .pipeline-sites {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+    font-size: 12px;
+    color: #94a3b8;
+  }
+  .pipeline-site {
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(15, 23, 42, 0.6);
+    color: #cbd5e1;
+    font-size: 12px;
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pipeline-site b {
+    color: #38bdf8;
+    margin-right: 4px;
+  }
+  .pipeline-site.is-active {
+    border-color: rgba(56, 189, 248, 0.7);
+    background: rgba(56, 189, 248, 0.14);
+    color: #e0f2fe;
+  }
+  .pipeline-login-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  @media (max-width: 720px) {
+    .pipeline-login-row {
+      grid-template-columns: 1fr;
+    }
+  }
+  .pipeline-checklist {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(2, 6, 23, 0.45);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.5px;
+    color: #cbd5e1;
+  }
+  .pipeline-checklist li {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    overflow-wrap: anywhere;
+  }
+  .pipeline-checklist li > span {
+    width: 18px;
+    flex-shrink: 0;
+    text-align: center;
+  }
+  .pipeline-checklist b {
+    color: #e2e8f0;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .pipeline-checklist .chk-warn {
+    color: #fcd34d;
+  }
+  .pipeline-checklist .chk-error {
+    color: #fca5a5;
+  }
+  .pipeline-checklist .chk-muted {
+    color: #64748b;
+  }
+  .pipeline-rerun {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    font-size: 12.5px;
+    color: #94a3b8;
+    cursor: pointer;
+  }
+  .pipeline-progress {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: rgba(2, 6, 23, 0.55);
+    border: 1px solid rgba(56, 189, 248, 0.22);
+  }
+  .pipeline-progress.is-failed {
+    border-color: rgba(248, 113, 113, 0.45);
+  }
+  .pipeline-progress-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: #cbd5e1;
+    margin-bottom: 8px;
+  }
+  .pipeline-progress-head span {
+    color: #94a3b8;
+    font-size: 12px;
+  }
+  .pipeline-steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .pipeline-step {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .pipeline-step-icon {
+    width: 20px;
+    text-align: center;
+    flex-shrink: 0;
+    color: #64748b;
+  }
+  .pipeline-step-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .pipeline-step-label {
+    font-size: 13px;
+    color: #e2e8f0;
+  }
+  .pipeline-step.step-pending .pipeline-step-label {
+    color: #64748b;
+  }
+  .pipeline-step.step-running .pipeline-step-label {
+    color: #38bdf8;
+    font-weight: 600;
+  }
+  .pipeline-step.step-failed .pipeline-step-label {
+    color: #f87171;
+  }
+  .pipeline-step-detail {
+    font-size: 12px;
+    color: #94a3b8;
+    margin-top: 2px;
+    overflow-wrap: anywhere;
+  }
+  .pipeline-bar {
+    height: 6px;
+    margin-top: 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.18);
+    overflow: hidden;
+  }
+  .pipeline-bar-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #38bdf8, #818cf8);
+    transition: width 0.4s ease;
+  }
+  .pipeline-error {
+    margin-top: 8px;
+    font-size: 12.5px;
+    color: #fca5a5;
+  }
+  .pipeline-show {
+    margin-top: 10px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    border-radius: 8px;
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    background: rgba(56, 189, 248, 0.12);
+    color: #e0f2fe;
+    cursor: pointer;
+  }
   .auto-pipeline-controls {
     display: flex;
     flex-wrap: wrap;

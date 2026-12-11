@@ -104,6 +104,17 @@ def _extract_project_id_from_test_filename(filename: str) -> Optional[str]:
     return None
 
 
+def _read_spec_code(filename: str) -> str:
+    """Code of a saved spec file ('' when it cannot be read)."""
+    try:
+        from agent_5_test_runner import _resolve_test_file
+        _tests_dir, target_file, _rel = _resolve_test_file(filename)
+        with open(target_file, 'r', encoding='utf-8', errors='replace') as fh:
+            return fh.read()
+    except (ValueError, OSError):
+        return ''
+
+
 def _enforce_test_file_project_scope(
     filename: str,
     body_project_id: Any,
@@ -331,111 +342,252 @@ def handle_import_testcases_dataset():
         return jsonify({'error': 'Failed to import test cases dataset'}), 500
 
 
+# ------------------------------------------------------------------------------
+# One-Click pipeline: runs in a background thread; the page polls its step status
+# ------------------------------------------------------------------------------
+PIPELINE_STEPS = (
+    ('web_play', 'เล่นเว็บจริงและเก็บ Locator'),
+    ('test_data', 'เติม Test Data ให้ข้อที่ยังว่าง'),
+    ('alignment', 'ตรวจความครอบคลุม (Phase 2)'),
+    ('scripts', 'สร้าง Playwright Script'),
+)
+_PIPELINE_JOBS: Dict[str, Dict[str, Any]] = {}
+_PIPELINE_LOCK = threading.Lock()
+_PIPELINE_KEEP_SECONDS = 6 * 3600
+
+
+def _pipeline_new_job(project_id: str, username: Optional[str]) -> Dict[str, Any]:
+    now = time.time()
+    with _PIPELINE_LOCK:
+        for jid in [k for k, j in _PIPELINE_JOBS.items() if now - j['created_at'] > _PIPELINE_KEEP_SECONDS]:
+            _PIPELINE_JOBS.pop(jid, None)
+        job = {
+            'job_id': uuid.uuid4().hex,
+            'project_id': str(project_id),
+            'username': username,
+            'status': 'running',
+            'created_at': now,
+            'finished_at': None,
+            'steps': [{'key': k, 'label': lbl, 'status': 'pending', 'detail': ''} for k, lbl in PIPELINE_STEPS],
+            'progress': None,
+            'error': None,
+            'result': None,
+        }
+        _PIPELINE_JOBS[job['job_id']] = job
+        return job
+
+
+def _pipeline_step(job: Dict[str, Any], key: str, status: str, detail: str = '') -> None:
+    with _PIPELINE_LOCK:
+        for st in job['steps']:
+            if st['key'] == key:
+                st['status'] = status
+                if detail:
+                    st['detail'] = detail
+        if status == 'running' and key != 'scripts':
+            job['progress'] = None
+
+
+def _pipeline_public(job: Dict[str, Any]) -> Dict[str, Any]:
+    with _PIPELINE_LOCK:
+        out = {k: job[k] for k in ('job_id', 'project_id', 'status', 'created_at', 'finished_at', 'progress', 'error')}
+        out['steps'] = [dict(s) for s in job['steps']]
+        if job['status'] == 'done':
+            out['result'] = job['result']
+        return out
+
+
+def _web_play_detail(ws: dict, logged_in_attempted: bool) -> str:
+    actions = len(ws.get('recorded_actions') or [])
+    elements = ws.get('total_interactive_elements_across_pages') or len(ws.get('interactive_elements') or [])
+    detail = f"{ws.get('title') or ws.get('url') or 'หน้าเว็บ'} — {ws.get('total_crawled_pages') or 1} หน้า, {actions} ขั้นตอน, {elements} Locator"
+    still_login = any(str(el.get('type') or '').lower() == 'password' for el in (ws.get('interactive_elements') or []))
+    if still_login:
+        detail += (" — ยังอยู่หน้า Login: Username / Password ไม่ผ่าน" if logged_in_attempted
+                   else " — ได้แค่หน้า Login (ไม่ได้กรอก Username / Password)")
+    return detail
+
+
+def _run_pipeline_job(job: Dict[str, Any], params: Dict[str, Any]) -> None:
+    from agent_playwright_automation import (
+        get_or_extract_project_test_cases,
+        synthesize_smart_test_data,
+        playwright_mcp_interactive_play,
+        generate_accurate_playwright_scripts,
+    )
+    from agent_3_alignment import run_alignment_analysis, get_saved_alignment_report
+
+    project_id, url = params['project_id'], params['url']
+    try:
+        ok_tc, tc_bundle = get_or_extract_project_test_cases(project_id, force_refresh=False)
+        test_cases = tc_bundle.get('test_cases', []) if (ok_tc and isinstance(tc_bundle, dict)) else []
+
+        # 1) live web play
+        web_state, web_state_file = None, None
+        if not url:
+            _pipeline_step(job, 'web_play', 'skipped', 'ไม่ได้ระบุ URL — Locator จะมาจากข้อความใน Test Case')
+        else:
+            _pipeline_step(job, 'web_play', 'running', url)
+            ok_play, play_res = playwright_mcp_interactive_play(
+                project_id=project_id, url=url, username=params['username'], password=params['password'],
+                play_instructions=params['play_instructions'], selected_test_cases=test_cases[:10],
+                browser_type=params['browser_type'])
+            if ok_play and isinstance(play_res, dict):
+                web_state, web_state_file = play_res.get('web_state'), play_res.get('file_saved')
+                _pipeline_step(job, 'web_play', 'done',
+                               _web_play_detail(web_state or {}, bool(params['username'] and params['password'])))
+            else:
+                _pipeline_step(job, 'web_play', 'failed', str(play_res)[:200])
+
+        # 2) test data, only where empty
+        _pipeline_step(job, 'test_data', 'running')
+        ok_syn, syn_res = synthesize_smart_test_data(
+            project_id=project_id, web_elements=(web_state or {}).get('interactive_elements') or [],
+            target_url=url, custom_context=params['play_instructions'])
+        if ok_syn and isinstance(syn_res, dict):
+            if syn_res.get('test_cases'):
+                test_cases = syn_res['test_cases']
+            filled, kept = syn_res.get('filled', 0), syn_res.get('kept', 0)
+            _pipeline_step(job, 'test_data', 'done',
+                           f"เติม {filled} ข้อ, คงข้อมูลเดิม {kept} ข้อ" if filled else f"ทุกข้อมีข้อมูลแล้ว ({kept} ข้อ) ไม่ได้เปลี่ยน")
+        else:
+            _pipeline_step(job, 'test_data', 'failed', str(syn_res)[:200])
+
+        # 3) coverage: reuse the saved Phase 2 report unless asked to rerun
+        alignment_report = None
+        saved = None if params['rerun_alignment'] else get_saved_alignment_report(project_id)
+        if saved:
+            alignment_report = saved
+            when = str(saved.get('updated_at') or '')[:16].replace('T', ' ')
+            _pipeline_step(job, 'alignment', 'skipped', f"ใช้รายงาน Phase 2 ที่บันทึกไว้ ({when} UTC) — ติ๊ก \"ตรวจ Phase 2 ใหม่\" ถ้าต้องการรันใหม่")
+        else:
+            _pipeline_step(job, 'alignment', 'running')
+            try:
+                ok_align, align_res = run_alignment_analysis(project_id, web_state_file)
+                if ok_align:
+                    alignment_report = align_res
+                    tot = (align_res.get('coverage') or {}).get('totals') or {}
+                    _pipeline_step(job, 'alignment', 'done',
+                                   f"ครอบคลุม {tot.get('covered', '-')}/{tot.get('requirements', '-')} ข้อกำหนด" if tot else 'ตรวจแล้ว')
+                else:
+                    _pipeline_step(job, 'alignment', 'failed', str(align_res)[:200])
+            except Exception as align_err:
+                _pipeline_step(job, 'alignment', 'failed', str(align_err)[:200])
+
+        # 4) scripts
+        selected = [t for t in test_cases if isinstance(t, dict) and t.get('selected', True)]
+        _pipeline_step(job, 'scripts', 'running', f"{len(selected)} Test Case ที่เลือก")
+
+        def on_progress(done, total, menu):
+            with _PIPELINE_LOCK:
+                job['progress'] = {'done': done, 'total': total, 'label': f"เมนู {menu}"}
+
+        ok_gen, script_res = generate_accurate_playwright_scripts(
+            project_id=project_id, mode='hybrid' if web_state else 'testcase', selected_test_cases=selected,
+            web_state_file=web_state_file, recorded_actions=(web_state or {}).get('recorded_actions') or [],
+            target_url=url, on_progress=on_progress)
+        if not ok_gen:
+            _pipeline_step(job, 'scripts', 'failed', str(script_res)[:300])
+            raise RuntimeError(str(script_res)[:300])
+        _pipeline_step(job, 'scripts', 'done', script_res.get('message') or '')
+
+        with _PIPELINE_LOCK:
+            job['result'] = {'test_cases': test_cases, 'web_state': web_state, 'file_saved': web_state_file,
+                             'alignment_report': alignment_report, 'test_script': script_res}
+            job['status'] = 'done'
+    except Exception as e:
+        logger.error(f"Autonomous pipeline job {job['job_id']} failed: {e}", exc_info=True)
+        with _PIPELINE_LOCK:
+            job['status'] = 'failed'
+            job['error'] = str(e)[:300] or 'Autonomous QA pipeline execution failed'
+            for st in job['steps']:
+                if st['status'] in ('pending', 'running'):
+                    st['status'] = 'failed' if st['status'] == 'running' else 'skipped'
+    finally:
+        with _PIPELINE_LOCK:
+            job['finished_at'] = time.time()
+            job['progress'] = None
+
+
 @bp.route('/api/agent/autonomous-pipeline', methods=['POST'])
 @menu_required('qa_automate')
 @project_access_required(required=True, validate_uuid=True)
 def handle_autonomous_qa_pipeline():
     """
-    One-Click Autonomous Flow & Script Pipeline:
-    1. Explores live website via Playwright MCP (if url provided & SSRF-validated)
-    2. Extracts/Refreshes System Test Cases & synthesizes realistic field-aware Test Data
-    3. Runs Flow & Gap Alignment Analysis
-    4. Generates Data-Driven Playwright TypeScript (.spec.ts) POM Suite
+    Starts the One-Click pipeline in the background and returns its job_id at once:
+    1. Live web play (if a URL is given), 2. Test Data for empty cases only,
+    3. Phase 2 coverage (saved report reused unless rerun_alignment), 4. Playwright scripts.
+    Poll GET /api/agent/autonomous-pipeline/<job_id>?project_id=... for step status.
     """
     try:
-        from agent_playwright_automation import (
-            get_or_extract_project_test_cases,
-            synthesize_smart_test_data,
-            playwright_mcp_interactive_play,
-            generate_accurate_playwright_scripts,
-            validate_navigation_url,
-        )
-        from agent_3_alignment import run_alignment_analysis
-
+        from agent_playwright_automation import validate_navigation_url
         data, err = _get_json_dict()
         if err:
             return err
-        project_id = data.get('project_id')
+        project_id = str(data.get('project_id'))
         url = str(data.get('url') or '').strip()
-        username = str(data.get('username') or '')
-        password = str(data.get('password') or '')
-        play_instructions = str(data.get('play_instructions') or '')[:4000]
         browser_type = str(data.get('browser_type') or 'chromium').strip().lower()
         if browser_type not in ('chromium', 'firefox', 'webkit'):
             browser_type = 'chromium'
-
         if url:
             try:
                 url = validate_navigation_url(url)
             except ValueError as url_err:
                 return jsonify({'error': str(url_err)}), 400
 
-        # Step 1: Ensure Test Cases exist & synthesize initial Test Data
-        ok_tc, tc_bundle = get_or_extract_project_test_cases(project_id, force_refresh=False)
-        test_cases = tc_bundle.get('test_cases', []) if (ok_tc and isinstance(tc_bundle, dict)) else []
+        with _PIPELINE_LOCK:
+            running = next((j for j in _PIPELINE_JOBS.values()
+                            if j['project_id'] == project_id and j['status'] == 'running'), None)
+        if running:
+            return jsonify({'success': True, 'job_id': running['job_id'], 'already_running': True}), 202
 
-        # Step 2: Live Web Exploration with Playwright MCP (if URL provided)
-        web_state = None
-        web_state_file = None
-        if url:
-            ok_play, play_res = playwright_mcp_interactive_play(
-                project_id=project_id,
-                url=url,
-                username=username,
-                password=password,
-                play_instructions=play_instructions,
-                selected_test_cases=test_cases[:10],
-                browser_type=browser_type,
-            )
-            if ok_play and isinstance(play_res, dict):
-                web_state = play_res.get('web_state')
-                web_state_file = play_res.get('file_saved')
-
-        # Step 3: Synthesize Smart Test Data matched to discovered DOM input elements
-        dom_elements = (web_state or {}).get('interactive_elements') or []
-        ok_syn, syn_res = synthesize_smart_test_data(
-            project_id=project_id,
-            web_elements=dom_elements,
-            target_url=url,
-            custom_context=play_instructions,
-        )
-        if ok_syn and isinstance(syn_res, dict) and syn_res.get('test_cases'):
-            test_cases = syn_res['test_cases']
-
-        # Step 4: Alignment & Gap Analysis
-        alignment_report = None
-        try:
-            ok_align, align_res = run_alignment_analysis(project_id, web_state_file)
-            if ok_align:
-                alignment_report = align_res
-        except Exception as align_err:
-            logger.warning(f"Autonomous alignment step note: {align_err}")
-
-        # Step 5: Generate Playwright TypeScript POM Suites
-        gen_mode = 'hybrid' if web_state else 'testcase'
-        ok_gen, script_res = generate_accurate_playwright_scripts(
-            project_id=project_id,
-            mode=gen_mode,
-            selected_test_cases=[t for t in test_cases if isinstance(t, dict) and t.get('selected', True)],
-            web_state_file=web_state_file,
-            recorded_actions=(web_state or {}).get('recorded_actions') or [],
-            gap_analysis_data=alignment_report or {},
-            target_url=url or 'http://localhost:5173',
-        )
-        if not ok_gen:
-            return jsonify({'error': 'Failed to generate Playwright test scripts'}), 500
-
-        return jsonify({
-            'success': True,
-            'test_cases': test_cases,
-            'web_state': web_state,
-            'file_saved': web_state_file,
-            'alignment_report': alignment_report,
-            'test_script': script_res,
-        })
+        payload = get_request_user_payload() or {}
+        job = _pipeline_new_job(project_id, payload.get('username') or payload.get('sub'))
+        params = {
+            'project_id': project_id,
+            'url': url,
+            'username': str(data.get('username') or ''),
+            'password': str(data.get('password') or ''),
+            'play_instructions': str(data.get('play_instructions') or '')[:4000],
+            'browser_type': browser_type,
+            'rerun_alignment': bool(data.get('rerun_alignment', False)),
+        }
+        threading.Thread(target=_run_pipeline_job, args=(job, params), daemon=True).start()
+        return jsonify({'success': True, 'job_id': job['job_id']}), 202
     except Exception as e:
-        logger.error(f"Error in autonomous pipeline: {e}", exc_info=True)
+        logger.error(f"Error starting autonomous pipeline: {e}", exc_info=True)
         return jsonify({'error': 'Autonomous QA pipeline execution failed'}), 500
+
+
+@bp.route('/api/agent/test-account-status', methods=['GET'])
+@menu_required('qa_automate')
+def get_test_account_status():
+    """Whether the account the generated scripts log in with (SPECTRA_TEST_* in backend/.env) is set. Never returns the values."""
+    base_url = (os.environ.get('SPECTRA_TEST_BASE_URL') or '').strip()
+    return jsonify({
+        'success': True,
+        'base_url_set': bool(base_url),
+        'base_url': base_url,
+        'username_set': bool((os.environ.get('SPECTRA_TEST_USERNAME') or '').strip()),
+        'password_set': bool(os.environ.get('SPECTRA_TEST_PASSWORD') or ''),
+    })
+
+
+@bp.route('/api/agent/autonomous-pipeline/<job_id>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def get_autonomous_pipeline_job(job_id):
+    """Step status of a pipeline job; job_id 'latest' gives the newest job of the project."""
+    project_id = str(request.args.get('project_id'))
+    with _PIPELINE_LOCK:
+        if job_id == 'latest':
+            jobs = [j for j in _PIPELINE_JOBS.values() if j['project_id'] == project_id]
+            job = max(jobs, key=lambda j: j['created_at']) if jobs else None
+        else:
+            job = _PIPELINE_JOBS.get(job_id)
+    if not job or job['project_id'] != project_id:
+        return jsonify({'error': 'Pipeline job not found'}), 404
+    return jsonify({'success': True, 'job': _pipeline_public(job)})
 
 
 def _handle_mcp_play_web_impl(*, deprecated: bool = False):
@@ -647,7 +799,9 @@ def run_test():
             if not ok_save:
                 return jsonify({'success': False, 'error': save_msg}), 400
 
-        success, output = run_playwright_test(filename)
+        from agent_5_test_runner import run_playwright_test_detailed
+        run = run_playwright_test_detailed(filename)
+        success, output = run['success'], run['output']
 
         accuracy_report = None
         if evaluate_accuracy and project_id:
@@ -656,11 +810,14 @@ def run_test():
                 ok_acc, acc_res = evaluate_automation_business_and_flow_accuracy(
                     project_id=project_id,
                     file_name=filename,
-                    code=code,
+                    code=code or _read_spec_code(filename),
                     test_output=output,
                     run_passed=success,
                     selected_test_cases=selected_test_cases,
                     recorded_actions=recorded_actions,
+                    run_results=run['results'],
+                    # Nothing ran: an AI review of the code would only add cost.
+                    review_with_ai=run['verdict'] not in ('not_run', 'error'),
                 )
                 if ok_acc:
                     accuracy_report = acc_res
@@ -668,8 +825,12 @@ def run_test():
                 logger.warning(f"Accuracy evaluation note: {acc_err}")
 
         return jsonify({
+            # success: no test failed (Playwright exit code). verdict tells passed from skipped.
             'success': success,
             'output': output,
+            'results': run['results'],
+            'counts': run['counts'],
+            'verdict': run['verdict'],
             'accuracy_report': accuracy_report,
         })
     except Exception as e:
@@ -691,6 +852,19 @@ def evaluate_automation_accuracy():
     run_passed = data.get('run_passed')
     selected_test_cases = data.get('selected_test_cases') if isinstance(data.get('selected_test_cases'), list) else []
     recorded_actions = data.get('recorded_actions') if isinstance(data.get('recorded_actions'), list) else []
+    # Per-test rows of the last run of this file, sent back by the page; None = not run yet.
+    raw_results = data.get('run_results')
+    run_results = None
+    if isinstance(raw_results, list):
+        run_results = [
+            {
+                'title': str(r.get('title') or '')[:300],
+                'tc_id': str(r.get('tc_id') or '')[:80],
+                'status': r.get('status') if r.get('status') in ('passed', 'failed', 'skipped', 'fixme', 'flaky') else 'unknown',
+                'reason': str(r.get('reason') or '')[:300],
+            }
+            for r in raw_results[:500] if isinstance(r, dict)
+        ]
 
     try:
         from agent_playwright_automation import evaluate_automation_business_and_flow_accuracy
@@ -702,6 +876,7 @@ def evaluate_automation_accuracy():
             run_passed=run_passed,
             selected_test_cases=selected_test_cases,
             recorded_actions=recorded_actions,
+            run_results=run_results,
         )
         if ok:
             return jsonify({'success': True, 'accuracy_report': report})

@@ -660,7 +660,9 @@ class TestPlaywrightRunnerAndPathSecurity(unittest.TestCase):
                 mock_run.assert_called_once()
                 call_args, call_kwargs = mock_run.call_args
                 self.assertIsInstance(call_args[0], list)
-                self.assertIn("--", call_args[0])
+                # No "--" before the file: with it Playwright ignores the filter and runs every spec.
+                self.assertNotIn("--", call_args[0])
+                self.assertEqual(call_args[0][-1], f"{PROJECT_A}/ok.spec.ts")
                 self.assertEqual(call_kwargs.get("shell"), False)
                 self.assertNotIn("JWT_SECRET", call_kwargs.get("env", {}))
             finally:
