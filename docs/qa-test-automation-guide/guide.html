@@ -562,19 +562,37 @@ npx playwright install chromium</code></pre>
   </ol>
   <figure>
     <img src="images/19-phase5-output.jpg" alt="ผลการรัน">
-    <figcaption><b>ภาพที่ 19</b> ผลการรันจริงของ <code>container_list_001_008.spec.ts</code> ขณะที่ยังไม่ได้ตั้งบัญชีใน .env — ทั้ง 8 test ถูกข้าม (skipped)</figcaption>
+    <figcaption><b>ภาพที่ 19</b> ผลการรันจริงของ <code>container_list_001_008.spec.ts</code> ขณะที่ยังไม่ได้ตั้งบัญชีใน .env — ทั้ง 8 test ถูกข้าม (skipped) ดูบรรทัดสรุปท้าย Console ได้เสมอว่า passed / failed / skipped กี่ข้อ</figcaption>
   </figure>
-  <div class="bad"><b>อ่านผลให้ครบ:</b> ป้าย "✓ Test Execution Passed" ขึ้นเมื่อไม่มี test ล้มเหลว รวมถึงกรณีที่ทุก test ถูกข้าม (เช่นภาพที่ 19 ที่บรรทัดสุดท้ายเป็น <code>8 skipped</code>) ให้ดูบรรทัดสรุปท้าย Console เสมอว่า passed / failed / skipped กี่ข้อ</div>
+  <h3>ป้ายผลการรัน</h3>
+  <p>ระบบอ่านผลราย test จาก Playwright (ผ่าน / ล้มเหลว / ถูกข้าม / fixme) แล้วแสดงป้ายตามผลจริง:</p>
+  <table>
+    <thead><tr><th>ป้าย</th><th>ความหมาย</th></tr></thead>
+    <tbody>
+      <tr><td>✓ ผ่านจริงทุก test</td><td>ทุก test ได้รันกับระบบจริงและผ่าน</td></tr>
+      <tr><td>◐ ผ่านบางส่วน</td><td>มี test ที่ผ่าน แต่บางข้อถูกข้ามหรือเป็น fixme</td></tr>
+      <tr><td>⚠ ยังไม่ได้ตรวจกับระบบจริง</td><td>ไม่มี test ไหนได้รันเลย เช่น ยังไม่ได้ตั้งบัญชีใน .env ทำให้ทุก test ถูกข้าม</td></tr>
+      <tr><td>✕ ล้มเหลว</td><td>มี test ที่รันแล้วไม่ผ่าน</td></tr>
+      <tr><td>✕ รันไม่สำเร็จ</td><td>Playwright รันไม่ได้ เช่น โค้ดผิดหรือไม่พบไฟล์</td></tr>
+    </tbody>
+  </table>
+  <figure>
+    <img src="images/20-phase5-verdict.jpg" alt="ป้ายผลและคะแนน">
+    <figcaption><b>ภาพที่ 20</b> ไฟล์เดียวกับภาพที่ 19 หลังปรับการให้คะแนน — ป้าย "⚠ ยังไม่ได้ตรวจกับระบบจริง — ถูกข้ามทั้ง 8 test" และคะแนนผ่านจริงเป็น "—"</figcaption>
+  </figure>
   <h3>รายงานความแม่นยำ (Accuracy Scorecard)</h3>
-  <p>AI ประเมินสคริปต์เทียบกับ Test Case และ Business Rule ได้คะแนน 4 ด้าน:</p>
-  <ul>
-    <li>🎯 ความแม่นยำรวม (Overall Accuracy)</li>
-    <li>🔄 ความถูกต้องตาม Flow การทำงาน (Flow Alignment)</li>
-    <li>💼 ความตรงกับ Business ลูกค้า (Business Compliance)</li>
-    <li>🛡️ ความเสถียรของ Locator (Locator Resilience) — ใช้ <code>getByRole</code> / <code>getByLabel</code> / <code>getByTestId</code> มากแค่ไหน</li>
-  </ul>
-  <p>พร้อมตารางรายข้อ Test Case ↔ Business Rule ↔ Assertion ในสคริปต์ และข้อเสนอแนะ ส่งรายงานไปทำเอกสารได้ด้วยปุ่มส่งไป QA Doc Creation</p>
-  <div class="bad"><b>ข้อจำกัดของคะแนนในเวอร์ชันปัจจุบัน:</b> คะแนนนี้ AI ประเมินจากการอ่านโค้ด ไม่ได้ตรวจว่า Locator มีอยู่จริงบนหน้าเว็บหรือ Test Data ใช้ได้จริง และนับกรณีที่ทุก test ถูกข้ามว่า "รันผ่าน" คะแนนจึงอาจสูงเกินจริง (เช่น 80–90%) แม้ไม่มี test ไหนได้รันกับระบบจริงเลย ให้ใช้ผล passed / failed / skipped ใน Console เป็นตัวตัดสิน</div>
+  <p>คะแนนแต่ละช่องบอกที่มาชัดเจน และนับเฉพาะ Test Case ที่อยู่ในไฟล์ที่รัน:</p>
+  <table>
+    <thead><tr><th>ช่อง</th><th>คิดจาก</th><th>แสดง "—" เมื่อ</th></tr></thead>
+    <tbody>
+      <tr><td>🎯 ผ่านจริงบนระบบ</td><td>test ที่ผ่าน ÷ test ทั้งหมดในไฟล์ (ถูกข้ามนับเป็นไม่ผ่าน)</td><td>ไม่มี test ไหนได้รัน</td></tr>
+      <tr><td>▶️ ได้รันจริง</td><td>test ที่ได้รัน ÷ test ทั้งหมด (ถูกข้ามและ fixme นับว่ายังไม่ได้ตรวจ)</td><td>ยังไม่ได้รัน</td></tr>
+      <tr><td>💼 Assertion ตรง Expected Result</td><td>AI อ่านโค้ดทีละ test ว่า assertion ตรวจสิ่งที่ Expected Result ระบุหรือไม่ (เป็นการอ่านโค้ด ไม่ใช่ผลรัน)</td><td>ยังไม่มี test ได้รัน หรือ AI ตอบไม่ได้ — ระบบไม่เดาคะแนนแทน</td></tr>
+      <tr><td>🛡️ Locator แบบ getBy*</td><td>นับจากโค้ด: สัดส่วน <code>getByRole</code> / <code>getByLabel</code> / <code>getByText</code> ฯลฯ เทียบกับ CSS selector</td><td>ไม่มี locator ในไฟล์</td></tr>
+    </tbody>
+  </table>
+  <p>ตารางรายข้อแสดง TC, กรณีทดสอบ, Expected Result, Assertion, ผลรันจริงพร้อมเหตุผล (เช่น เหตุที่ถูกข้าม) และผลตรวจ Assertion ส่งรายงานไปทำเอกสารได้ด้วยปุ่มส่งไป QA Doc Creation</p>
+  <div class="note"><b>AI ถูกเรียกเมื่อไร:</b> เฉพาะเมื่อมี test ได้รันจริงอย่างน้อย 1 ข้อ ถ้าทุก test ถูกข้าม ระบบจะสรุปผลโดยไม่เรียก AI และแนะนำให้ตั้ง <code>SPECTRA_TEST_*</code> ใน <code>backend/.env</code></div>
 </section>
 
 <!-- ============================ ENV ============================ -->
@@ -605,7 +623,7 @@ SPECTRA_TEST_PASSWORD=&lt;รหัสผ่านบัญชีทดสอบ
       <tr><td>Phase 3 · เล่นเว็บจริง</td><td class="cost-yes">ใช่ (1 ครั้ง)</td><td>สรุปผลการเล่นเว็บ</td></tr>
       <tr><td>1-Click Pipeline</td><td class="cost-yes">ใช่</td><td>ขั้น ① + ④ (และ ③ ถ้าติ๊กตรวจใหม่)</td></tr>
       <tr><td>Phase 4 · สร้าง Script</td><td class="cost-yes">ใช่</td><td>ประมาณ 1 ครั้งต่อ 8 Test Case</td></tr>
-      <tr><td>Phase 5 · รันและวัดผล / วัดผลความแม่นยำ / Self-Healing</td><td class="cost-yes">ใช่</td><td>การรันเองไม่เรียก AI ส่วนการวัดผลและการซ่อมเรียก</td></tr>
+      <tr><td>Phase 5 · รันและวัดผล / วัดผลความแม่นยำ / Self-Healing</td><td class="cost-yes">ใช่</td><td>การรันเองไม่เรียก AI · การตรวจ Assertion เรียกเฉพาะเมื่อมี test ได้รันจริง · Self-Healing เรียกทุกครั้ง</td></tr>
       <tr><td>ค้นหา กรอง เลือก Test Case, บันทึก Test Data, นำเข้า/ส่งออก CSV, ดาวน์โหลด .zip</td><td class="cost-no">ไม่</td><td></td></tr>
     </tbody>
   </table>
