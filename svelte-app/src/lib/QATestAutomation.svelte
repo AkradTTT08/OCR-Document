@@ -605,16 +605,29 @@
       const res = await fetch(`/api/kb/documents?project_id=${projectId}`);
       if (res.ok) {
         const data = await res.json();
-        projectDocuments = data.documents || [];
+        // Phase 1 works from SRS documents only (Test Case / Reference / other docs are excluded)
+        projectDocuments = (data.documents || []).filter(isSrsDocument);
       }
     } catch (e) {
       console.error('Failed to load project documents', e);
     }
   }
 
+  function isSrsDocument(doc) {
+    const cat = String(doc?.doc_category || '').trim().toUpperCase();
+    const type = String(doc?.doc_type || '').trim().toUpperCase();
+    return cat === 'SRS' || type === 'SRS';
+  }
+
   async function syncRequirementsFromProject() {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
     if (!pid) return;
+
+    const srsDocIds = projectDocuments.map(d => d.id || d.doc_id).filter(Boolean);
+    if (srsDocIds.length === 0) {
+      toast('ไม่พบเอกสาร SRS ในโครงการนี้', 'error');
+      return;
+    }
 
     isSyncingReqs = true;
     try {
@@ -622,7 +635,7 @@
       const res = await fetch('/api/requirements/sync-from-project', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: pid })
+        body: JSON.stringify({ project_id: pid, doc_ids: srsDocIds })
       });
       const data = await res.json();
       if (res.ok && data.success) {
