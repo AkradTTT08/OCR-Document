@@ -3,9 +3,9 @@
   "configurations": [
     {
       "name": "backend",
-      "runtimeExecutable": "D:\\OCR\\.venv\\Scripts\\python.exe",
+      "runtimeExecutable": "C:\\Users\\ASUS\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "runtimeArgs": ["app.py"],
-      "cwd": "D:\\OCR\\backend",
+      "cwd": "D:\\OCR-Github\\OCR-Document\\backend",
       "port": 5000
     },
     {

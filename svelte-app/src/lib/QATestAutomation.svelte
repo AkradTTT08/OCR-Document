@@ -1527,7 +1527,7 @@
                 </div>
 
                 <div class="eval-cards-list">
-                  {#each filteredStrategyEvals as item (item.req_code + item.title)}
+                  {#each filteredStrategyEvals as item, idx (`${item.req_code}|${item.title}|${idx}`)}
                     <div class="eval-item-card decision-{item.decision?.toLowerCase()}">
                       <div class="eval-item-top">
                         <label class="eval-checkbox-label">
