@@ -126,6 +126,74 @@ class TestGeneration(unittest.TestCase):
         self.assertIn("quota", res["not_generated"][0]["reason"])
 
 
+class TestGenerateReplacesPreviousSet(unittest.TestCase):
+    def setUp(self):
+        self.tests_dir = tempfile.mkdtemp()
+        self.archive_dir = tempfile.mkdtemp()
+        self.patches = [
+            mock.patch.object(pa, "get_db_connection", mock.MagicMock()),
+            mock.patch.object(runner, "PLAYWRIGHT_TESTS_DIR", self.tests_dir),
+            mock.patch.object(pa, "SCRIPT_ARCHIVE_DIR", self.archive_dir),
+        ]
+        for p in self.patches:
+            p.start()
+        self.addCleanup(lambda: [p.stop() for p in self.patches])
+        self.out = os.path.join(self.tests_dir, PID)
+
+    def gen(self, cases, **kw):
+        call, _ = fake_model()
+        with mock.patch.object(pa, "call_gemini", call):
+            return pa.generate_accurate_playwright_scripts(
+                project_id=PID, mode="testcase", selected_test_cases=cases,
+                target_url="https://staging.example.com", **kw)
+
+    def specs(self):
+        return sorted(n for n in os.listdir(self.out) if n.endswith(".spec.ts"))
+
+    def test_second_generate_replaces_first(self):
+        ok, first = self.gen(make_cases("Container List", "69E-CLIS", 8))
+        self.assertTrue(ok)
+        self.assertEqual(self.specs(), ["container_list_001_008.spec.ts"])
+        ok, second = self.gen(make_cases("Container List", "69E-CLIS", 8, start=11))
+        self.assertTrue(ok)
+        self.assertEqual(self.specs(), ["container_list_011_018.spec.ts"])
+        self.assertEqual(second["replaced_files"], 1)
+        archived = os.listdir(os.path.join(self.archive_dir, PID))
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(os.listdir(os.path.join(self.archive_dir, PID, archived[0])),
+                         ["container_list_001_008.spec.ts"])
+        self.assertTrue(os.path.isfile(os.path.join(self.out, "spectra_auth.ts")))
+        suites = pa.list_current_suites(PID)
+        self.assertEqual([s["file_name"] for s in suites], ["container_list_011_018.spec.ts"])
+        self.assertEqual(suites[0]["test_count"], 8)
+        self.assertEqual(suites[0]["menu_name"], "Container List")
+
+    def test_missing_only_run_keeps_existing_files(self):
+        self.gen(make_cases("Container List", "69E-CLIS", 8))
+        ok, res = self.gen(make_cases("Vessel", "69E-VSED", 2), replace_existing=False)
+        self.assertTrue(ok)
+        self.assertEqual(res["replaced_files"], 0)
+        self.assertEqual(self.specs(), ["container_list_001_008.spec.ts", "vessel_001_002.spec.ts"])
+
+    def test_failed_generation_keeps_old_files(self):
+        self.gen(make_cases("Container List", "69E-CLIS", 8))
+        call, _ = fake_model(fail_menus={"Vessel"})
+        with mock.patch.object(pa, "call_gemini", call):
+            ok, _ = pa.generate_accurate_playwright_scripts(
+                project_id=PID, selected_test_cases=make_cases("Vessel", "69E-VSED", 2),
+                target_url="https://staging.example.com")
+        self.assertFalse(ok)
+        self.assertEqual(self.specs(), ["container_list_001_008.spec.ts"])
+
+    def test_only_three_archives_are_kept(self):
+        for start in (1, 11, 21, 31, 41):
+            with mock.patch.object(pa, "datetime") as dt:
+                dt.now.return_value.strftime.return_value = f"2026-run-{start:02d}"
+                self.gen(make_cases("Container List", "69E-CLIS", 2, start=start))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.archive_dir, PID))),
+                         ["2026-run-21", "2026-run-31", "2026-run-41"])
+
+
 class TestSynthesizeKeepsExistingData(unittest.TestCase):
     def test_only_empty_test_data_is_filled_and_saved(self):
         cases = [{"id": "a", "tc_id": "T-1", "title": "ค้นหา", "type": "Positive", "test_data": "rcn=1"},

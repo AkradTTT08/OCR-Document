@@ -2417,6 +2417,80 @@ def group_cases_for_scripts(cases: list, batch_size: int = 8) -> list:
     return jobs
 
 
+SCRIPT_ARCHIVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "playwright_archive")
+SCRIPT_ARCHIVE_KEEP = 3
+
+
+def archive_old_specs(project_tests_dir: str, canonical_pid: str, keep_names: set) -> dict:
+    """Move every *.spec.ts in the project folder that is not in keep_names out of the
+    Playwright test folder into playwright_archive/<project>/<timestamp>/ so a new
+    generation replaces the previous one instead of piling up duplicate tests.
+    Only the newest SCRIPT_ARCHIVE_KEEP archives per project are kept."""
+    import shutil
+    stale = sorted(
+        name for name in os.listdir(project_tests_dir)
+        if name.endswith(".spec.ts") and name not in keep_names
+        and os.path.isfile(os.path.join(project_tests_dir, name))
+        and not os.path.islink(os.path.join(project_tests_dir, name))
+    )
+    if not stale:
+        return {"archived": 0, "archive_dir": ""}
+    project_archive = os.path.join(SCRIPT_ARCHIVE_DIR, canonical_pid)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(project_archive, stamp)
+    n = 2
+    while os.path.exists(dest):
+        dest = os.path.join(project_archive, f"{stamp}-{n}")
+        n += 1
+    os.makedirs(dest, exist_ok=True)
+    for name in stale:
+        shutil.move(os.path.join(project_tests_dir, name), os.path.join(dest, name))
+    try:
+        olds = sorted(d for d in os.listdir(project_archive) if os.path.isdir(os.path.join(project_archive, d)))
+        for d in olds[:-SCRIPT_ARCHIVE_KEEP]:
+            shutil.rmtree(os.path.join(project_archive, d), ignore_errors=True)
+    except OSError:
+        pass
+    logger.info("Archived %d old spec file(s) of %s to %s", len(stale), canonical_pid, dest)
+    return {"archived": len(stale), "archive_dir": os.path.relpath(dest, os.path.dirname(SCRIPT_ARCHIVE_DIR)).replace("\\", "/")}
+
+
+def list_current_suites(project_id: str) -> list:
+    """The spec files currently in the project's Playwright folder, in the same shape
+    generate_accurate_playwright_scripts returns, so Phase 4 can show them after a reload."""
+    from agent_5_test_runner import PLAYWRIGHT_TESTS_DIR
+    canonical_pid = str(uuid.UUID(str(project_id).strip()))
+    base = os.path.realpath(PLAYWRIGHT_TESTS_DIR)
+    pdir = os.path.realpath(os.path.join(base, canonical_pid))
+    if os.path.commonpath([base, pdir]) != base or pdir == base or not os.path.isdir(pdir):
+        return []
+    suites = []
+    for name in sorted(os.listdir(pdir)):
+        path = os.path.join(pdir, name)
+        if not name.endswith(".spec.ts") or not os.path.isfile(path) or os.path.islink(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                code = fh.read()
+        except OSError:
+            continue
+        ids = [t["tc_id"] for t in tests_in_code(code) if t["tc_id"]]
+        m = re.search(r"test\.describe\(\s*(['\"`])(.+?)\1", code)
+        menu = m.group(2) if m else name.replace(".spec.ts", "")
+        suites.append({
+            "menu_name": menu,
+            "file_name": name,
+            "saved_path": f"{canonical_pid}/{name}",
+            "code": code,
+            "covered_test_cases": ids,
+            "test_count": len(ids),
+            "fixme_count": len(re.findall(r"\btest\.fixme\s*\(", code)),
+            "modified_at": datetime.fromtimestamp(os.path.getmtime(path), tz=timezone.utc).isoformat(),
+            "business_flow_summary": f"{len(ids)} test จาก Test Case เมนู {menu}",
+        })
+    return suites
+
+
 def tests_written(code: str, tc_ids: list) -> set:
     """Test case IDs that have a test(...) block whose title starts with that ID."""
     found = set()
@@ -2520,6 +2594,7 @@ def generate_accurate_playwright_scripts(
     gap_analysis_data: dict = None,
     target_url: str = "",
     on_progress=None,
+    replace_existing: bool = True,
 ):
     """
     Writes Playwright TypeScript specs for EVERY selected test case: cases are grouped by menu,
@@ -2529,6 +2604,9 @@ def generate_accurate_playwright_scripts(
     the runner's environment. In web_play / hybrid mode the recorded page locators are included.
     gap_analysis_data is accepted for API compatibility and not used.
     on_progress(done_batches, total_batches, menu) is called after each model call.
+    replace_existing=True (a normal Generate): after the new files are written, every other
+    .spec.ts of the project is moved to playwright_archive/, so the folder holds only the
+    latest set. False ("generate only the missing cases"): existing files are kept.
     """
     try:
         # 1. Validate project_id UUID (defense-in-depth) and load Structured Requirements
@@ -2701,6 +2779,12 @@ def generate_accurate_playwright_scripts(
         done = sum(s["test_count"] for s in saved_suites)
         if not saved_suites:
             return False, "AI สร้างสคริปต์ไม่สำเร็จเลย: " + (not_generated[0]["reason"] if not_generated else "ไม่ทราบสาเหตุ")
+        replaced = {"archived": 0, "archive_dir": ""}
+        if replace_existing:
+            try:
+                replaced = archive_old_specs(project_tests_dir, canonical_pid, used_names)
+            except Exception as arch_err:
+                logger.warning(f"Could not archive old spec files: {arch_err}")
         return True, {
             "suites": saved_suites,
             "generation_mode": mode,
@@ -2711,7 +2795,10 @@ def generate_accurate_playwright_scripts(
             "total_generated": done,
             "not_generated": not_generated,
             "locator_source": "recorded" if has_web_locators else "test_case_text",
+            "replaced_files": replaced["archived"],
+            "archive_dir": replaced["archive_dir"],
             "message": f"สร้าง test {done}/{total} ข้อ ใน {len(saved_suites)} ไฟล์"
+                       + (f" (แทนที่ชุดเดิม {replaced['archived']} ไฟล์)" if replaced["archived"] else "")
         }
     except Exception as e:
         logger.error(f"Error in generate_accurate_playwright_scripts: {e}", exc_info=True)

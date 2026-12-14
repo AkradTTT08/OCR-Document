@@ -49,3 +49,8 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+
+# Playwright runner scratch output (packages, JSON reports)
+backend/playwright_tests/.spectra_bundles/
+backend/playwright_tests/.spectra_reports/
+backend/playwright_archive/

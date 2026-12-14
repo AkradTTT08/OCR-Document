@@ -149,6 +149,7 @@
       loadProjectWorkspace(pid);
       resumePipelineJob(pid);
       loadTestAccountStatus();
+      loadCurrentSuites(pid);
     }
   }
 
@@ -1135,6 +1136,24 @@
   }
 
   // Phase 4: Multi-Mode Test Script Generation (From Test Cases, From Live Web Play, or Hybrid)
+  // Show the scripts already saved for the project (the latest generated set) after a reload
+  async function loadCurrentSuites(pid) {
+    try {
+      const res = await fetch(`/api/agent/project-scripts/${pid}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const curPid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+      if (curPid !== pid || generateResult || isGenerating || !data.suites?.length) return;
+      generateResult = {
+        suites: data.suites,
+        total_generated: data.total_generated,
+        from_disk: true,
+        message: `สคริปต์ชุดล่าสุดที่บันทึกไว้ ${data.files} ไฟล์ (${data.total_generated} test)`
+      };
+      if (!selectedTestSuite) selectedTestSuite = data.suites[0];
+    } catch { /* keep the empty state */ }
+  }
+
   async function startTestGeneration(customMode = null, mergeWith = null, casesOverride = null) {
     if (customMode) generationMode = customMode;
     isGenerating = true;
@@ -1155,7 +1174,9 @@
           web_state_file: exploreResult?.file_saved,
           recorded_actions: exploreResult?.recorded_actions || [],
           gap_analysis: alignResult || {},
-          target_url: exploreUrl || projectDefaultUrl || ''
+          target_url: exploreUrl || projectDefaultUrl || '',
+          // A normal Generate replaces the previous scripts; "missing only" adds to them
+          replace_existing: !mergeWith
         })
       });
       const data = await res.json();
@@ -1213,6 +1234,36 @@
       toast('ไม่สามารถบันทึกโค้ดได้', 'error');
     } finally {
       isSavingCode = false;
+    }
+  }
+
+  // Phase 4: ready-to-run packages (no Playwright install needed)
+  let bundleStatus = null;      // { available, reasons[], playwright_version }
+  let packagingFlavour = null;  // 'full' | 'lite' while building
+  async function loadBundleStatus() {
+    try {
+      const res = await fetch('/api/agent/portable-bundle-status');
+      bundleStatus = res.ok ? await res.json() : null;
+    } catch { bundleStatus = null; }
+  }
+  $: if (activePhase === 4 || activePhase === 'all') { if (bundleStatus === null) loadBundleStatus(); }
+
+  async function downloadPackage(flavour) {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid || packagingFlavour) return;
+    packagingFlavour = flavour;
+    const name = $selectedProjectStore?.project_code || '';
+    const qs = new URLSearchParams({ package: flavour, name, base_url: projectDefaultUrl || exploreUrl || '' });
+    toast(flavour === 'full'
+      ? 'กำลังรวม Node.js + Playwright + Chromium เป็นชุดพร้อมรัน (ครั้งแรกอาจใช้เวลา 1–2 นาที)...'
+      : 'กำลังเตรียมชุดสคริปต์แบบเบา...', 'info');
+    try {
+      await downloadWithAuth(`/api/agent/download-tests/${pid}?${qs}`, `spectra-tests-${flavour}.zip`);
+      toast('ดาวน์โหลดแล้ว — แตกไฟล์ ใส่บัญชีทดสอบในไฟล์ .env แล้วดับเบิลคลิก run-tests.bat', 'success');
+    } catch (e) {
+      toast(`เตรียมแพ็กเกจไม่สำเร็จ: ${e.message}`, 'error');
+    } finally {
+      packagingFlavour = null;
     }
   }
 
@@ -2948,7 +2999,7 @@
             {/if}
           </div>
           <p class="desc-text">
-            สร้างสคริปต์ Playwright (`.spec.ts`) ครบทุก Test Case ที่เลือก แบ่งไฟล์ตามเมนู (ชุดละไม่เกิน 8 ข้อ) ทุกไฟล์ Login ผ่าน <code>spectra_auth.ts</code> ร่วมกัน และมี Tag <code>@tc_id</code> / <code>@req_code</code> โยงกลับไปที่ Test Case
+            สร้างสคริปต์ Playwright (`.spec.ts`) ครบทุก Test Case ที่เลือก แบ่งไฟล์ตามเมนู (ชุดละไม่เกิน 8 ข้อ) ทุกไฟล์ Login ผ่าน <code>spectra_auth.ts</code> ร่วมกัน และมี Tag <code>@tc_id</code> / <code>@req_code</code> โยงกลับไปที่ Test Case · กดสร้างใหม่จะ<strong>แทนที่ชุดเดิมทั้งหมด</strong> (ชุดเก่าย้ายไปเก็บสำรอง 3 รอบล่าสุด ไม่ลบทิ้ง)
           </p>
 
           <div class="gen-mode-bar">
@@ -2977,6 +3028,36 @@
                 🚀 สร้าง Playwright Automate Script (.spec.ts)
               {/if}
             </button>
+          </div>
+
+          <div class="pkg-box">
+            <div class="pkg-head">
+              <strong>📦 ดาวน์โหลดไปรันที่เครื่องอื่น</strong>
+              <span class="p2-muted">ใช้สคริปต์ทั้งหมดของโปรเจกต์ที่สร้างไว้แล้ว · ไม่ใส่รหัสผ่านในแพ็กเกจ ผู้รันกรอกบัญชีทดสอบเองในไฟล์ <code>.env</code></span>
+            </div>
+            <div class="pkg-options">
+              <div class="pkg-card pkg-main">
+                <div class="pkg-title">✅ ชุดพร้อมรัน (Windows) — ไม่ต้องติดตั้งอะไร</div>
+                <div class="pkg-desc">รวม Node.js, Playwright {bundleStatus?.playwright_version || ''} และ Chromium ไว้ในไฟล์เดียว (ประมาณ 150 MB) · แตกไฟล์ → ใส่บัญชีทดสอบใน <code>.env</code> → ดับเบิลคลิก <code>run-tests.bat</code> → ได้รายงาน HTML</div>
+                {#if bundleStatus && !bundleStatus.available}
+                  <div class="p4-warn">สร้างชุดนี้ไม่ได้: {bundleStatus.reasons.join(' / ')}</div>
+                {/if}
+                <button type="button" class="btn-primary-action" on:click={() => downloadPackage('full')}
+                  disabled={!!packagingFlavour || (bundleStatus && !bundleStatus.available)}>
+                  {#if packagingFlavour === 'full'}<div class="spinner-small"></div> กำลังรวมไฟล์...{:else}⬇️ ดาวน์โหลดชุดพร้อมรัน (.zip){/if}
+                </button>
+              </div>
+              <div class="pkg-card">
+                <div class="pkg-title">ชุดแบบเบา — ติดตั้งให้อัตโนมัติครั้งแรก</div>
+                <div class="pkg-desc">ไฟล์เล็ก ใช้ได้ทั้ง Windows / macOS / Linux แต่เครื่องต้องมี Node.js และต่ออินเทอร์เน็ตตอนรันครั้งแรก (<code>run-tests.bat</code> / <code>run-tests.sh</code>)</div>
+                <button type="button" class="btn-secondary-sm" on:click={() => downloadPackage('lite')} disabled={!!packagingFlavour}>
+                  {#if packagingFlavour === 'lite'}<div class="spinner-small"></div> กำลังเตรียม...{:else}⬇️ ดาวน์โหลดชุดแบบเบา (.zip){/if}
+                </button>
+                <button type="button" class="btn-secondary-sm" on:click={downloadAllTests} disabled={!!packagingFlavour}>
+                  เฉพาะไฟล์ .spec.ts
+                </button>
+              </div>
+            </div>
           </div>
 
           {#if generateResult}
@@ -6060,4 +6141,12 @@
       max-width: 150px;
     }
   }
+  .pkg-box { margin-top: 14px; padding: 14px 16px; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 12px; background: rgba(15, 23, 42, 0.45); }
+  .pkg-head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; color: #e2e8f0; }
+  .pkg-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+  .pkg-card { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(148, 163, 184, 0.14); background: rgba(2, 6, 23, 0.35); }
+  .pkg-card.pkg-main { border-color: rgba(52, 211, 153, 0.35); }
+  .pkg-card button { margin-top: 2px; }
+  .pkg-title { font-weight: 600; color: #f8fafc; }
+  .pkg-desc { font-size: 12.5px; color: #94a3b8; line-height: 1.55; }
 </style>

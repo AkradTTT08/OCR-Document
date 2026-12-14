@@ -706,6 +706,9 @@ def generate_test_script():
     recorded_actions = data.get('recorded_actions') if isinstance(data.get('recorded_actions'), list) else []
     gap_analysis_data = data.get('gap_analysis') if isinstance(data.get('gap_analysis'), dict) else {}
     target_url = str(data.get('target_url') or '').strip()[:2048]
+    # A normal Generate replaces the project's previous scripts; "generate only the missing
+    # cases" sends replace_existing=false to add to them instead.
+    replace_existing = data.get('replace_existing', True) is not False
 
     if web_state_file is not None and web_state_file != '':
         from agent_playwright_automation import resolve_web_state_file
@@ -725,6 +728,7 @@ def generate_test_script():
             recorded_actions=recorded_actions,
             gap_analysis_data=gap_analysis_data,
             target_url=target_url,
+            replace_existing=replace_existing,
         )
         if success:
             return jsonify({'success': True, 'test_script': result})
@@ -732,6 +736,22 @@ def generate_test_script():
     except Exception as e:
         logger.error(f"Error in test generation: {e}", exc_info=True)
         return jsonify({'error': 'Test script generation failed'}), 500
+
+
+@bp.route('/api/agent/project-scripts/<project_id>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def list_project_scripts(project_id):
+    """The spec files currently saved for the project (the latest generated set)."""
+    if not is_valid_uuid(project_id):
+        return jsonify({'error': 'Invalid project_id format (UUID required)'}), 400
+    from agent_playwright_automation import list_current_suites
+    suites = list_current_suites(project_id)
+    return jsonify({
+        'suites': suites,
+        'total_generated': sum(x['test_count'] for x in suites),
+        'files': len(suites),
+    })
 
 
 @bp.route('/api/agent/save-test-code', methods=['POST'])
@@ -998,6 +1018,16 @@ def heal_test():
         return jsonify({'error': 'Self-healing analysis failed'}), 500
 
 
+@bp.route('/api/agent/portable-bundle-status', methods=['GET'])
+@menu_required('qa_automate')
+def portable_bundle_status():
+    """Whether this server can build the no-install (Windows) Playwright package."""
+    from agent_portable_bundle import full_bundle_status, playwright_version
+    status = full_bundle_status()
+    status['playwright_version'] = playwright_version()
+    return jsonify(status)
+
+
 @bp.route('/api/agent/download-tests/<project_id>', methods=['GET'])
 @menu_required('qa_automate')
 @project_access_required(required=True, validate_uuid=True)
@@ -1018,6 +1048,27 @@ def download_test_scripts(project_id):
             return jsonify({'error': 'Invalid project test directory'}), 400
         if not os.path.isdir(project_tests_dir):
             return jsonify({'error': 'No test scripts found for this project.'}), 404
+
+        package = (request.args.get('package') or '').strip().lower()
+        if package in ('full', 'lite'):
+            from agent_portable_bundle import BundleError, build_bundle
+            try:
+                zip_path, download_name = build_bundle(
+                    project_tests_dir,
+                    canonical_pid,
+                    flavour=package,
+                    name=request.args.get('name', ''),
+                    base_url=request.args.get('base_url', ''),
+                )
+            except BundleError as be:
+                return jsonify({'error': str(be)}), 409
+            return send_file(
+                zip_path,
+                download_name=download_name,
+                as_attachment=True,
+                mimetype='application/zip',
+                conditional=True,
+            )
 
         memory_file = io.BytesIO()
         added_count = 0
