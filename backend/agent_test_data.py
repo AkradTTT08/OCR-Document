@@ -234,6 +234,7 @@ def init_test_data_tables():
                 probed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (project_id, menu)
             );
+            ALTER TABLE qa_automation_data_probes ADD COLUMN IF NOT EXISTS rules JSONB DEFAULT '[]';
         """)
     except Exception as e:
         logger.warning(f"Could not create test data tables: {e}")
@@ -392,6 +393,11 @@ def write_test_data_file(project_id: str, cases: Optional[list] = None) -> str:
     os.makedirs(d, exist_ok=True)
     from agent_playwright_automation import ensure_live_auth_helper
     ensure_live_auth_helper(d)
+    try:   # files made from import templates get new keys for every run
+        from agent_test_files import refresh_generated_files
+        refresh_generated_files(pid)
+    except Exception as e:
+        logger.warning(f"Generated test files not refreshed: {e}")
     ready = readiness_for_project(pid, cases)["cases"]
     payload = {
         "_comment": "Test Data ของแต่ละ Test Case สร้างจาก Spectra QA (Phase 3). สคริปต์อ่านค่าด้วย td('<TC>', '<key>')",
@@ -475,9 +481,12 @@ def probe_menus(project_id: str, cases: Optional[list] = None) -> list:
     out = []
     for name, m in menus.items():
         pool = pools.get(name) or {}
+        rules = pool.get("rules") or []
         out.append({"menu": name, "path": menu_path_for(m["cases"]), "cases": len(m["cases"]),
                     "needs_data": m["needs_data"], "probed_at": pool.get("probed_at", ""),
-                    "rows_found": len(pool.get("rows") or []), "error": pool.get("error") or ""})
+                    "rows_found": len(pool.get("rows") or []), "error": pool.get("error") or "",
+                    "columns": pool.get("columns") or [], "rules": rules,
+                    "rows_passing": sum(1 for r in pool.get("rows") or [] if row_passes(r, rules))})
     return out
 
 
@@ -485,11 +494,11 @@ def load_probe_pools(project_id: str) -> dict:
     conn = get_db_connection()
     try:
         cur = conn.cursor()
-        cur.execute("""SELECT menu, menu_path, url, columns, rows, error, screenshot, probed_at
+        cur.execute("""SELECT menu, menu_path, url, columns, rows, error, screenshot, probed_at, rules
                        FROM qa_automation_data_probes WHERE project_id = %s::uuid""", (_canonical(project_id),))
         return {r[0]: {"menu": r[0], "path": r[1] or [], "url": r[2] or "", "columns": r[3] or [], "rows": r[4] or [],
                        "error": r[5] or "", "screenshot": r[6] or "",
-                       "probed_at": r[7].isoformat() if r[7] else ""} for r in cur.fetchall()}
+                       "probed_at": r[7].isoformat() if r[7] else "", "rules": r[8] or []} for r in cur.fetchall()}
     finally:
         conn.close()
 
@@ -515,13 +524,65 @@ def _save_pool(project_id: str, menu: str, pool: dict) -> None:
 _READ_TABLES_JS = r"""() => {
   const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const txt = el => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const lines = el => (el.innerText || el.textContent || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  // Leaf column names of a header with grouped rows (rowspan / colspan)
+  const leafHeaders = thead => {
+    const grid = [];
+    [...thead.querySelectorAll('tr')].forEach((tr, ri) => {
+      grid[ri] = grid[ri] || [];
+      let ci = 0;
+      for (const c of tr.children) {
+        while (grid[ri][ci] !== undefined) ci++;
+        const rs = Math.max(1, +c.rowSpan || 1), cs = Math.max(1, +c.colSpan || 1);
+        for (let r = 0; r < rs; r++) {
+          grid[ri + r] = grid[ri + r] || [];
+          for (let k = 0; k < cs; k++) grid[ri + r][ci + k] = txt(c);
+        }
+        ci += cs;
+      }
+    });
+    return grid.length ? grid[grid.length - 1].map(h => h || '') : [];
+  };
+  const headerFor = t => {
+    const own = t.querySelector('thead');
+    if (own && own.querySelector('th, td')) return leafHeaders(own);
+    // Ant Design / fixed-header grids put the header in a separate table next to the body
+    const box = t.closest('.ant-table, .ant-table-container, .rc-table, [class*=table-container], [class*=TableContainer]');
+    const sib = box && [...box.querySelectorAll('table')].find(x => x !== t && x.querySelector('thead th'));
+    return sib ? leafHeaders(sib.querySelector('thead')) : [];
+  };
   const out = [];
   for (const t of document.querySelectorAll('table')) {
     if (!vis(t)) continue;
-    let headers = [...t.querySelectorAll('thead tr:last-child th, thead tr:last-child td')].map(txt);
-    let rows = [...t.querySelectorAll('tbody tr')].filter(vis).map(r => [...r.querySelectorAll('td, th')].map(txt));
-    if (!headers.length && rows.length) headers = rows.shift();
-    out.push({ headers, rows: rows.slice(0, 40) });
+    let headers = headerFor(t);
+    let rows = [...t.querySelectorAll('tbody tr')].filter(vis)
+      .filter(r => !/measure-row|placeholder/.test(r.className || ''))
+      .map(r => [...r.querySelectorAll('td, th')].map(c => ({ t: txt(c), l: lines(c) })));
+    if (!headers.length && rows.length) headers = rows.shift().map(c => c.t);
+    // "Vessel Name / Voyage No. / RCN No." with one value per line -> three columns
+    const first = rows[0] || [];
+    const off = Math.max(0, first.length - headers.length);
+    const plan = headers.map((h, i) => {
+      const parts = h.split(/\s+\/\s+/).map(x => x.trim()).filter(Boolean);
+      const cell = first[i + off];
+      return parts.length > 1 && cell && cell.l.length === parts.length ? parts : null;
+    });
+    const outHeaders = [];
+    headers.forEach((h, i) => plan[i] ? outHeaders.push(...plan[i]) : outHeaders.push(h));
+    const outRows = rows.map(r => {
+      const cells = r.slice(Math.max(0, r.length - headers.length));
+      const o = [];
+      headers.forEach((h, i) => {
+        const c = cells[i] || { t: '', l: [] };
+        // "Voy. KJ005M" under "Voyage No." -> "KJ005M" (a prefix that abbreviates the column's own name)
+        const unprefix = (v, name) => { const m = /^([A-Za-z]{2,5})\.\s+(.+)$/.exec(v || '');
+          return m && name.toLowerCase().startsWith(m[1].toLowerCase()) ? m[2] : v; };
+        if (plan[i]) plan[i].forEach((name, k) => o.push(c.l.length === plan[i].length ? unprefix(c.l[k], name) : (k ? '' : c.t)));
+        else o.push(c.t);
+      });
+      return o;
+    });
+    out.push({ headers: outHeaders, rows: outRows.slice(0, 40) });
   }
   for (const g of document.querySelectorAll('[role=grid], [role=treegrid], [role=table]')) {
     if (g.tagName === 'TABLE' || !vis(g)) continue;
@@ -570,6 +631,14 @@ def _click_label(page, label: str) -> bool:
     short = _re.sub(r"\s*\(.*?\)\s*$", "", label).strip()
     if short and short != label:
         candidates.append(page.get_by_text(short, exact=True))
+    # Documents often name menus a little differently from the screen:
+    # "Inbound" -> "Inbound (VSED)", "Master Sea Cargo Manifest" -> "Master Sea Cargo Manifest (Inbound)",
+    # "E-manifest" -> "Manifest"
+    candidates.append(page.get_by_text(_re.compile(r"^\s*" + _re.escape(label) + r"\s*\([^)]*\)\s*$", _re.I)))
+    if "-" in label:
+        tail = label.split("-", 1)[1].strip()
+        if len(tail) >= 4:
+            candidates.append(page.get_by_text(_re.compile(r"^\s*" + _re.escape(tail) + r"\s*$", _re.I)))
     for loc in candidates:
         try:
             for i in range(min(loc.count(), 6)):
@@ -791,13 +860,28 @@ _SYNONYMS = [
     {"vessel", "vesselname", "ชื่อเรือ", "shipname", "เรือ"},
     {"voyage", "voyageno", "voy", "voyno", "เที่ยวเรือ"},
     {"container", "containerno", "containernumber", "เลขตู้", "ตู้"},
-    {"rcn", "refno", "referenceno", "ref", "reference", "เลขที่อ้างอิง"},
+    {"rcn", "rcnno"},
+    {"refno", "referenceno", "ref", "reference", "เลขที่อ้างอิง", "manifestid", "manifestno"},
     {"bl", "blno", "billoflading", "hbl", "mbl"},
     {"booking", "bookingno"},
     {"callsign", "callsignno"},
     {"port", "portcode", "ท่าเรือ"},
     {"eta", "estimatedarrival", "arrivaldate", "วันที่เรือเข้า"},
 ]
+
+
+def _strip_no(n: str) -> str:
+    """'rcnno' / 'rcnnumber' / 'rcnid' -> 'rcn' so "RCN" and "RCN No." are the same column."""
+    return re.sub(r"(no|number|id)$", "", n) or n
+
+
+_ID_LIKE_RE = re.compile(r"[A-Za-zก-๙]|\d{5,}")
+
+
+def looks_like_identifier(value) -> bool:
+    """A real reference / B/L / RCN value, not a count ('0', '10'), a dash or a blank."""
+    v = str(value or "").strip()
+    return bool(v) and v not in ("-", "—", "N/A") and bool(_ID_LIKE_RE.search(v))
 
 
 def match_column(key: str, columns: list) -> Optional[str]:
@@ -810,7 +894,7 @@ def match_column(key: str, columns: list) -> Optional[str]:
         nc = _norm(col)
         if not nc:
             continue
-        if nc == nk:
+        if nc == nk or _strip_no(nc) == _strip_no(nk):
             score = 3
         elif nc in syn:
             score = 2
@@ -821,6 +905,120 @@ def match_column(key: str, columns: list) -> Optional[str]:
         if score > best_score:
             best, best_score = col, score
     return best
+
+
+# ------------------------------------------------------------------------------------------
+# Row rules: which probed rows may be used as Test Data (business rules the table cannot tell,
+# e.g. "ETA not older than 48 hours", "Status is Draft", "Port of Discharge is not THBKK")
+# ------------------------------------------------------------------------------------------
+
+RULE_OPS = {
+    "not_older_than_hours": "วันที่ไม่เก่ากว่า (ชั่วโมง)",
+    "future": "วันที่ยังไม่ถึง (อนาคต)",
+    "equals": "เท่ากับ",
+    "not_equals": "ไม่เท่ากับ",
+    "contains": "มีคำว่า",
+    "not_contains": "ไม่มีคำว่า",
+}
+MAX_RULES = 10
+_DATE_RES = [
+    (re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?"), "ymd"),
+    (re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:\s+(\d{1,2}):(\d{2}))?"), "dmy"),
+]
+
+
+def parse_date_in(text) -> Optional[datetime]:
+    """The first date (and time) written in a cell, e.g. "ETD 19/12/2026 17:00:00" or "2026-12-19".
+    Day-first for d/m/y. Buddhist years (> 2400) are converted."""
+    t = str(text or "")
+    found = []
+    for rx, kind in _DATE_RES:
+        m = rx.search(t)
+        if m:
+            found.append((m.start(), m, kind))
+    if not found:
+        return None
+    _, m, kind = min(found, key=lambda x: x[0])
+    g = m.groups()
+    y, mo, d = (int(g[0]), int(g[1]), int(g[2])) if kind == "ymd" else (int(g[2]), int(g[1]), int(g[0]))
+    if y > 2400:
+        y -= 543
+    try:
+        return datetime(y, mo, d, int(g[3] or 0), int(g[4] or 0))
+    except ValueError:
+        return None
+
+
+def clean_rules(rules) -> list:
+    """Keep only well-formed rules: {column, op, value}."""
+    out = []
+    for r in rules if isinstance(rules, list) else []:
+        if not isinstance(r, dict):
+            continue
+        col, op, val = str(r.get("column") or "").strip(), str(r.get("op") or ""), str(r.get("value") or "").strip()
+        if not col or op not in RULE_OPS or len(col) > 120 or len(val) > 200:
+            continue
+        if op == "not_older_than_hours":
+            try:
+                val = f"{max(0, min(24 * 3650, float(val))):g}"
+            except ValueError:
+                continue
+        elif op != "future" and not val:
+            continue
+        out.append({"column": col, "op": op, "value": "" if op == "future" else val})
+    return out[:MAX_RULES]
+
+
+def row_passes(row: dict, rules: list, now: Optional[datetime] = None) -> bool:
+    """True when the probed row meets every rule. A rule on a missing column or an unreadable
+    date fails, so a row is never suggested on a guess."""
+    now = now or datetime.now()
+    for r in rules or []:
+        cell = row.get(r.get("column"))
+        text, op, val = str(cell if cell is not None else ""), r.get("op"), str(r.get("value") or "")
+        if op in ("not_older_than_hours", "future"):
+            when = parse_date_in(text)
+            if when is None:
+                return False
+            limit = now if op == "future" else now.timestamp() - float(val or 0) * 3600
+            if (when < now) if op == "future" else (when.timestamp() < limit):
+                return False
+        elif op == "equals" and _norm(text) != _norm(val):
+            return False
+        elif op == "not_equals" and _norm(text) == _norm(val):
+            return False
+        elif op == "contains" and val.lower() not in text.lower():
+            return False
+        elif op == "not_contains" and val.lower() in text.lower():
+            return False
+    return True
+
+
+def describe_rules(rules: list) -> str:
+    parts = []
+    for r in rules or []:
+        if r.get("op") == "not_older_than_hours":
+            parts.append(f"{r['column']} ไม่เก่ากว่า {r.get('value')} ชั่วโมง")
+            continue
+        label = RULE_OPS.get(r.get("op"), r.get("op"))
+        parts.append(f"{r['column']} {label}" + (f" {r['value']}" if r.get("value") else ""))
+    return " และ ".join(parts)
+
+
+def save_menu_rules(project_id: str, menu: str, rules) -> list:
+    """Store the row rules of a probed menu. Returns the rules kept."""
+    rules = clean_rules(rules)
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            INSERT INTO qa_automation_data_probes (project_id, menu, rules) VALUES (%s::uuid, %s, %s::jsonb)
+            ON CONFLICT (project_id, menu) DO UPDATE SET rules = EXCLUDED.rules
+        """, (_canonical(project_id), str(menu)[:255], json.dumps(rules, ensure_ascii=False)))
+        conn.commit()
+    finally:
+        conn.close()
+    return rules
 
 
 def suggestions_for_project(project_id: str, cases: Optional[list] = None) -> dict:
@@ -847,11 +1045,14 @@ def suggestions_for_project(project_id: str, cases: Optional[list] = None) -> di
             if not pool.get("rows"):
                 continue
             wanted = {k: match_column(k, pool["columns"]) for k in keys}
-            wanted = {k: c for k, c in wanted.items() if c}
+            # a column of counts ("B/L": 0, 10) is not where B/L numbers live
+            wanted = {k: c for k, c in wanted.items()
+                      if c and any(looks_like_identifier(r.get(c)) for r in pool["rows"])}
             if not wanted or (best and len(wanted) <= len(best[1])):
                 continue
+            rules = pool.get("rules") or []
             row_idx = next((i for i, r in enumerate(pool["rows"])
-                            if all(str(r.get(c) or "").strip() for c in wanted.values())), None)
+                            if row_passes(r, rules) and all(looks_like_identifier(r.get(c)) for c in wanted.values())), None)
             if row_idx is not None:
                 best = (pool, wanted, row_idx)
             if best and len(best[1]) == len(keys):
@@ -863,7 +1064,8 @@ def suggestions_for_project(project_id: str, cases: Optional[list] = None) -> di
         out[tc_id] = {"menu": pool["menu"], "row": row_idx + 1,
                       "values": {k: str(row[c]).strip() for k, c in wanted.items()},
                       "columns": wanted, "old": {k: data[k] for k in wanted},
-                      "missing": [k for k in keys if k not in wanted]}
+                      "missing": [k for k in keys if k not in wanted],
+                      "rules": describe_rules(pool.get("rules") or [])}
     return out
 
 

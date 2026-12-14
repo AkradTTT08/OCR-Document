@@ -444,8 +444,9 @@ def start_live_run(project_id: str, files: list, test_cases: Optional[list] = No
     if only_ready:
         env["SPECTRA_ONLY_READY"] = "1"
     cmd = cli + ["test", f"--config={LIVE_CONFIG_FILE}"] + clean_files
-    # Up to 8 tests per file, each with Playwright's own 45 s limit; never more than 3 hours
-    timeout_s = min(3 * 60 * 60, 120 + 300 * len(clean_files))
+    # Up to 8 tests per file; flows that create, import and save records take up to ~150 s each.
+    # A whole project (50+ files, ~400 tests, one worker) runs for several hours: cap at 10 hours.
+    timeout_s = min(10 * 60 * 60, 300 + 900 * len(clean_files))
     threading.Thread(target=_run_job, args=(job, cmd, tests_dir, env, timeout_s), daemon=True).start()
     _prune_run_dirs(_live_root(tests_dir), job_id)
     logger.info("Live run %s started for %s (%d file(s))", job_id, canonical_pid, len(clean_files))

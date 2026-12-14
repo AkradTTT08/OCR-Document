@@ -910,6 +910,7 @@ def _td_project_id():
 def test_data_readiness():
     """Readiness of every Test Case, files on hand, menus to probe and probe suggestions."""
     import agent_test_data as td
+    import agent_test_files as tf
     pid = _td_project_id()
     try:
         cases = td.load_test_cases(pid)
@@ -923,6 +924,8 @@ def test_data_readiness():
             'suggestions': td.suggestions_for_project(pid, cases),
             'probe': td.probe_credentials_status(pid),
             'run_data': td.run_data_from_specs(pid, cases),
+            'rule_ops': td.RULE_OPS,
+            'file_recipes': tf.list_recipes(pid),
         })
     except Exception as e:
         logger.error(f"Test data readiness failed: {e}", exc_info=True)
@@ -1027,6 +1030,69 @@ def test_data_pools():
     """Rows the probe read, per menu."""
     import agent_test_data as td
     return jsonify({'success': True, 'pools': td.load_probe_pools(_td_project_id())})
+
+
+@bp.route('/api/agent/test-data/template', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def test_data_template_layout():
+    """Layout of an uploaded import template (?project_id=&template=) for the file-recipe form."""
+    import agent_test_files as tf
+    try:
+        return jsonify({'success': True, **tf.template_columns(_td_project_id(), request.args.get('template', ''))})
+    except (ValueError, OSError) as ve:
+        return jsonify({'error': str(ve) if isinstance(ve, ValueError) else 'ไม่พบไฟล์แม่แบบ'}), 400
+    except Exception as e:
+        logger.error(f"Read template failed: {e}", exc_info=True)
+        return jsonify({'error': 'อ่านไฟล์แม่แบบไม่สำเร็จ (ต้องเป็น .xlsx)'}), 400
+
+
+@bp.route('/api/agent/test-data/recipes', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def save_test_file_recipe():
+    """{project_id, recipe: {name, template, variant, rows, prefix, column, overrides}} make a test
+    file from an import template now and again before every run."""
+    import agent_test_files as tf
+    data, err = _get_json_dict()
+    if err:
+        return err
+    try:
+        made = tf.save_recipe(_td_project_id(), data.get('recipe') or {})
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Make test file failed: {e}", exc_info=True)
+        return jsonify({'error': 'สร้างไฟล์ทดสอบไม่สำเร็จ'}), 500
+    return jsonify({'success': True, 'recipe': made})
+
+
+@bp.route('/api/agent/test-data/recipes/<path:name>', methods=['DELETE'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def delete_test_file_recipe(name):
+    import agent_test_files as tf
+    return jsonify({'success': True, 'removed': tf.delete_recipe(_td_project_id(), name)})
+
+
+@bp.route('/api/agent/test-data/rules', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def save_test_data_rules():
+    """{project_id, menu, rules: [{column, op, value}]} which probed rows may be suggested."""
+    import agent_test_data as td
+    data, err = _get_json_dict()
+    if err:
+        return err
+    menu = str(data.get('menu') or '').strip()
+    if not menu:
+        return jsonify({'error': 'ต้องระบุเมนู'}), 400
+    try:
+        rules = td.save_menu_rules(_td_project_id(), menu, data.get('rules'))
+    except Exception as e:
+        logger.error(f"Save test data rules failed: {e}", exc_info=True)
+        return jsonify({'error': 'บันทึกกฎไม่สำเร็จ'}), 500
+    return jsonify({'success': True, 'rules': rules, 'ops': td.RULE_OPS})
 
 
 @bp.route('/api/agent/test-data/apply', methods=['POST'])

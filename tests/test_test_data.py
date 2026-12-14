@@ -213,6 +213,19 @@ test.describe('Container List', () => {
 """
 
 
+class ColumnMatchTests(unittest.TestCase):
+    COLS = ["ลำดับ", "Vessel Name", "Voyage No.", "RCN No.", "Reference No.", "B/L", "Cont."]
+
+    def test_rcn_is_not_reference_no(self):
+        self.assertEqual(td.match_column("RCN", self.COLS), "RCN No.")
+        self.assertEqual(td.match_column("Ref No", self.COLS), "Reference No.")
+        self.assertEqual(td.match_column("Voyage", self.COLS), "Voyage No.")
+
+    def test_counts_are_not_identifiers(self):
+        self.assertEqual([td.looks_like_identifier(v) for v in ["0", "10", "-", "1,466", "", "KJ005M", "23691203100000015"]],
+                         [False, False, False, False, False, True, True])
+
+
 class RunDataTests(unittest.TestCase):
     def test_reads_login_clicks_inputs_and_checks(self):
         with tempfile.TemporaryDirectory() as d:

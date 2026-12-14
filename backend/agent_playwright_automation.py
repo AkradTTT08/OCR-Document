@@ -1882,6 +1882,59 @@ def synthesize_smart_test_data(project_id: str, web_elements: list = None, targe
 # 3. PLAYWRIGHT MCP INTERACTIVE WEB EXPLORER & LIVE ACTION RECORDER
 # ==============================================================================
 
+_MENU_SEP_RE = re.compile(r"\s*(?:>|›|»|→)\s*")
+_MENU_UNSAFE_RE = re.compile(r"delete|remove|logout|log out|sign out|ลบ|ออกจากระบบ|ยกเลิก|cancel|submit|send|ส่ง|บันทึก|save", re.I)
+
+
+def _menu_path_from_instructions(text: str) -> list:
+    """The first 'A > B > C' path in the play instructions (at least 2 steps), else []."""
+    for line in re.split(r"[\n;]+", str(text or "")):
+        if not re.search(r">|›|»|→", line):
+            continue
+        parts = [p.strip(" '\"`“”") for p in _MENU_SEP_RE.split(line)]
+        # drop leading words before the first menu name ("เข้าเมนู Manifest" -> "Manifest")
+        parts[0] = re.sub(r"^.*?(?:เมนู|menu)\s*", "", parts[0], flags=re.I).strip() or parts[0]
+        parts[-1] = re.split(r"\s+(?:แล้ว|และ|เพื่อ)|\s+(?:then|and)\s+|[,(]\s*(?:ห้าม|do not)", parts[-1], 1, flags=re.I)[0].strip()
+        parts = [p.strip(" '\"`“”") for p in parts]
+        parts = [p for p in parts if 0 < len(p) <= 60]
+        if len(parts) >= 2:
+            return parts
+    return []
+
+
+def _follow_menu_path(page, path: list, record_step) -> bool:
+    """Click each menu label in turn (exact text first, then contains). Never clicks labels that
+    look like delete / send / save / logout. True when the whole path was followed."""
+    if not path:
+        return False
+    for label in path:
+        if _MENU_UNSAFE_RE.search(label):
+            return False
+        safe = label.replace("'", "\\'")
+        loc = page.get_by_text(label, exact=True)
+        code = f"page.getByText('{safe}', {{ exact: true }})"
+        try:
+            if not loc.count():
+                loc = page.get_by_text(label)
+                code = f"page.getByText('{safe}')"
+            target = next((loc.nth(i) for i in range(min(loc.count(), 5)) if loc.nth(i).is_visible()), None)
+            if target is None:
+                record_step("click", "browser_click", f"หาเมนู '{label}' ไม่เจอ", code, f"await {code}.first().click();", "FAILED")
+                return False
+            target.click(timeout=5000)
+            record_step("click", "browser_click", f"เปิดเมนู '{label}'", code, f"await {code}.first().click();")
+            page.wait_for_timeout(900)
+        except Exception as e:
+            record_step("click", "browser_click", f"คลิกเมนู '{label}' ไม่สำเร็จ: {str(e)[:120]}", code, f"await {code}.first().click();", "FAILED")
+            return False
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:
+        pass
+    page.wait_for_timeout(800)
+    return True
+
+
 def playwright_mcp_interactive_play(
     project_id: str,
     url: str,
@@ -2012,11 +2065,17 @@ def playwright_mcp_interactive_play(
                             "page.locator('input[type=\"password\"]').first",
                             "await page.locator('input[type=\"password\"]').first.press('Enter');"
                         )
+                    # Single-page apps keep loading after the click: wait for the login form to go
+                    # and the next page to settle, or the snapshot reads an empty page
                     try:
-                        page.wait_for_load_state("networkidle", timeout=5000)
-                        page.wait_for_timeout(1200)
+                        pass_loc.wait_for(state="hidden", timeout=20000)
                     except Exception:
                         pass
+                    try:
+                        page.wait_for_load_state("networkidle", timeout=8000)
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(1200)
 
             # Helper to extract rich Accessibility & Smart Playwright Locator Snapshot
             def capture_mcp_snapshot(curr_page):
@@ -2110,8 +2169,16 @@ def playwright_mcp_interactive_play(
                     "headings": snapshot_data.get("headings", [])
                 }
 
-            # Step 3: browser_snapshot on main page
+            # Step 2b: follow a menu path from the instructions ("Manifest > Sea Manifest > ...")
+            followed_menu = _follow_menu_path(page, _menu_path_from_instructions(play_instructions), record_step)
+
+            # Step 3: browser_snapshot on main page (wait for content: SPAs render after load)
             initial_state = capture_mcp_snapshot(page)
+            for _ in range(6):
+                if initial_state["elements"]:
+                    break
+                page.wait_for_timeout(1000)
+                initial_state = capture_mcp_snapshot(page)
             pages_state.append(initial_state)
 
             record_step(
@@ -2211,7 +2278,7 @@ def playwright_mcp_interactive_play(
                         if not any(x in full_h.lower() for x in ("logout", "signout", "delete")):
                             internal_links.append((full_h, el.get("text") or full_h, el.get("recommended_locator")))
 
-            for link_url, link_text, link_loc in internal_links[:2]:
+            for link_url, link_text, link_loc in ([] if followed_menu else internal_links[:2]):
                 try:
                     safe_link_url = validate_navigation_url(link_url)
                     page.goto(safe_link_url, wait_until="domcontentloaded", timeout=10000)
@@ -2230,8 +2297,8 @@ def playwright_mcp_interactive_play(
                 except Exception as nav_e:
                     logger.warning(f"Sub-page crawl note for {link_url}: {nav_e}")
 
-            # Return to main target URL for final screenshot evidence
-            if page.url != target_url:
+            # Return to main target URL for final screenshot evidence (keep the menu page when one was followed)
+            if page.url != target_url and not followed_menu:
                 try:
                     page.goto(target_url, wait_until="domcontentloaded", timeout=10000)
                     page.wait_for_timeout(600)

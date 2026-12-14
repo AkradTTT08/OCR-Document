@@ -161,6 +161,117 @@
     else toast('ลบไฟล์ไม่สำเร็จ', 'error');
   }
 
+  // ---- Row rules per probed menu: which real rows may be suggested ----
+  let rulesMenu = '';
+  let ruleDraft = [];
+  let savingRules = false;
+  $: ruleOps = readiness?.rule_ops || {};
+  const OP_ORDER = ['equals', 'not_equals', 'contains', 'not_contains', 'not_older_than_hours', 'future'];
+  const dateOps = new Set(['not_older_than_hours', 'future']);
+
+  function editRules(m) {
+    if (rulesMenu === m.menu) { rulesMenu = ''; return; }
+    rulesMenu = m.menu;
+    ruleDraft = (m.rules || []).map(r => ({ ...r }));
+    if (!ruleDraft.length) addRule(m);
+  }
+  function addRule(m) {
+    ruleDraft = [...ruleDraft, { column: (m.columns || [])[0] || '', op: 'equals', value: '' }];
+  }
+  function removeRule(i) { ruleDraft = ruleDraft.filter((_, j) => j !== i); }
+
+  async function saveRules(menu) {
+    savingRules = true;
+    try {
+      const res = await fetch('/api/agent/test-data/rules', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, menu, rules: ruleDraft })
+      });
+      const data = await res.json();
+      if (!res.ok) { toast(data.error || 'บันทึกกฎไม่สำเร็จ', 'error'); return; }
+      toast(data.rules.length ? `บันทึกกฎ ${data.rules.length} ข้อของเมนู ${menu} แล้ว — คำแนะนำจะใช้เฉพาะแถวที่ผ่านกฎ` : `ล้างกฎของเมนู ${menu} แล้ว`, 'success', 6000);
+      rulesMenu = '';
+      dispatch('changed');
+    } catch {
+      toast('เชื่อมต่อ backend ไม่ได้', 'error');
+    } finally {
+      savingRules = false;
+    }
+  }
+
+  // ---- Test files made from an import template ----
+  $: recipes = readiness?.file_recipes || [];
+  $: recipeNames = new Set(recipes.map(r => r.name));
+  $: templates = files.filter(f => /\.xlsx$/i.test(f.name) && !recipeNames.has(f.name));
+  const VARIANT_ORDER = ['valid', 'missing', 'invalid', 'duplicate_key', 'duplicate_child'];
+  let tplName = '';
+  let tplLayout = null;
+  let tplLoading = false;
+  let making = false;
+  let recipe = { name: '', variant: 'valid', rows: 2, prefix: 'SQA', column: '', overridesText: '' };
+
+  async function loadTemplate(name) {
+    tplName = name;
+    tplLayout = null;
+    if (!name) return;
+    tplLoading = true;
+    try {
+      const res = await fetch(`/api/agent/test-data/template?${q()}&template=${encodeURIComponent(name)}`);
+      const data = await res.json();
+      if (!res.ok) { toast(data.error || 'อ่านแม่แบบไม่สำเร็จ', 'error', 7000); return; }
+      tplLayout = data;
+      recipe = { ...recipe, name: recipe.name || name.replace(/\.xlsx$/i, '') + '-valid.xlsx' };
+    } catch {
+      toast('เชื่อมต่อ backend ไม่ได้', 'error');
+    } finally {
+      tplLoading = false;
+    }
+  }
+  $: if (tplLayout && (recipe.variant === 'missing' || recipe.variant === 'invalid') && !recipe.column) {
+    recipe.column = recipe.variant === 'missing' ? tplLayout.default_missing : tplLayout.default_invalid;
+  }
+
+  function parseOverrides(text) {
+    const out = {};
+    for (const line of String(text || '').split(/\n/)) {
+      const m = line.match(/^\s*([^:=]+?)\s*[:=]\s*(.*)$/);
+      if (m) out[m[1]] = m[2].trim();
+    }
+    return out;
+  }
+
+  async function makeFile() {
+    making = true;
+    try {
+      const body = { project_id: projectId, recipe: {
+        name: recipe.name, template: tplName, variant: recipe.variant, rows: recipe.rows, prefix: recipe.prefix,
+        column: (recipe.variant === 'missing' || recipe.variant === 'invalid') ? recipe.column : '',
+        overrides: parseOverrides(recipe.overridesText)
+      } };
+      const res = await fetch('/api/agent/test-data/recipes', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok) { toast(data.error || 'สร้างไฟล์ไม่สำเร็จ', 'error', 8000); return; }
+      toast(`สร้าง ${data.recipe.name} แล้ว (${data.recipe.last_keys.join(', ')}) — สร้างใหม่ด้วยเลขใหม่ทุกครั้งก่อนรัน`, 'success', 7000);
+      dispatch('changed');
+    } catch {
+      toast('เชื่อมต่อ backend ไม่ได้', 'error');
+    } finally {
+      making = false;
+    }
+  }
+
+  async function removeRecipe(name) {
+    if (!window.confirm(`ลบสูตรและไฟล์ ${name} ?`)) return;
+    const res = await fetch(`/api/agent/test-data/recipes/${encodeURIComponent(name)}?${q()}`, { method: 'DELETE' });
+    if (res.ok) { toast(`ลบสูตร ${name} แล้ว`, 'success'); dispatch('changed'); }
+    else toast('ลบสูตรไม่สำเร็จ', 'error');
+  }
+  const variantLabel = (v) => tplLayout?.variants?.[v] || {
+    valid: 'ข้อมูลครบ', missing: 'ขาดข้อมูลบังคับ', invalid: 'ค่าผิดรูปแบบ', duplicate_key: 'เลขอ้างอิงซ้ำ', duplicate_child: 'รายการย่อยซ้ำ'
+  }[v] || v;
+
   const kb = (n) => n > 1024 * 1024 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
   const when = (iso) => iso ? new Date(iso).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' }) : '';
   const menuState = (name) => probeJob?.menus?.find(m => m.menu === name);
@@ -213,6 +324,7 @@
                 <span class="tdp-bad" title={live?.error || m.error}>✕ {live?.error || m.error}</span>
               {:else if live?.rows_found || m.rows_found}
                 <span class="tdp-ok">✓ {live?.rows_found || m.rows_found} แถว</span> <span class="tdp-dim">{when(m.probed_at)}</span>
+                {#if m.rules?.length}<div class="tdp-rulecount" class:none={!m.rows_passing}>ผ่านกฎ {m.rows_passing}/{m.rows_found} แถว</div>{/if}
               {:else}
                 <span class="tdp-dim">ยังไม่เคยค้นหา</span>
               {/if}
@@ -220,10 +332,39 @@
             <td class="tdp-actions">
               {#if m.probed_at}
                 <button type="button" class="tdp-link" on:click={() => showShot(m.menu)}>{shotMenu === m.menu ? 'ซ่อนภาพ' : 'ภาพหน้าจอ'}</button>
-                {#if m.rows_found}<button type="button" class="tdp-link" on:click={() => togglePool(m.menu)}>{openPool === m.menu ? 'ซ่อนข้อมูล' : 'ดูข้อมูล'}</button>{/if}
+                {#if m.rows_found}<button type="button" class="tdp-link" on:click={() => togglePool(m.menu)}>{openPool === m.menu ? 'ซ่อนข้อมูล' : 'ดูข้อมูล'}</button>
+                  <button type="button" class="tdp-link" on:click={() => editRules(m)}>{rulesMenu === m.menu ? 'ปิดกฎ' : `กฎคัดแถว${m.rules?.length ? ` (${m.rules.length})` : ''}`}</button>{/if}
               {/if}
             </td>
           </tr>
+          {#if rulesMenu === m.menu}
+            <tr><td colspan="6">
+              <div class="tdp-rules">
+                <div class="tdp-dim">ใช้เฉพาะแถวที่ผ่าน<b>ทุก</b>กฎ เช่น วันที่เรือเข้า/ออกไม่เก่ากว่า 48 ชั่วโมง, สถานะเท่ากับ Draft, ท่าปลายทางไม่เท่ากับ THBKK</div>
+                {#each ruleDraft as r, i}
+                  <div class="tdp-rule">
+                    <select bind:value={r.column} aria-label="คอลัมน์">
+                      {#each m.columns || [] as c}<option value={c}>{c}</option>{/each}
+                    </select>
+                    <select bind:value={r.op} aria-label="เงื่อนไข">
+                      {#each OP_ORDER.filter(op => ruleOps[op]) as op}<option value={op}>{ruleOps[op]}</option>{/each}
+                    </select>
+                    {#if r.op !== 'future'}
+                      <input bind:value={r.value} type={r.op === 'not_older_than_hours' ? 'number' : 'text'} min="0"
+                        placeholder={dateOps.has(r.op) ? 'ชั่วโมง เช่น 48' : 'ค่า'} aria-label="ค่าของกฎ" />
+                    {/if}
+                    <button type="button" class="tdp-link danger" on:click={() => removeRule(i)}>ลบ</button>
+                  </div>
+                {/each}
+                <div class="tdp-bar">
+                  <button type="button" class="tdp-link" on:click={() => addRule(m)}>+ เพิ่มกฎ</button>
+                  <button type="button" class="btn-primary-action" on:click={() => saveRules(m.menu)} disabled={savingRules}>
+                    {savingRules ? 'กำลังบันทึก...' : 'บันทึกกฎ'}
+                  </button>
+                </div>
+              </div>
+            </td></tr>
+          {/if}
           {#if shotMenu === m.menu && shotUrl}
             <tr><td colspan="6"><img class="tdp-shot" src={shotUrl} alt="หน้าจอเมนู {m.menu} ตอนค้นหาข้อมูล" /></td></tr>
           {/if}
@@ -272,7 +413,7 @@
                   {Object.entries(s.values).map(([k, v]) => `${k}: ${v}`).join(', ')}
                   {#if s.missing?.length}<div class="tdp-dim">ยังขาด: {s.missing.join(', ')}</div>{/if}
                 </td>
-                <td class="tdp-dim">{s.menu} แถว {s.row}</td>
+                <td class="tdp-dim">{s.menu} แถว {s.row}{#if s.rules}<div class="tdp-rulecount">ตามกฎ: {s.rules}</div>{/if}</td>
               </tr>
             {/each}
           </tbody>
@@ -309,6 +450,61 @@
       </button>
       <span class="tdp-dim">ไม่เกิน 10 MB ต่อไฟล์ · ชื่อไฟล์ต้องตรงกับที่เขียนใน Test Data</span>
     </div>
+    <h5 class="tdp-sub">🧪 สร้างไฟล์ทดสอบจากแม่แบบ (Excel)</h5>
+    <p class="tdp-desc">
+      อัปโหลดแม่แบบนำเข้าของระบบที่ทดสอบ (.xlsx) แล้วให้ Spectra สร้างไฟล์ทดสอบจากแถวตัวอย่างในแม่แบบ — ข้อมูลครบ, ขาดช่องบังคับ, ค่าผิดรูปแบบ, เลขซ้ำ
+      <b>ไฟล์จะถูกสร้างใหม่ด้วยเลขอ้างอิงใหม่ทุกครั้งก่อนรัน</b> จึงรันซ้ำได้โดยระบบไม่ปฏิเสธว่าเลขซ้ำ
+    </p>
+    {#if !templates.length}
+      <p class="tdp-dim">ยังไม่มีแม่แบบ .xlsx — อัปโหลดแม่แบบด้านบนก่อน (ตั้งชื่อต่างจากไฟล์ที่จะสร้าง เช่น template-MMAN.xlsx)</p>
+    {:else}
+      <div class="tdp-recipe">
+        <label>แม่แบบ
+          <select value={tplName} on:change={(e) => loadTemplate(e.currentTarget.value)}>
+            <option value="">— เลือกแม่แบบ —</option>
+            {#each templates as f}<option value={f.name}>{f.name}</option>{/each}
+          </select>
+        </label>
+        {#if tplLoading}<span class="tdp-dim">กำลังอ่านแม่แบบ...</span>{/if}
+        {#if tplLayout}
+          <div class="tdp-dim">ชีตหลัก <b>{tplLayout.main}</b> · เลขอ้างอิง <b>{tplLayout.key}</b>{#if tplLayout.children.length} · ชีตย่อย {tplLayout.children.join(', ')}{/if}</div>
+          <label>ชื่อไฟล์ที่จะสร้าง <input bind:value={recipe.name} placeholder="เช่น MMAN-Import-Valid.xlsx" /></label>
+          <label>ชนิด
+            <select bind:value={recipe.variant} on:change={() => (recipe.column = '')}>
+              {#each VARIANT_ORDER.filter(v => tplLayout.variants[v]) as v}<option value={v}>{tplLayout.variants[v]}</option>{/each}
+            </select>
+          </label>
+          <label>จำนวนแถว <input type="number" min="1" max="200" bind:value={recipe.rows} /></label>
+          <label>ขึ้นต้นเลขอ้างอิง <input bind:value={recipe.prefix} maxlength="6" /></label>
+          {#if recipe.variant === 'missing' || recipe.variant === 'invalid'}
+            <label>{recipe.variant === 'missing' ? 'คอลัมน์ที่เว้นว่าง' : 'คอลัมน์ตัวเลขที่ใส่ค่าผิด'}
+              <select bind:value={recipe.column}>
+                {#each tplLayout.columns.filter(c => c.name !== tplLayout.key && (recipe.variant === 'missing' || c.numeric)) as c}
+                  <option value={c.name}>{c.name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          <label class="wide">แทนค่าในแถวตัวอย่าง (บรรทัดละ 1 ช่อง <code>คอลัมน์: ค่า</code>, เว้นค่าว่างเพื่อลบค่า)
+            <textarea rows="3" bind:value={recipe.overridesText} placeholder={'Port of Discharge: THBKK — กรุงเทพ\nShipper Name: SPECTRA QA SHIPPER CO., LTD.'}></textarea>
+          </label>
+          <div class="tdp-bar">
+            <button type="button" class="btn-primary-action" on:click={makeFile} disabled={making || !recipe.name}>
+              {making ? 'กำลังสร้าง...' : '🧪 สร้างไฟล์ทดสอบ'}
+            </button>
+          </div>
+        {/if}
+      </div>
+    {/if}
+    {#if recipes.length}
+      <ul class="tdp-files">
+        {#each recipes as r (r.name)}
+          <li class="have"><span>🧪</span> <code>{r.name}</code>
+            <span class="tdp-dim">{variantLabel(r.variant)} · จาก {r.template} · {r.rows} แถว{r.column ? ` · ${r.column}` : ''} · ล่าสุด {(r.last_keys || []).join(', ')} {when(r.made_at)}</span>
+            <button type="button" class="tdp-link danger" on:click={() => removeRecipe(r.name)}>ลบสูตร</button></li>
+        {/each}
+      </ul>
+    {/if}
     {#if files.length}
       <h5 class="tdp-sub">ไฟล์ที่อัปโหลดแล้ว</h5>
       <ul class="tdp-files">
@@ -356,4 +552,15 @@
   .tdp-files li { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: #fbbf24; }
   .tdp-files li.have { color: #4ade80; }
   .tdp-files code { color: #e2e8f0; }
+  .tdp-rulecount { font-size: 11.5px; color: #a5b4fc; }
+  .tdp-rulecount.none { color: #f87171; }
+  .tdp-rules { border: 1px dashed rgba(99, 102, 241, 0.4); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .tdp-rule { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .tdp-rule select, .tdp-rule input, .tdp-recipe select, .tdp-recipe input, .tdp-recipe textarea {
+    background: #0f172a; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 6px; padding: 4px 6px; font-size: 12.5px; }
+  .tdp-recipe { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: flex-end; font-size: 12.5px; color: #cbd5e1; margin-bottom: 8px; }
+  .tdp-recipe label { display: flex; flex-direction: column; gap: 3px; }
+  .tdp-recipe label.wide { flex-basis: 100%; }
+  .tdp-recipe textarea { width: 100%; font-family: inherit; }
+  .tdp-recipe > .tdp-dim, .tdp-recipe > .tdp-bar { flex-basis: 100%; }
 </style>

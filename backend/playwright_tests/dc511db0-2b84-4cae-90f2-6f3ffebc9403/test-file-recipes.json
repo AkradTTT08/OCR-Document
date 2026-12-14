@@ -1,0 +1,188 @@
+[
+  {
+    "name": "TIFFA-MMAN-Import-Template.xlsx",
+    "template": "template-MMAN-Inbound.xlsx",
+    "variant": "valid",
+    "rows": 2,
+    "prefix": "SQAI",
+    "column": "",
+    "overrides": {
+      "Port of Discharge": "THBKK — กรุงเทพ",
+      "Shed Number / Release Port": "",
+      "Shipper Name": "SPECTRA QA SHIPPER CO., LTD.",
+      "Consignee Name": "SPECTRA QA CONSIGNEE CO., LTD.",
+      "Total Gross Weight": "1000",
+      "Total Package Amount": "10",
+      "Package Unit Code": "PK — Package",
+      "Measurement": "",
+      "Measurement Unit": ""
+    },
+    "keep_children": false,
+    "last_keys": [
+      "SQAI98EYVJ001",
+      "SQAI98EYVJ002"
+    ],
+    "made_at": "2026-12-14T21:35:58+07:00"
+  },
+  {
+    "name": "MMAN-Import-Duplicate-Container.xlsx",
+    "template": "template-MMAN-Inbound.xlsx",
+    "variant": "duplicate_child",
+    "rows": 1,
+    "prefix": "SQAD",
+    "column": "",
+    "overrides": {
+      "Port of Discharge": "THBKK — กรุงเทพ",
+      "Shed Number / Release Port": "",
+      "Shipper Name": "SPECTRA QA SHIPPER CO., LTD.",
+      "Consignee Name": "SPECTRA QA CONSIGNEE CO., LTD.",
+      "Total Gross Weight": "1000",
+      "Total Package Amount": "10",
+      "Package Unit Code": "PK — Package",
+      "Measurement": "",
+      "Measurement Unit": "",
+      "Container Number": "MIEU4768270"
+    },
+    "keep_children": false,
+    "last_keys": [
+      "SQAD98EYVL001"
+    ],
+    "made_at": "2026-12-14T21:35:58+07:00"
+  },
+  {
+    "name": "MMAN-Import-Incomplete.xlsx",
+    "template": "template-MMAN-Inbound.xlsx",
+    "variant": "missing",
+    "rows": 1,
+    "prefix": "SQAM",
+    "column": "Shipper Name",
+    "overrides": {
+      "Port of Discharge": "THBKK — กรุงเทพ",
+      "Shed Number / Release Port": "",
+      "Shipper Name": "SPECTRA QA SHIPPER CO., LTD.",
+      "Consignee Name": "SPECTRA QA CONSIGNEE CO., LTD.",
+      "Total Gross Weight": "1000",
+      "Total Package Amount": "10",
+      "Package Unit Code": "PK — Package",
+      "Measurement": "",
+      "Measurement Unit": ""
+    },
+    "keep_children": false,
+    "last_keys": [
+      "SQAM98EYVN001"
+    ],
+    "made_at": "2026-12-14T21:35:58+07:00"
+  },
+  {
+    "name": "MMAN-Import-Invalid.xlsx",
+    "template": "template-MMAN-Inbound.xlsx",
+    "variant": "invalid",
+    "rows": 1,
+    "prefix": "SQAV",
+    "column": "Total Gross Weight",
+    "overrides": {
+      "Port of Discharge": "THBKK — กรุงเทพ",
+      "Shed Number / Release Port": "",
+      "Shipper Name": "SPECTRA QA SHIPPER CO., LTD.",
+      "Consignee Name": "SPECTRA QA CONSIGNEE CO., LTD.",
+      "Total Gross Weight": "1000",
+      "Total Package Amount": "10",
+      "Package Unit Code": "PK — Package",
+      "Measurement": "",
+      "Measurement Unit": ""
+    },
+    "keep_children": false,
+    "last_keys": [
+      "SQAV98EYVP001"
+    ],
+    "made_at": "2026-12-14T21:35:59+07:00"
+  },
+  {
+    "name": "TIFFA-MMAN-Export-Template.xlsx",
+    "template": "template-MMAN-Outbound.xlsx",
+    "variant": "valid",
+    "rows": 2,
+    "prefix": "SQAE",
+    "column": "",
+    "overrides": {
+      "Port of Loading": "THLCH — แหลมฉบัง",
+      "Port of Discharge": "CNSHA — Shanghai",
+      "Shed Number / Release Port": "",
+      "Shipper Name": "SPECTRA QA EXPORTER CO., LTD.",
+      "Shipper Country": "TH — Thailand",
+      "Consignee Name": "SPECTRA QA OVERSEAS BUYER LTD.",
+      "Shipper Tax Number": "0105540000000",
+      "Shipper Branch": "00000",
+      "Consignee Country": "CN — China",
+      "Total Gross Weight": "500",
+      "Total Package Amount": "5",
+      "Package Unit Code": "PK — Package",
+      "Measurement": "",
+      "Measurement Unit": ""
+    },
+    "keep_children": false,
+    "last_keys": [
+      "SQAE98EYVR001",
+      "SQAE98EYVR002"
+    ],
+    "made_at": "2026-12-14T21:35:59+07:00"
+  },
+  {
+    "name": "CLIS-Import-Valid.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "valid",
+    "rows": 2,
+    "prefix": "SQC",
+    "column": "",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "last_keys": [
+      "SQCU5895930",
+      "SQCU5895946"
+    ],
+    "made_at": "2026-12-14T21:35:59+07:00"
+  },
+  {
+    "name": "CLIS-Import-Duplicate-Container.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "duplicate_key",
+    "rows": 2,
+    "prefix": "SQD",
+    "column": "",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "last_keys": [
+      "SQDU5895960"
+    ],
+    "made_at": "2026-12-14T21:35:59+07:00"
+  },
+  {
+    "name": "CLIS-Import-Invalid-Size.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "invalid",
+    "rows": 1,
+    "prefix": "SQE",
+    "column": "Container Size and Type Code",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "last_keys": [
+      "SQEU5895990"
+    ],
+    "made_at": "2026-12-14T21:35:59+07:00"
+  }
+]
