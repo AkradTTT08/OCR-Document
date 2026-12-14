@@ -118,7 +118,10 @@ def send_qa_report_detailed(
             
             badge_bg = '#10B981'
             badge_text = 'PASSED (ผ่านบริบูรณ์)'
-            if status == 'CONDITIONAL_PASSED':
+            if str(status).startswith('UNVERIFIED'):
+                badge_bg = '#64748B'
+                badge_text = 'UNVERIFIED (ประเมินโดย AI ฝั่ง MCP client — ยังไม่ใช่ผลยืนยันจาก Spectra)'
+            elif status == 'CONDITIONAL_PASSED':
                 badge_bg = '#F59E0B'
                 badge_text = 'CONDITIONAL PASSED (ผ่านแบบมีเงื่อนไข)'
             elif status == 'REJECTED':

@@ -398,7 +398,7 @@ def generate_qa_excel(report_text: str, filename: str, doc_type: str = "Requirem
             f"PASS: {exit_criteria_eval.get('passed_items',0)} | FAIL: {exit_criteria_eval.get('failed_items',0)} | N/A: {exit_criteria_eval.get('na_items',0)}"
         )
         sub_cell.font = Font(name='Tahoma', bold=True, size=11, color='FFFFFF')
-        status_color = '059669' if status_text == 'PASSED' else ('D97706' if status_text == 'CONDITIONAL_PASSED' else 'DC2626')
+        status_color = '059669' if status_text == 'PASSED' else ('D97706' if status_text == 'CONDITIONAL_PASSED' else ('64748B' if str(status_text).startswith('UNVERIFIED') else 'DC2626'))
         sub_cell.fill = PatternFill(start_color=status_color, end_color=status_color, fill_type='solid')
         sub_cell.alignment = Alignment(horizontal='center', vertical='center')
         ws_exit.row_dimensions[2].height = 24

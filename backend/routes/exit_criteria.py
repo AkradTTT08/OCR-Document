@@ -220,12 +220,29 @@ def _normalize_doc_type_aliases(raw_doc_type: str, doc_text: str = '') -> list:
     return candidates
 
 
-def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', project_id = None, qa_findings: list = None, custom_items_override: list = None, dry_run: bool = False):
+class _SkipGemini(Exception):
+    """The answer came from the MCP client's model; no Gemini call."""
+
+
+EXIT_CRITERIA_DOC_PLACEHOLDER = (
+    "(ใช้เนื้อหาเอกสารฉบับเดียวกับที่ได้รับใน prepare_qa_consult — มีแผนผังโครงสร้างหน้า "
+    "และป้าย --- [หน้า N | บทบาทหน้า] --- อยู่แล้ว ไม่ต้องส่งซ้ำ)"
+)
+
+
+def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', project_id = None, qa_findings: list = None, custom_items_override: list = None, dry_run: bool = False,
+                                    prompt_only: bool = False, ai_items: list = None):
     """
     Evaluates document text against Exit Criteria items using Gemini AI + Deterministic QA Findings Cross-Check.
     Combines universal baseline criteria ('ALL') with specific criteria for doc_type (e.g. SRS, Test Case, Project Plan).
     Supports custom_items_override and dry_run=True for sandbox testing without DB side-effects.
     Returns evaluation summary, status, and itemized results.
+
+    For an MCP client that evaluates with its own model (saves Spectra's Gemini tokens):
+      prompt_only=True  -> no AI call; returns {'prompt', 'items', 'template_title', 'template_id'} with the
+                           document replaced by a note (the client already has it).
+      ai_items=[...]    -> the client's JSON answer is used in place of Gemini's; the same deterministic
+                           cross-checks and scoring then run as usual.
     """
     import os
     import json
@@ -502,8 +519,8 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
 
     _doc_pages_for_ec = annotate_pages_with_roles(_split_text_into_logical_pages(doc_text or ""))
     _ec_structure_map = build_document_structure_map(_doc_pages_for_ec)
-    _doc_text_for_prompt = doc_text[:450000]
-    if _ec_structure_map and not _doc_text_for_prompt.startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
+    _doc_text_for_prompt = EXIT_CRITERIA_DOC_PLACEHOLDER if prompt_only else doc_text[:450000]
+    if not prompt_only and _ec_structure_map and not _doc_text_for_prompt.startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
         _doc_text_for_prompt = f"{_ec_structure_map}\n\n{_doc_text_for_prompt}"
 
     _now_ec = datetime.now()
@@ -549,8 +566,26 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
   }}
 ]
 """
+    if prompt_only:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        return {
+            'prompt': prompt,
+            'template_id': str(template_id),
+            'template_title': template_title,
+            'items': [{k: v for k, v in info.items() if k in ('item_code', 'category', 'question_text', 'target_metric', 'severity', 'is_mandatory')}
+                      for info in items_dict.values()],
+        }
+
     eval_items_res = []
+    if ai_items is not None:
+        eval_items_res = [it for it in ai_items if isinstance(it, dict)]
     try:
+        if ai_items is not None:
+            raise _SkipGemini()
         client = _get_gemini_client()
         qa_consult_primary = os.environ.get('QA_CONSULT_MODEL', 'gemini-3.1-flash-lite')
         gemini_model = os.environ.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')
@@ -583,6 +618,8 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
             except Exception as e:
                 logger.warning(f"Exit criteria AI eval attempt failed with {model_name}: {e}")
                 continue
+    except _SkipGemini:
+        pass
     except Exception as client_err:
         logger.error(f"Failed to initialize Gemini client for exit criteria: {client_err}")
 

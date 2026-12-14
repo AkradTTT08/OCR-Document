@@ -249,30 +249,19 @@ class FinalReviewerAgent:
 
 class QAConsultAgent:
     @staticmethod
-    def run(state: QAState) -> QAState:
-        """Agent for QA Consult (Gap Analysis & SRS Check) with strict system_instruction separation."""
-        logger.info("Running QAConsultAgent...")
-        state.status = "running"
+    def build_prompt(state: QAState):
+        """(system_instruction, user_prompt) of the audit. Used for Gemini here and handed to an
+        MCP client's own model by prepare_qa_consult, so both audit with the same rules."""
+        now_dt = get_bangkok_now()
+        cur_ad_year = now_dt.year
+        cur_be_year = now_dt.year + 543
+        cur_date_ad = now_dt.strftime("%d/%m/%Y")
+        cur_date_be = f"{now_dt.day:02d}/{now_dt.month:02d}/{cur_be_year}"
 
-        try:
-            from ocr_engine import get_all_api_keys
+        safe_project_name = sanitize_prompt_label(state.project_name, default="Unknown", max_len=120)
+        safe_doc_type = sanitize_prompt_label(state.doc_type, default="general", max_len=80)
 
-            keys = get_all_api_keys()
-            if not keys:
-                state.error = "No API keys available."
-                state.status = "failed"
-                return state
-
-            now_dt = get_bangkok_now()
-            cur_ad_year = now_dt.year
-            cur_be_year = now_dt.year + 543
-            cur_date_ad = now_dt.strftime("%d/%m/%Y")
-            cur_date_be = f"{now_dt.day:02d}/{now_dt.month:02d}/{cur_be_year}"
-
-            safe_project_name = sanitize_prompt_label(state.project_name, default="Unknown", max_len=120)
-            safe_doc_type = sanitize_prompt_label(state.doc_type, default="general", max_len=80)
-
-            system_instruction = f"""คุณคือผู้เชี่ยวชาญด้านระบบสารสนเทศ และ System QA (Quality Assurance)
+        system_instruction = f"""คุณคือผู้เชี่ยวชาญด้านระบบสารสนเทศ และ System QA (Quality Assurance)
 หน้าที่ของคุณคือตรวจสอบและเปรียบเทียบความถูกต้องของ 'เอกสารที่อัปโหลด' กับ 'ข้อมูลมาตรฐาน' ที่มีอยู่ในฐานข้อมูล (Knowledge Base ของโครงการ {safe_project_name})
 
 วันที่ปัจจุบันของระบบ (Asia/Bangkok Reference Date): {cur_date_ad} (ค.ศ. {cur_ad_year}) / {cur_date_be} (พ.ศ. {cur_be_year})
@@ -316,41 +305,59 @@ class QAConsultAgent:
      * หากเป็นประเด็น **ข้อมูลที่ขาดหายระดับทั้งเอกสาร** ให้ระบุ **`[ภาพรวมทั้งเอกสาร]`** หรือระบุหน้าหัวข้อเนื้อหาหลักที่ควรเพิ่ม **ห้ามโยนประเด็นที่ขาดทั้งเล่มไปแปะบนหน้าปก (`หน้า 1`) หรือหน้าลงนาม (`หน้า 2`) โดยเด็ดขาด**
 """
 
-            parts = []
-            if state.skill_instructions:
-                parts.append(
-                    "คำสั่งเพิ่มเติมจาก AI Skill:\n"
-                    + build_untrusted_block("skill_instructions", state.skill_instructions, max_chars=20000)
-                )
-
-            kb_text = (
-                state.kb_context
-                if state.kb_context
-                else "ไม่พบข้อมูลที่ตรงกันเป๊ะในระบบ (โปรดประเมินจากความรู้ทั่วไปหรือโครงสร้างเอกสาร)"
-            )
+        parts = []
+        if state.skill_instructions:
             parts.append(
-                f"ข้อมูลมาตรฐานจากฐานข้อมูล ({safe_project_name}):\n"
-                + build_untrusted_block("knowledge_base_context", kb_text, max_chars=80000)
+                "คำสั่งเพิ่มเติมจาก AI Skill:\n"
+                + build_untrusted_block("skill_instructions", state.skill_instructions, max_chars=20000)
             )
 
-            if state.prev_report_context:
-                parts.append(
-                    "ประวัติรายงานรอบก่อนหน้า:\n"
-                    + build_untrusted_block("previous_report_context", state.prev_report_context, max_chars=40000)
-                )
+        kb_text = (
+            state.kb_context
+            if state.kb_context
+            else "ไม่พบข้อมูลที่ตรงกันเป๊ะในระบบ (โปรดประเมินจากความรู้ทั่วไปหรือโครงสร้างเอกสาร)"
+        )
+        parts.append(
+            f"ข้อมูลมาตรฐานจากฐานข้อมูล ({safe_project_name}):\n"
+            + build_untrusted_block("knowledge_base_context", kb_text, max_chars=80000)
+        )
 
+        if state.prev_report_context:
             parts.append(
-                "เอกสารที่ผู้ใช้อัปโหลด (สำหรับตรวจสอบเท่านั้น):\n"
-                + build_untrusted_block("uploaded_document", state.original_text, max_chars=120000)
+                "ประวัติรายงานรอบก่อนหน้า:\n"
+                + build_untrusted_block("previous_report_context", state.prev_report_context, max_chars=40000)
             )
 
-            if state.instruction:
-                parts.append(
-                    "โจทย์หรือคำขอตรวจสอบจากผู้ใช้:\n"
-                    + build_untrusted_block("user_instruction", state.instruction, max_chars=16000)
-                )
+        parts.append(
+            "เอกสารที่ผู้ใช้อัปโหลด (สำหรับตรวจสอบเท่านั้น):\n"
+            + build_untrusted_block("uploaded_document", state.original_text, max_chars=120000)
+        )
 
-            user_prompt = "\n\n".join(parts)
+        if state.instruction:
+            parts.append(
+                "โจทย์หรือคำขอตรวจสอบจากผู้ใช้:\n"
+                + build_untrusted_block("user_instruction", state.instruction, max_chars=16000)
+            )
+
+        user_prompt = "\n\n".join(parts)
+        return system_instruction, user_prompt
+
+    @staticmethod
+    def run(state: QAState) -> QAState:
+        """Agent for QA Consult (Gap Analysis & SRS Check) with strict system_instruction separation."""
+        logger.info("Running QAConsultAgent...")
+        state.status = "running"
+
+        try:
+            from ocr_engine import get_all_api_keys
+
+            keys = get_all_api_keys()
+            if not keys:
+                state.error = "No API keys available."
+                state.status = "failed"
+                return state
+
+            system_instruction, user_prompt = QAConsultAgent.build_prompt(state)
 
             qa_consult_primary = resolve_configured_model("QA_CONSULT_MODEL", "gemini-3.1-flash-lite")
             gemini_model = resolve_configured_model("GEMINI_MODEL", "gemini-3.1-flash-lite")

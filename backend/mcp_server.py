@@ -382,6 +382,150 @@ def get_qa_skills(skill_id: str = None) -> str:
 # Tool 5: QA Consult (Deep Audit & Cross-check)
 # ==========================================
 
+def _qa_consult_context(project_id, document_content, group_name="General", doc_type=None,
+                        skill_id=None, filename="MCP_Audited_Document.md", instruction=""):
+    """Everything the audit needs, built by Spectra without any LLM call: project, Knowledge Base
+    (local embeddings), feedback memory, AI Skill, previous round, instruction and page map.
+    None when the project is not found."""
+    from orchestrator.state import QAState
+    from db_ingestion import (
+        search_knowledge_base,
+        get_latest_qa_transaction,
+        get_project_markdown_documents_summary,
+        format_kb_feedback_memory_context
+    )
+    # 1. Resolve Project
+    resolved_pid, project_name, project_code = _resolve_project(project_id)
+    if not resolved_pid:
+        return None
+    
+    # 2. Retrieve project documents and knowledge base context (Scoped ONLY to this project)
+    available_md_docs = get_project_markdown_documents_summary(resolved_pid, limit=20)
+    
+    is_explicit = bool(doc_type and doc_type.strip())
+    kb_chunks = search_knowledge_base(
+        query_text=document_content[:2000],
+        doc_type=[doc_type] if is_explicit else None,
+        project_id=resolved_pid,
+        top_k=6
+    )
+    
+    kb_context = ""
+    memory_ctx = format_kb_feedback_memory_context(resolved_pid, limit=12)
+    if memory_ctx:
+        kb_context += memory_ctx + "\n"
+    if kb_chunks:
+        kb_context += f"=== ข้อมูลอ้างอิงจากฐานข้อมูลโครงการ {project_name} ({project_code}) ===\n"
+        for c in kb_chunks:
+            cat_lbl = c.get('doc_category') or c.get('doc_type', '')
+            golden_lbl = " | Golden Data" if c.get('is_golden_data') else ""
+            kb_context += f"- [Source: {c.get('filename', 'Doc')} | Category: {cat_lbl}{golden_lbl}]: {c.get('chunk_text', '')}\n\n"
+            
+    # 3. Retrieve Active AI Skill instructions if skill_id provided (supports single or comma-separated IDs/names)
+    skill_instructions = ""
+    if skill_id:
+        _conn = None
+        _cur = None
+        try:
+            from db_ingestion import get_db_connection
+            req_tokens = [s.strip() for s in str(skill_id).split(',') if s.strip()]
+            if req_tokens:
+                _conn = get_db_connection()
+                _cur = _conn.cursor()
+                _cur.execute(
+                    """
+                    SELECT skill_name, target_doc_type, markdown_instructions
+                    FROM agent_skills
+                    WHERE (skill_id::text = ANY(%s) OR skill_name = ANY(%s))
+                      AND COALESCE(is_active, TRUE) = TRUE
+                    """,
+                    (req_tokens, req_tokens)
+                )
+                _srows = _cur.fetchall()
+                if not _srows and len(req_tokens) == 1:
+                    _cur.execute(
+                        "SELECT skill_name, target_doc_type, markdown_instructions FROM agent_skills "
+                        "WHERE skill_name ILIKE %s AND COALESCE(is_active, TRUE) = TRUE LIMIT 1",
+                        (f"%{req_tokens[0]}%",)
+                    )
+                    _srows = _cur.fetchall()
+                if _srows:
+                    skill_instructions = "\n\n".join(
+                        f"### Skill: {r[0]} ({r[1] or 'General'})\n{r[2]}" for r in _srows if r[2]
+                    )
+        except Exception as s_err:
+            logger.warning(f"Failed to fetch skill instructions: {s_err}")
+        finally:
+            if _cur: _cur.close()
+            if _conn: _conn.close()
+            
+    # 4. Fetch previous transaction in this group if exists
+    prev_report_context = ""
+    try:
+        prev_tx = get_latest_qa_transaction(resolved_pid, filename=filename, group_name=group_name)
+        if prev_tx:
+            prev_findings_text = ""
+            if prev_tx.get('qa_findings'):
+                prev_findings_text = "\n### ประเด็นที่พบในรอบก่อนหน้า:\n" + "\n".join([
+                    f"- [{f.get('severity','Info')}] {f.get('issue','')} (ข้อเสนอแนะ: {f.get('recommendation','-')})"
+                    for f in (prev_tx.get('qa_findings') or [])[:10]
+                ])
+            prev_report_context = f"=== ประวัติการตรวจสอบรอบก่อนหน้าในกลุ่ม '{group_name}' ===\n{prev_findings_text}\n\n{prev_tx.get('qa_report','')}\n"
+    except Exception as ptx_err:
+        logger.warning(f"Could not fetch prev transaction: {ptx_err}")
+        
+    # 5. Formulate consult instruction
+    full_instruction = (
+        f"กรุณาวิเคราะห์และจัดทำรายงาน QA Consult Audit Report สำหรับโครงการ '{project_name}' ({project_code}) ในกลุ่ม '{group_name}':\n"
+        f"1. ความสอดคล้อง (Conformity): ตรวจสอบความสอดคล้องกับเอกสารอ้างอิงและมาตรฐานในโครงการเท่านั้น\n"
+        f"2. จุดที่พบข้อผิดพลาดหรือขัดแย้ง (Discrepancies / Errors): มีส่วนใดที่ไม่ตรงกับฐานข้อมูลโครงการ หรือผิดมาตรฐาน\n"
+        f"3. สิ่งที่ขาดหายไป (Missing Information): ข้อมูลสำคัญหรือเงื่อนไขทางเทคนิคที่ควรมี\n"
+        f"4. ข้อเสนอแนะแนวทางปรับปรุง (Recommendations)\n\n"
+    )
+    if is_explicit:
+        full_instruction += f"ประเภทเอกสารเป้าหมาย: {doc_type}\n"
+    elif available_md_docs:
+        full_instruction += f"เอกสารอ้างอิงในโครงการที่มี ({len(available_md_docs)} รายการ):\n"
+        for idx, d in enumerate(available_md_docs, 1):
+            full_instruction += f"- {idx}. {d['filename']} (หมวดหมู่: {d['category']})\n"
+            
+    if instruction:
+        full_instruction += f"\nคำสั่งหรือข้อกำหนดเพิ่มเติมจากผู้ใช้:\n{instruction}\n"
+        
+    # Build Structure-Aware Page Map for MCP document_content
+    pages_list = []
+    enriched_doc_content = document_content
+    try:
+        from core.qa_helpers import (
+            _split_text_into_logical_pages,
+            annotate_pages_with_roles,
+            build_document_structure_map,
+        )
+        pages_list = annotate_pages_with_roles(_split_text_into_logical_pages(document_content or "", filename=filename or ""))
+        s_map = build_document_structure_map(pages_list)
+        if s_map and not (enriched_doc_content or "").startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
+            enriched_doc_content = f"{s_map}\n\n{enriched_doc_content}"
+    except Exception as sm_err:
+        logger.debug(f"MCP structure map skipped: {sm_err}")
+
+    state = QAState(
+        project_id=resolved_pid,
+        project_name=project_name,
+        doc_type=doc_type if is_explicit else "ไม่ระบุ (Auto-detect)",
+        skill_instructions=skill_instructions,
+        kb_context=kb_context,
+        prev_report_context=prev_report_context,
+        original_text=enriched_doc_content[:250000],
+        instruction=full_instruction
+    )
+    
+    return {
+        "state": state, "pages_list": pages_list, "enriched_doc_content": enriched_doc_content,
+        "resolved_pid": resolved_pid, "project_name": project_name, "project_code": project_code,
+        "is_explicit": is_explicit,
+    }
+
+
 def _qa_consult_impl(
     project_id: str,
     document_content: str,
@@ -412,144 +556,21 @@ def _qa_consult_impl(
         Structured QA Audit Report covering Conformity, Errors/Discrepancies, Missing Requirements, Exit Criteria Evaluation, and Actionable Recommendations.
     """
     try:
-        from orchestrator.state import QAState
         from orchestrator.pipeline import run_qa_consult
-        from db_ingestion import (
-            search_knowledge_base,
-            get_latest_qa_transaction,
-            save_qa_transaction,
-            get_project_markdown_documents_summary,
-            format_kb_feedback_memory_context
-        )
-        
-        # 1. Resolve Project
-        resolved_pid, project_name, project_code = _resolve_project(project_id)
-        if not resolved_pid:
+        from db_ingestion import save_qa_transaction
+
+        ctx = _qa_consult_context(project_id, document_content, group_name=group_name, doc_type=doc_type,
+                                  skill_id=skill_id, filename=filename, instruction=instruction)
+        if not ctx:
             return json.dumps({
                 "status": "ERROR",
                 "message": f"Project '{project_id}' not found. Use list_projects to get a valid project UUID or project_code."
             }, ensure_ascii=False)
-        
-        # 2. Retrieve project documents and knowledge base context (Scoped ONLY to this project)
-        available_md_docs = get_project_markdown_documents_summary(resolved_pid, limit=20)
-        
-        is_explicit = bool(doc_type and doc_type.strip())
-        kb_chunks = search_knowledge_base(
-            query_text=document_content[:2000],
-            doc_type=[doc_type] if is_explicit else None,
-            project_id=resolved_pid,
-            top_k=6
-        )
-        
-        kb_context = ""
-        memory_ctx = format_kb_feedback_memory_context(resolved_pid, limit=12)
-        if memory_ctx:
-            kb_context += memory_ctx + "\n"
-        if kb_chunks:
-            kb_context += f"=== ข้อมูลอ้างอิงจากฐานข้อมูลโครงการ {project_name} ({project_code}) ===\n"
-            for c in kb_chunks:
-                cat_lbl = c.get('doc_category') or c.get('doc_type', '')
-                golden_lbl = " | Golden Data" if c.get('is_golden_data') else ""
-                kb_context += f"- [Source: {c.get('filename', 'Doc')} | Category: {cat_lbl}{golden_lbl}]: {c.get('chunk_text', '')}\n\n"
-                
-        # 3. Retrieve Active AI Skill instructions if skill_id provided (supports single or comma-separated IDs/names)
-        skill_instructions = ""
-        if skill_id:
-            _conn = None
-            _cur = None
-            try:
-                from db_ingestion import get_db_connection
-                req_tokens = [s.strip() for s in str(skill_id).split(',') if s.strip()]
-                if req_tokens:
-                    _conn = get_db_connection()
-                    _cur = _conn.cursor()
-                    _cur.execute(
-                        """
-                        SELECT skill_name, target_doc_type, markdown_instructions
-                        FROM agent_skills
-                        WHERE (skill_id::text = ANY(%s) OR skill_name = ANY(%s))
-                          AND COALESCE(is_active, TRUE) = TRUE
-                        """,
-                        (req_tokens, req_tokens)
-                    )
-                    _srows = _cur.fetchall()
-                    if not _srows and len(req_tokens) == 1:
-                        _cur.execute(
-                            "SELECT skill_name, target_doc_type, markdown_instructions FROM agent_skills "
-                            "WHERE skill_name ILIKE %s AND COALESCE(is_active, TRUE) = TRUE LIMIT 1",
-                            (f"%{req_tokens[0]}%",)
-                        )
-                        _srows = _cur.fetchall()
-                    if _srows:
-                        skill_instructions = "\n\n".join(
-                            f"### Skill: {r[0]} ({r[1] or 'General'})\n{r[2]}" for r in _srows if r[2]
-                        )
-            except Exception as s_err:
-                logger.warning(f"Failed to fetch skill instructions: {s_err}")
-            finally:
-                if _cur: _cur.close()
-                if _conn: _conn.close()
-                
-        # 4. Fetch previous transaction in this group if exists
-        prev_report_context = ""
-        try:
-            prev_tx = get_latest_qa_transaction(resolved_pid, filename=filename, group_name=group_name)
-            if prev_tx:
-                prev_findings_text = ""
-                if prev_tx.get('qa_findings'):
-                    prev_findings_text = "\n### ประเด็นที่พบในรอบก่อนหน้า:\n" + "\n".join([
-                        f"- [{f.get('severity','Info')}] {f.get('issue','')} (ข้อเสนอแนะ: {f.get('recommendation','-')})"
-                        for f in (prev_tx.get('qa_findings') or [])[:10]
-                    ])
-                prev_report_context = f"=== ประวัติการตรวจสอบรอบก่อนหน้าในกลุ่ม '{group_name}' ===\n{prev_findings_text}\n\n{prev_tx.get('qa_report','')}\n"
-        except Exception as ptx_err:
-            logger.warning(f"Could not fetch prev transaction: {ptx_err}")
-            
-        # 5. Formulate consult instruction
-        full_instruction = (
-            f"กรุณาวิเคราะห์และจัดทำรายงาน QA Consult Audit Report สำหรับโครงการ '{project_name}' ({project_code}) ในกลุ่ม '{group_name}':\n"
-            f"1. ความสอดคล้อง (Conformity): ตรวจสอบความสอดคล้องกับเอกสารอ้างอิงและมาตรฐานในโครงการเท่านั้น\n"
-            f"2. จุดที่พบข้อผิดพลาดหรือขัดแย้ง (Discrepancies / Errors): มีส่วนใดที่ไม่ตรงกับฐานข้อมูลโครงการ หรือผิดมาตรฐาน\n"
-            f"3. สิ่งที่ขาดหายไป (Missing Information): ข้อมูลสำคัญหรือเงื่อนไขทางเทคนิคที่ควรมี\n"
-            f"4. ข้อเสนอแนะแนวทางปรับปรุง (Recommendations)\n\n"
-        )
-        if is_explicit:
-            full_instruction += f"ประเภทเอกสารเป้าหมาย: {doc_type}\n"
-        elif available_md_docs:
-            full_instruction += f"เอกสารอ้างอิงในโครงการที่มี ({len(available_md_docs)} รายการ):\n"
-            for idx, d in enumerate(available_md_docs, 1):
-                full_instruction += f"- {idx}. {d['filename']} (หมวดหมู่: {d['category']})\n"
-                
-        if instruction:
-            full_instruction += f"\nคำสั่งหรือข้อกำหนดเพิ่มเติมจากผู้ใช้:\n{instruction}\n"
-            
-        # Build Structure-Aware Page Map for MCP document_content
-        pages_list = []
-        enriched_doc_content = document_content
-        try:
-            from core.qa_helpers import (
-                _split_text_into_logical_pages,
-                annotate_pages_with_roles,
-                build_document_structure_map,
-            )
-            pages_list = annotate_pages_with_roles(_split_text_into_logical_pages(document_content or "", filename=filename or ""))
-            s_map = build_document_structure_map(pages_list)
-            if s_map and not (enriched_doc_content or "").startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
-                enriched_doc_content = f"{s_map}\n\n{enriched_doc_content}"
-        except Exception as sm_err:
-            logger.debug(f"MCP structure map skipped: {sm_err}")
+        state = ctx["state"]
+        pages_list = ctx["pages_list"]
+        enriched_doc_content = ctx["enriched_doc_content"]
+        resolved_pid, project_name, project_code = ctx["resolved_pid"], ctx["project_name"], ctx["project_code"]
 
-        state = QAState(
-            project_id=resolved_pid,
-            project_name=project_name,
-            doc_type=doc_type if is_explicit else "ไม่ระบุ (Auto-detect)",
-            skill_instructions=skill_instructions,
-            kb_context=kb_context,
-            prev_report_context=prev_report_context,
-            original_text=enriched_doc_content[:250000],
-            instruction=full_instruction
-        )
-        
         result_state = run_qa_consult(state)
         
         if result_state.status == "failed":
@@ -766,6 +787,10 @@ async def qa_consult(
     until status is "SUCCESS" or "ERROR". Never resubmit the same document while it is processing;
     identical submissions within 30 minutes are automatically attached to the existing job.
 
+    This runs the audit on Spectra's own model. To have YOUR model write the audit instead (no AI tokens
+    on Spectra; result saved as UNVERIFIED), use prepare_qa_consult -> submit_qa_consult_report ->
+    submit_exit_criteria_result.
+
     Args:
         project_id: (Required) The UUID or Project Code of the project.
         document_content: (Required) The full markdown/text content of the document to audit.
@@ -953,6 +978,321 @@ async def get_qa_transaction(transaction_id: str) -> str:
 # ==========================================
 # Tool 6: Exit Criteria & QA Evaluation
 # ==========================================
+
+# ------------------------------------------
+# QA Consult where the MCP client's own model does the thinking (no Gemini tokens on Spectra)
+#   1. prepare_qa_consult        -> Spectra builds the audit prompt (KB, Skill, previous round, page map)
+#   2. submit_qa_consult_report  -> client's report + findings; Spectra returns the Exit Criteria prompt
+#   3. submit_exit_criteria_result -> client's verdicts; Spectra applies its own cross-checks and scoring,
+#                                     saves the transaction (marked UNVERIFIED) and sends the email
+# Nothing in these three tools calls an LLM on the Spectra side.
+# ------------------------------------------
+_CLIENT_QA = {}
+_CLIENT_QA_LOCK = threading.Lock()
+_CLIENT_QA_TTL_SECONDS = 6 * 3600
+_CLIENT_QA_MAX = 100
+_CLIENT_REPORT_MAX_CHARS = 200000
+_CLIENT_LIST_MAX = 300
+_SEVERITIES = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
+CLIENT_EVALUATED_NOTE = ("⚠️ รายงานนี้เขียนโดย AI ฝั่ง MCP client (ไม่ได้ประมวลผลด้วย AI ของ Spectra) — "
+                         "ผล Exit Criteria เป็นผลที่ยังไม่ยืนยัน (UNVERIFIED) หากต้องการผลยืนยันให้ส่งตรวจด้วย qa_consult")
+
+FINDINGS_FORMAT = """qa_findings: JSON array, one object per issue still open in THIS document (never items reported as
+Resolved / แก้ไขแล้ว / ผ่านเกณฑ์ from the previous round). [] when there is none. Keys:
+- "page_number": integer page as in your report ("[หน้า 3]" -> 3); 1 for missing header / Document Control info; null only when no page applies
+- "location": exact place in the page, e.g. "หัวข้อ 2.1 — ตาราง Test Case แถว TC-004" (never just "ในเอกสาร")
+- "document_page": page + place, e.g. "หน้า 3 — หัวข้อ 2.1 ตาราง Test Case" (or the filename)
+- "issue": short clear description
+- "severity": Critical | High | Medium | Low | Info
+- "check_type": e.g. SRS Completeness, UI/UX, Security, Performance, Spelling
+- "found_incorrect": the wrong text copied exactly from the document (used to highlight it), or the missing heading, or "-"
+- "correct_value": what it should be, or "-"
+- "recommendation": how to fix it"""
+
+
+def _cleanup_client_qa():
+    now = time.time()
+    with _CLIENT_QA_LOCK:
+        for k in [k for k, v in _CLIENT_QA.items() if now - v["created_at"] > _CLIENT_QA_TTL_SECONDS]:
+            _CLIENT_QA.pop(k, None)
+        while len(_CLIENT_QA) > _CLIENT_QA_MAX:
+            _CLIENT_QA.pop(min(_CLIENT_QA, key=lambda k: _CLIENT_QA[k]["created_at"]), None)
+
+
+def _client_qa_get(prepare_id):
+    _cleanup_client_qa()
+    with _CLIENT_QA_LOCK:
+        return _CLIENT_QA.get(str(prepare_id or "").strip())
+
+
+def _client_qa_missing(prepare_id):
+    return json.dumps({
+        "status": "ERROR",
+        "message": f"prepare_id '{prepare_id}' not found or expired (kept {_CLIENT_QA_TTL_SECONDS // 3600}h, "
+                   "and lost if the MCP server restarted). Call prepare_qa_consult again."
+    }, ensure_ascii=False)
+
+
+def _as_list(value, name):
+    """MCP clients send arrays either as JSON values or as JSON text."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except Exception:
+            raise ValueError(f"{name} must be a JSON array")
+    if isinstance(value, dict):
+        value = [value]
+    if not isinstance(value, list):
+        raise ValueError(f"{name} must be a JSON array")
+    if len(value) > _CLIENT_LIST_MAX:
+        raise ValueError(f"{name} has {len(value)} entries; at most {_CLIENT_LIST_MAX}")
+    return [v for v in value if isinstance(v, dict)]
+
+
+def _clean_client_findings(findings):
+    out = []
+    for f in findings:
+        item = {}
+        for key in ("location", "document_page", "issue", "check_type", "found_incorrect", "correct_value", "recommendation"):
+            item[key] = str(f.get(key) or "").strip()[:4000]
+        if not item["issue"]:
+            continue
+        item["severity"] = _SEVERITIES.get(str(f.get("severity") or "").strip().lower(), "Medium")
+        try:
+            item["page_number"] = int(f.get("page_number")) if f.get("page_number") not in (None, "", "null") else None
+        except (TypeError, ValueError):
+            item["page_number"] = None
+        out.append(item)
+    return out
+
+
+def _postprocess_findings(findings, enriched_doc_content, pages_list):
+    """The same rule-based clean-up Spectra applies to its own findings (no AI)."""
+    try:
+        from core.qa_helpers import (
+            _filter_false_future_be_date_findings,
+            _attach_finding_pages,
+            _filter_irrelevant_frontmatter_findings,
+        )
+        findings = _filter_false_future_be_date_findings(findings, doc_text=enriched_doc_content)
+        if pages_list:
+            findings = _attach_finding_pages(findings, pages_list)
+            findings = _filter_irrelevant_frontmatter_findings(findings, pages_list)
+    except Exception as pf_err:
+        logger.warning(f"Client findings post-processing note: {pf_err}")
+    return findings
+
+
+def mark_client_evaluated(exit_eval):
+    """A verdict written by the client's model never counts as Spectra's PASS."""
+    if not isinstance(exit_eval, dict):
+        return exit_eval
+    status = str(exit_eval.get("status") or "")
+    exit_eval["client_status"] = status
+    exit_eval["evaluated_by"] = "mcp_client"
+    exit_eval["verified"] = False
+    if status in ("PASSED", "CONDITIONAL_PASSED"):
+        exit_eval["status"] = "UNVERIFIED_" + status
+    exit_eval["summary_remarks"] = CLIENT_EVALUATED_NOTE + "\n" + str(exit_eval.get("summary_remarks") or "")
+    return exit_eval
+
+
+def _import_exit_evaluator():
+    try:
+        from routes.exit_criteria import evaluate_document_exit_criteria
+    except ImportError:
+        from app import evaluate_document_exit_criteria
+    return evaluate_document_exit_criteria
+
+
+@mcp.tool()
+async def prepare_qa_consult(
+    project_id: str,
+    document_content: str,
+    group_name: str = "General",
+    group_type: str = "Project Plan",
+    doc_type: str = None,
+    skill_id: str = None,
+    email: str = None,
+    filename: str = "MCP_Audited_Document.md",
+    instruction: str = ""
+) -> str:
+    """
+    QA Consult where YOU (the calling model) write the audit, so Spectra spends no AI tokens.
+    Step 1 of 3. Spectra builds the exact audit prompt it would give its own model: project Knowledge
+    Base, AI Skill, previous round in this group, page map of the document and the audit rules.
+
+    Then:
+      2. Follow audit.system_instruction and answer audit.user_prompt with a full QA Consult Audit Report
+         (markdown, Thai), then list its open issues as qa_findings (see findings_format) and call
+         submit_qa_consult_report(prepare_id, qa_report, qa_findings).
+      3. That returns the Exit Criteria checklist; evaluate it and call submit_exit_criteria_result.
+    The result is saved to QA transactions marked as written by the MCP client (UNVERIFIED).
+    Use qa_consult instead when the verdict must come from Spectra's own model.
+
+    Args:
+        project_id: (Required) The UUID or Project Code of the project.
+        document_content: (Required) The full markdown/text content of the document to audit.
+        group_name / group_type / doc_type / skill_id / filename / instruction: as in qa_consult.
+        email: (Optional) Who receives the report when the result is saved.
+    """
+    if not document_content or not str(document_content).strip():
+        return json.dumps({"status": "ERROR", "message": "document_content is empty."}, ensure_ascii=False)
+    try:
+        ctx = await asyncio.to_thread(_qa_consult_context, project_id, document_content, group_name, doc_type,
+                                      skill_id, filename, instruction)
+    except Exception as e:
+        logger.error(f"prepare_qa_consult failed: {e}", exc_info=True)
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+    if not ctx:
+        return json.dumps({
+            "status": "ERROR",
+            "message": f"Project '{project_id}' not found. Use list_projects to get a valid project UUID or project_code."
+        }, ensure_ascii=False)
+    from orchestrator.agents import QAConsultAgent
+    system_instruction, user_prompt = QAConsultAgent.build_prompt(ctx["state"])
+
+    prepare_id = uuid.uuid4().hex
+    _cleanup_client_qa()
+    with _CLIENT_QA_LOCK:
+        _CLIENT_QA[prepare_id] = {
+            "created_at": time.time(), "ctx": ctx, "group_name": group_name, "group_type": group_type,
+            "doc_type": doc_type, "filename": filename, "email": email,
+            "qa_report": None, "qa_findings": None,
+        }
+    logger.info(f"prepare_qa_consult {prepare_id} for '{filename}' ({ctx['project_code']})")
+    return json.dumps({
+        "status": "READY",
+        "prepare_id": prepare_id,
+        "project_id": ctx["resolved_pid"],
+        "project_code": ctx["project_code"],
+        "project_name": ctx["project_name"],
+        "group_name": group_name,
+        "next_step": ("Write the audit report yourself following audit.system_instruction for audit.user_prompt, "
+                      "then call submit_qa_consult_report(prepare_id, qa_report, qa_findings)."),
+        "audit": {"system_instruction": system_instruction, "user_prompt": user_prompt},
+        "findings_format": FINDINGS_FORMAT,
+        "note": CLIENT_EVALUATED_NOTE,
+    }, ensure_ascii=False)
+
+
+@mcp.tool()
+async def submit_qa_consult_report(prepare_id: str, qa_report: str, qa_findings: list = None) -> str:
+    """
+    Step 2 of 3 of the client-side QA Consult (see prepare_qa_consult).
+    Send the audit report you wrote and its open issues. Spectra cleans the findings with its own rules
+    (page roles, Buddhist-era dates) and returns the Exit Criteria checklist prompt for you to evaluate;
+    then call submit_exit_criteria_result(prepare_id, items).
+
+    Args:
+        prepare_id: From prepare_qa_consult.
+        qa_report: Your full markdown QA Consult Audit Report.
+        qa_findings: JSON array of open issues in the findings_format given by prepare_qa_consult.
+    """
+    entry = _client_qa_get(prepare_id)
+    if not entry:
+        return _client_qa_missing(prepare_id)
+    report = str(qa_report or "").strip()
+    if not report:
+        return json.dumps({"status": "ERROR", "message": "qa_report is empty."}, ensure_ascii=False)
+    if len(report) > _CLIENT_REPORT_MAX_CHARS:
+        return json.dumps({"status": "ERROR", "message": f"qa_report is longer than {_CLIENT_REPORT_MAX_CHARS} characters."}, ensure_ascii=False)
+    try:
+        findings = _clean_client_findings(_as_list(qa_findings, "qa_findings"))
+    except ValueError as ve:
+        return json.dumps({"status": "ERROR", "message": str(ve)}, ensure_ascii=False)
+    ctx = entry["ctx"]
+    findings = await asyncio.to_thread(_postprocess_findings, findings, ctx["enriched_doc_content"], ctx["pages_list"])
+    doc_type_eval = entry["doc_type"] if entry["doc_type"] else (entry["group_type"] or "ALL")
+    try:
+        evaluator = _import_exit_evaluator()
+        ec = await asyncio.to_thread(evaluator, ctx["enriched_doc_content"], doc_type_eval, ctx["resolved_pid"],
+                                     findings, None, False, True)
+    except Exception as e:
+        logger.error(f"Exit criteria prompt failed: {e}", exc_info=True)
+        return json.dumps({"status": "ERROR", "message": f"Could not build the Exit Criteria checklist: {e}"}, ensure_ascii=False)
+    with _CLIENT_QA_LOCK:
+        entry["qa_report"] = report
+        entry["qa_findings"] = findings
+    return json.dumps({
+        "status": "NEEDS_EXIT_CRITERIA",
+        "prepare_id": prepare_id,
+        "findings_kept": len(findings),
+        "next_step": ("Evaluate every item of exit_criteria.prompt against the same document and answer with the JSON "
+                      "array it asks for, then call submit_exit_criteria_result(prepare_id, items)."),
+        "exit_criteria": {"template_title": ec.get("template_title"), "items": ec.get("items"), "prompt": ec.get("prompt")},
+    }, ensure_ascii=False)
+
+
+@mcp.tool()
+async def submit_exit_criteria_result(prepare_id: str, items: list) -> str:
+    """
+    Step 3 of 3 of the client-side QA Consult (see prepare_qa_consult).
+    Send your verdict for every Exit Criteria item: JSON array of
+    {"item_code", "status": "PASS"|"FAIL"|"NA", "page_numbers": [], "location", "remarks", "evidence_text"}.
+    Spectra applies its own deterministic cross-checks and scoring, saves the QA transaction marked as
+    written by the MCP client (status UNVERIFIED_* instead of PASSED), sends the email if one was given,
+    and returns the final result with transaction_id.
+    """
+    entry = _client_qa_get(prepare_id)
+    if not entry:
+        return _client_qa_missing(prepare_id)
+    if entry.get("qa_report") is None:
+        return json.dumps({"status": "ERROR", "message": "Call submit_qa_consult_report(prepare_id, ...) first."}, ensure_ascii=False)
+    try:
+        ai_items = _as_list(items, "items")
+    except ValueError as ve:
+        return json.dumps({"status": "ERROR", "message": str(ve)}, ensure_ascii=False)
+    if not ai_items:
+        return json.dumps({"status": "ERROR", "message": "items is empty: evaluate every Exit Criteria item."}, ensure_ascii=False)
+    ctx = entry["ctx"]
+    doc_type_eval = entry["doc_type"] if entry["doc_type"] else (entry["group_type"] or "ALL")
+    report = CLIENT_EVALUATED_NOTE + "\n\n" + entry["qa_report"]
+
+    def _finish():
+        from db_ingestion import save_qa_transaction
+        evaluator = _import_exit_evaluator()
+        exit_eval = evaluator(ctx["enriched_doc_content"], doc_type=doc_type_eval, project_id=ctx["resolved_pid"],
+                              qa_findings=entry["qa_findings"], ai_items=ai_items)
+        exit_eval = mark_client_evaluated(exit_eval)
+        transaction_id = save_qa_transaction(
+            project_id=ctx["resolved_pid"], group_name=entry["group_name"], group_type=entry["group_type"],
+            filename=entry["filename"], doc_type=entry["doc_type"] or "Auto-detect",
+            extracted_text=ctx["enriched_doc_content"][:250000], qa_report=report,
+            total_pages=max(len(ctx["pages_list"]), 1), email=entry["email"], qa_findings=entry["qa_findings"],
+            exit_criteria_eval=exit_eval, project_code=ctx["project_code"], project_name=ctx["project_name"],
+        )
+        if entry["email"]:
+            try:
+                from email_service import send_qa_report
+                send_qa_report(entry["email"], entry["doc_type"] or "QA Consult", entry["filename"], report,
+                               exit_criteria_eval=exit_eval)
+            except Exception as mail_err:
+                logger.warning(f"Email send error: {mail_err}")
+        return exit_eval, transaction_id
+
+    try:
+        exit_eval, transaction_id = await asyncio.to_thread(_finish)
+    except Exception as e:
+        logger.error(f"submit_exit_criteria_result failed: {e}", exc_info=True)
+        return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
+    with _CLIENT_QA_LOCK:
+        _CLIENT_QA.pop(str(prepare_id).strip(), None)
+    return json.dumps({
+        "status": "SUCCESS",
+        "evaluated_by": "mcp_client",
+        "transaction_id": transaction_id,
+        "project_id": ctx["resolved_pid"],
+        "project_code": ctx["project_code"],
+        "project_name": ctx["project_name"],
+        "group_name": entry["group_name"],
+        "doc_type": entry["doc_type"] or "Auto-detect",
+        "exit_criteria": exit_eval,
+        "qa_findings": entry["qa_findings"],
+    }, indent=2, ensure_ascii=False)
+
 
 @mcp.tool()
 def evaluate_spectra_qa(
