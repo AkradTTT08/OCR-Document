@@ -181,6 +181,61 @@ class HelperAndRunnerTests(unittest.TestCase):
         self.assertEqual(runner.run_verdict(counts, True), "partial")
 
 
+SPEC = """import { test, expect } from '@playwright/test';\r
+import { login, td } from './spectra_auth';\r\r
+test.describe('Container List', () => {
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+    await page.getByRole('menuitem', { name: 'E-manifest' }).click();
+    await page.getByRole('link', { name: 'Container List' }).click();
+  });
+
+  // @tc_id C-1
+  test('C-1: columns', async ({ page }) => {
+    const columns = ['Vessel Name', 'Voyage No.'];
+    for (const col of columns) {
+      await expect(page.getByRole('columnheader', { name: col })).toBeVisible();
+    }
+  });
+
+  test('C-16: save', async ({ page }) => {
+    await page.getByLabel('Vessel').fill(td('C-16', 'Vessel'));
+    await page.getByLabel('Voyage').fill('999');
+    await page.getByLabel('Note').fill(td('C-16', 'Missing'));
+    await page.getByRole('button', { name: 'บันทึก' }).click();
+    await expect(page.getByText('บันทึกสำเร็จ')).toBeVisible();
+  });
+
+  test.fixme('C-20: no checks', async ({ page }) => {
+    await page.getByRole('button', { name: 'ลบ' }).click();
+  });
+});
+"""
+
+
+class RunDataTests(unittest.TestCase):
+    def test_reads_login_clicks_inputs_and_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a.spec.ts"), "w", encoding="utf-8", newline="") as fh:
+                fh.write(SPEC)
+            cases = [tc("C-1", "N/A"), tc("C-16", "Vessel: EVER GIVEN, Voyage: 0123W"), tc("C-20", "")]
+            with mock.patch.object(td, "project_tests_dir", return_value=d):
+                r = td.run_data_from_specs(PID, cases)
+        c1 = r["C-1"]
+        self.assertEqual((c1["file"], c1["line"], c1["start"]), ("a.spec.ts", 11, "login"))
+        self.assertEqual(c1["navigation"], ["E-manifest", "Container List"])
+        self.assertEqual(c1["inputs"], [])
+        self.assertEqual(c1["checks"], [{"kind": "หัวคอลัมน์", "text": "Vessel Name"}, {"kind": "หัวคอลัมน์", "text": "Voyage No."}])
+        ins = r["C-16"]["inputs"]
+        self.assertEqual((ins[0]["field"], ins[0]["value"], ins[0]["source"]), ("Vessel", "EVER GIVEN", "td"))
+        self.assertEqual((ins[1]["value"], ins[1]["differs_from"]), ("999", "0123W"))   # literal differs from Test Data
+        self.assertTrue(ins[2]["missing"])
+        self.assertIn("บันทึก", r["C-16"]["navigation"])
+        self.assertEqual(r["C-16"]["checks"], [{"kind": "ข้อความ", "text": "บันทึกสำเร็จ"}])
+        self.assertTrue(r["C-20"]["fixme"])
+        self.assertEqual((r["C-20"]["checks"], r["C-20"]["expect_count"]), ([], 0))
+
+
 class BundleTests(unittest.TestCase):
     def test_bundle_includes_test_data_and_files(self):
         import agent_portable_bundle as pb

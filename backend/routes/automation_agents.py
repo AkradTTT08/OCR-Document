@@ -866,6 +866,7 @@ def test_data_readiness():
             'menus': td.probe_menus(pid, cases),
             'suggestions': td.suggestions_for_project(pid, cases),
             'probe': td.probe_credentials_status(pid),
+            'run_data': td.run_data_from_specs(pid, cases),
         })
     except Exception as e:
         logger.error(f"Test data readiness failed: {e}", exc_info=True)

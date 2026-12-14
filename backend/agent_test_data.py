@@ -168,7 +168,7 @@ def classify_readiness(tc: dict, files_present: Optional[set] = None) -> dict:
     if _ACCOUNT_RE.search(data_text):
         return {"status": "needs_account", "reason": "ต้องใช้บัญชีหรือสิทธิ์อื่นนอกจากบัญชีทดสอบหลัก"}
     if not data and not _EXISTING_RE.search(pre + " " + data_text):
-        return {"status": "ready", "reason": "ไม่ต้องใช้ข้อมูล"}
+        return {"status": "ready", "reason": "ไม่ต้องกรอกข้อมูล — ใช้บัญชีทดสอบ เมนู และค่าที่ตรวจตามสคริปต์ (ดูด้านล่าง)"}
     if is_negative(tc):
         return {"status": "ready", "reason": "ข้อมูลผิดรูปแบบตามเอกสาร ใช้ค่าเดิมได้"}
     ident_keys = [k for k in data if _is_ident_key(k, data[k])]
@@ -891,3 +891,180 @@ def apply_suggestions(project_id: str, tc_ids: list, updated_by: str = "") -> li
                       updated_by=updated_by, source="probe", cases=cases)
         applied.append({"tc_id": tc_id, "test_data": new_text})
     return applied
+
+
+# ------------------------------------------------------------------------------------------
+# What each test really uses when it runs, read from its spec
+# ------------------------------------------------------------------------------------------
+
+_TEST_START_RE = re.compile(r"""^\s*test(\.fixme|\.skip|\.only)?\s*\(\s*(['"`])\s*([A-Za-z0-9][A-Za-z0-9._-]*?-\d+[A-Za-z]?)\s*:""", re.M)
+_HOOK_RE = re.compile(r"test\.beforeEach\s*\(")
+_STR = r"""(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`([^`$]*)`)"""
+_CLICK_RE = re.compile(r"getByRole\(\s*'(link|menuitem|button|tab|treeitem|menuitemcheckbox|option)'\s*,\s*\{\s*name:\s*" + _STR
+                       + r"[^}]*\}\s*\)(?:\.first\(\)|\.nth\(\d+\))?\.click\(|getByText\(\s*" + _STR + r"[^)]*\)(?:\.first\(\))?\.click\(")
+_FIELD_RE = re.compile(r"getBy(Label|Placeholder|TestId)\(\s*" + _STR + r"|getByRole\(\s*'(\w+)'\s*,\s*\{\s*name:\s*" + _STR
+                       + r"|locator\(\s*" + _STR)
+_ACTION_RE = re.compile(r"\.(fill|selectOption|setInputFiles|pressSequentially|type)\(\s*(.+?)\)\s*;?\s*$")
+_TD_CALL_RE = re.compile(r"""td(File)?\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""")
+_ARRAY_RE = re.compile(r"(?:const|let)\s+(\w+)\s*=\s*\[([^\]]*)\]")
+_CHECK_KINDS = {"columnheader": "หัวคอลัมน์", "button": "ปุ่ม", "link": "ลิงก์", "heading": "หัวข้อ", "cell": "ค่าในตาราง",
+                "tab": "แท็บ", "textbox": "ช่องกรอก", "combobox": "ตัวเลือก", "dialog": "หน้าต่าง", "alert": "ข้อความแจ้งเตือน",
+                "menuitem": "เมนู", "row": "แถว", "checkbox": "ช่องติ๊ก"}
+
+
+def _s(m, start):
+    """First non-empty string group of a _STR match starting at group index start."""
+    for i in range(start, start + 3):
+        if m.group(i) is not None:
+            return m.group(i).replace("\\'", "'").replace('\\"', '"')
+    return None
+
+
+def _strings(text: str) -> list:
+    return [_s(m, 1) for m in re.finditer(_STR, text)]
+
+
+def _field_of(line: str) -> str:
+    m = _FIELD_RE.search(line)
+    if not m:
+        return ""
+    if m.group(1):
+        return _s(m, 2) or ""
+    if m.group(5):
+        return _s(m, 6) or ""
+    return _s(m, 9) or ""
+
+
+def _segment_data(seg: str, data_cases: dict) -> dict:
+    out = {"navigation": [], "inputs": [], "checks": []}
+    arrays = {m.group(1): [x for x in _strings(m.group(2)) if x] for m in _ARRAY_RE.finditer(seg)}
+    loops = {m.group(1): m.group(2) for m in re.finditer(r"for\s*\(\s*const\s+(\w+)\s+of\s+(\w+)\s*\)", seg)}
+    seen_checks = set()
+
+    def add_check(kind, text):
+        key = (kind, text)
+        if text and key not in seen_checks:
+            seen_checks.add(key)
+            out["checks"].append({"kind": kind, "text": text})
+
+    for line in seg.split("\n"):
+        line = line.replace("\r", "")
+        code = line.split("//")[0] if "://" not in line else line
+        if not code.strip():
+            continue
+        for m in _CLICK_RE.finditer(code):
+            label = _s(m, 2) if m.group(1) else _s(m, 5)
+            if label:
+                out["navigation"].append(label)
+        a = _ACTION_RE.search(code)
+        if a:
+            arg = a.group(2).strip()
+            field = _field_of(code[:a.start()])
+            tdm = _TD_CALL_RE.search(arg)
+            if tdm:
+                value = (data_cases.get(tdm.group(2)) or {}).get(tdm.group(3))
+                if value is None:
+                    row = data_cases.get(tdm.group(2)) or {}
+                    value = next((v for k, v in row.items() if _norm(k) == _norm(tdm.group(3))), None)
+                out["inputs"].append({"field": field, "value": value if value is not None else "",
+                                      "source": "file" if tdm.group(1) else "td", "key": tdm.group(3),
+                                      "missing": value is None})
+            else:
+                lits = _strings(arg)
+                if lits and lits[0] is not None and re.match(r"^\s*['\"`\[]", arg):
+                    out["inputs"].append({"field": field, "value": ", ".join(x for x in lits if x is not None),
+                                          "source": "file" if a.group(1) == "setInputFiles" else "literal", "key": ""})
+                else:
+                    out["inputs"].append({"field": field, "value": arg[:60], "source": "variable", "key": ""})
+        if "expect(" in code:
+            before_n = len(out["checks"])
+            _line_checks(code, add_check, arrays, loops)
+            if len(out["checks"]) == before_n:   # nothing readable: show the expectation as written
+                m = re.search(r"expect\((.+?)\)\s*(\.not)?\.(to\w+)\(([^;]*)\)", code)
+                if m:
+                    subject = re.sub(r"^page\.", "", m.group(1).strip())[:70]
+                    add_check("ตรวจ", f"{subject} {'not ' if m.group(2) else ''}{m.group(3)}({m.group(4).strip()[:40]})")
+    return out
+
+
+def _line_checks(code, add_check, arrays, loops):
+    """Readable checks on one expect(...) line: element names, texts, values."""
+    role = re.search(r"getByRole\(\s*'(\w+)'\s*,\s*\{\s*name:\s*(\w+)\s*[,}]", code)
+    if role and role.group(2) in loops:
+        for t in arrays.get(loops[role.group(2)], []):
+            add_check(_CHECK_KINDS.get(role.group(1), role.group(1)), t)
+        return
+    text_var = re.search(r"getByText\(\s*(\w+)\s*[,)]", code)
+    if text_var and text_var.group(1) in loops:
+        for t in arrays.get(loops[text_var.group(1)], []):
+            add_check("ข้อความ", t)
+        return
+    for m in re.finditer(r"getByRole\(\s*'(\w+)'\s*,\s*\{\s*name:\s*" + _STR, code):
+        add_check(_CHECK_KINDS.get(m.group(1), m.group(1)), _s(m, 2))
+    for m in re.finditer(r"getBy(?:Text|Label|Placeholder)\(\s*" + _STR, code):
+        add_check("ข้อความ" if "getByText" in m.group(0) else "ช่อง", _s(m, 1))
+    for m in re.finditer(r"\.(toHaveText|toContainText|toHaveValue|toHaveURL|toHaveTitle)\(\s*" + _STR, code):
+        add_check({"toHaveValue": "ค่าในช่อง", "toHaveURL": "URL", "toHaveTitle": "ชื่อหน้า"}.get(m.group(1), "ข้อความ"), _s(m, 2))
+    for m in re.finditer(r"getBy(?:Text|Label)\(\s*(/[^/\n]+/[a-z]*)", code):
+        add_check("ข้อความ (รูปแบบ)", m.group(1))
+    for m in re.finditer(r"\.(toContain|toBe|toEqual|toMatch|toHaveAttribute)\(\s*" + _STR, code):
+        add_check("ค่า", _s(m, 2))
+    for m in re.finditer(r"expect\(\s*page\.locator\(\s*" + _STR, code):
+        add_check("องค์ประกอบ (CSS)", _s(m, 1))
+    for m in re.finditer(r"\.(toHaveValue|toHaveText|toHaveCount)\(\s*(/[^/]+/[a-z]*|\d+)", code):
+        add_check({"toHaveCount": "จำนวน"}.get(m.group(1), "รูปแบบ"), m.group(2))
+
+
+def run_data_from_specs(project_id: str, cases: Optional[list] = None) -> dict:
+    """{tc_id: {file, line, fixme, start: login|openApp|'', navigation, inputs, checks}} from the
+    current specs: what each test logs in with, clicks, types and checks when it runs."""
+    pid = _canonical(project_id)
+    d = project_tests_dir(pid)
+    if not os.path.isdir(d):
+        return {}
+    cases = cases if cases is not None else load_test_cases(pid)
+    data_cases = {str(tc["tc_id"]): parse_test_data(tc.get("test_data")) for tc in cases if tc.get("tc_id")}
+    out = {}
+    for name in sorted(os.listdir(d)):
+        if not name.endswith(".spec.ts"):
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8", errors="replace", newline="") as fh:
+                code = fh.read()   # keep line endings: line numbers count "\n" only, like editors do
+        except OSError:
+            continue
+        starts = list(_TEST_START_RE.finditer(code))
+        for i, m in enumerate(starts):
+            tc_id = m.group(3)
+            end = starts[i + 1].start() if i + 1 < len(starts) else len(code)
+            body = code[m.start():end]
+            # beforeEach hooks written above this test (same describe, or an outer one)
+            before = code[:m.start()]
+            hooks = []
+            for h in _HOOK_RE.finditer(before):
+                tail = before[h.start():]
+                close = tail.find("\n  });")
+                hooks.append(tail[: close if close > 0 else 600])
+            # only the nearest describe's hook applies: the last one before the test
+            hook = hooks[-1] if hooks else ""
+            pre = _segment_data(hook, data_cases)
+            own = _segment_data(body, data_cases)
+            start = "login" if re.search(r"\blogin\(page\)", hook + body) else ("openApp" if re.search(r"\bopenApp\(page\)", hook + body) else "")
+            out.setdefault(tc_id, {
+                "file": name, "line": code.count("\n", 0, m.start()) + 1, "fixme": m.group(1) == ".fixme"
+                or bool(re.search(r"test\.fixme\(\s*true", body)), "start": start,
+                "navigation": pre["navigation"] + own["navigation"],
+                "inputs": pre["inputs"] + own["inputs"], "checks": own["checks"] or pre["checks"],
+                "expect_count": len(re.findall(r"\bexpect\s*\(", body)),
+            })
+            # literal values that differ from the Test Data of the same field (older scripts)
+            row = data_cases.get(tc_id) or {}
+            for inp in out[tc_id]["inputs"]:
+                if inp["source"] == "literal" and inp["field"]:
+                    k = next((k for k in row if _norm(k) == _norm(inp["field"])), None)
+                    if k is None:
+                        continue
+                    a_val, b_val = str(row[k]).strip(), str(inp["value"]).strip()
+                    if a_val not in b_val and b_val not in a_val:
+                        inp["differs_from"] = row[k]
+    return out

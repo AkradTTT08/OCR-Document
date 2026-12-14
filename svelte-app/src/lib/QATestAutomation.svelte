@@ -2922,6 +2922,61 @@
                           </select>
                         </div>
                       {/if}
+                      {#if readiness}
+                        {@const rd = readiness.run_data?.[tc.tc_id]}
+                        <details class="tc-run-data" open>
+                          <summary>
+                            🔍 ข้อมูลที่ใช้ตอนรันจริง
+                            {#if rd}<span class="rd-src">จากสคริปต์ {rd.file}:{rd.line}</span>{/if}
+                          </summary>
+                          {#if !rd}
+                            <div class="rd-empty">ยังไม่มีสคริปต์ของข้อนี้ — สร้างใน Phase 4 แล้วจะเห็นค่าที่ใช้รันจริง</div>
+                          {:else}
+                            {#if rd.fixme}<div class="rd-warn">⏸ สคริปต์ทำเครื่องหมาย fixme ไว้ ข้อนี้จะไม่ถูกรันจนกว่าจะแก้หรือสร้างใหม่</div>{/if}
+                            <div class="rd-grid">
+                              <span class="rd-label">เริ่มต้น</span>
+                              <span>
+                                {#if rd.start === 'login'}
+                                  ล็อกอินด้วยบัญชีทดสอบ
+                                  {#if readiness.probe?.has_credentials}<span class="rd-ok">(ตั้งค่าแล้ว)</span>
+                                  {:else}<span class="rd-bad">(ยังไม่ได้ตั้ง SPECTRA_TEST_USERNAME / PASSWORD — test จะถูกข้าม)</span>{/if}
+                                {:else if rd.start === 'openApp'}เปิดหน้าแรกโดยไม่ล็อกอิน{:else}—{/if}
+                                {#if readiness.probe?.base_url}ที่ <code>{readiness.probe.base_url}</code>{/if}
+                              </span>
+                              {#if rd.navigation.length}
+                                <span class="rd-label">คลิก</span>
+                                <span class="rd-path">{rd.navigation.join(' › ')}</span>
+                              {/if}
+                              <span class="rd-label">ค่าที่กรอก</span>
+                              <span>
+                                {#if !rd.inputs.length}
+                                  <span class="rd-dim">ไม่มีการกรอกข้อมูล</span>
+                                {:else}
+                                  <span class="rd-inputs">
+                                    {#each rd.inputs as inp}
+                                      <span class="rd-input" class:bad={inp.missing || inp.differs_from}>
+                                        <b>{inp.field || '(ช่อง)'}</b> = <code>{inp.missing ? 'ไม่มีใน Test Data' : (inp.value || '""')}</code>
+                                        <span class="rd-tag">{inp.source === 'td' ? 'จาก Test Data' : inp.source === 'file' ? 'ไฟล์' : inp.source === 'variable' ? 'ตัวแปร' : 'เขียนในสคริปต์'}</span>
+                                        {#if inp.differs_from}<span class="rd-bad">ไม่ตรงกับ Test Data ({inp.differs_from})</span>{/if}
+                                      </span>
+                                    {/each}
+                                  </span>
+                                {/if}
+                              </span>
+                              <span class="rd-label">ค่าที่ตรวจ</span>
+                              <span>
+                                {#if !rd.checks.length}
+                                  <span class="rd-bad">⚠️ สคริปต์ไม่มีการตรวจผล (expect) — ผ่านได้แม้ระบบทำงานผิด ควรสร้างใหม่หรือเพิ่มการตรวจ</span>
+                                {:else}
+                                  <span class="rd-checks">
+                                    {#each rd.checks as c}<span class="rd-check"><i>{c.kind}</i> {c.text}</span>{/each}
+                                  </span>
+                                {/if}
+                              </span>
+                            </div>
+                          {/if}
+                        </details>
+                      {/if}
                     </div>
                   {/each}
                 </div>
@@ -3524,6 +3579,23 @@
 {/if}
 
 <style>
+  .tc-run-data { margin-top: 8px; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; background: rgba(2, 6, 23, 0.35); }
+  .tc-run-data summary { cursor: pointer; color: #e2e8f0; font-weight: 600; }
+  .rd-src { margin-left: 8px; font-weight: 400; color: #64748b; font-size: 11.5px; font-family: Consolas, monospace; }
+  .rd-grid { display: grid; grid-template-columns: 88px 1fr; gap: 6px 10px; margin-top: 8px; align-items: start; }
+  .rd-label { color: #94a3b8; }
+  .rd-path { color: #a5b4fc; }
+  .rd-dim, .rd-empty { color: #64748b; }
+  .rd-ok { color: #4ade80; } .rd-bad { color: #fca5a5; }
+  .rd-warn { color: #fde68a; margin-top: 6px; }
+  .rd-inputs, .rd-checks { display: flex; flex-wrap: wrap; gap: 6px; }
+  .rd-input { background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.25); border-radius: 6px; padding: 2px 8px; }
+  .rd-input.bad { background: rgba(239, 68, 68, 0.08); border-color: rgba(239, 68, 68, 0.35); }
+  .rd-input code { color: #bbf7d0; }
+  .rd-tag { margin-left: 4px; font-size: 10.5px; color: #94a3b8; }
+  .rd-check { background: rgba(99, 102, 241, 0.12); border-radius: 6px; padding: 2px 8px; color: #e0e7ff; }
+  .rd-check i { font-style: normal; color: #94a3b8; font-size: 11px; margin-right: 3px; }
+
   .readiness-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; font-size: 12.5px; }
   .readiness-title { color: #94a3b8; margin-right: 4px; }
   .ready-chip { background: rgba(148, 163, 184, 0.1); border: 1px solid rgba(148, 163, 184, 0.25); color: #cbd5e1; border-radius: 99px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
