@@ -586,6 +586,11 @@
       //    White beam strikes lower-left crystal facet (100% BELOW all left pills!) ->
       //    entry glint -> upward refracted spectral glow -> sweeping ribbon behind Sign In!
       // -----------------------------------------------------------------------
+      // Light packets: one pulse per cycle travels source -> entry (cycle 0),
+      // crawls through the glass more slowly (light is slower in a dense medium),
+      // reaches the exit at cycle PULSE_INSIDE and fans out into the spectrum.
+      const PULSE_RATE = 0.55;   // cycles per second
+      const PULSE_INSIDE = 0.35; // fraction of a cycle spent inside the crystal
       const entryLocal = new THREE.Vector3(-0.33, crystalCenterY - 0.46, 0.06);
       const exitLocal = new THREE.Vector3(0.35, crystalCenterY - 0.04, -0.02);
 
@@ -599,7 +604,9 @@
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         uniforms: {
-          uIntensity: { value: isHero ? 0.96 : 0.40 }
+          uIntensity: { value: isHero ? 0.96 : 0.40 },
+          uTime: { value: 0 },
+          uRate: { value: PULSE_RATE }
         },
         vertexShader: `
           varying vec2 vUv;
@@ -611,6 +618,8 @@
         fragmentShader: `
           varying vec2 vUv;
           uniform float uIntensity;
+          uniform float uTime;
+          uniform float uRate;
           void main() {
             float dy = vUv.y - 0.5;
             float core = exp(-pow(dy * 22.0, 2.0));
@@ -618,7 +627,17 @@
             float fadeIn = smoothstep(0.0, 0.56, vUv.x);
             float endCut = 1.0 - smoothstep(0.985, 1.0, vUv.x);
             float taper = 0.38 + 0.70 * pow(vUv.x, 1.5);
-            float alpha = (core + halo) * fadeIn * endCut * taper * uIntensity;
+
+            // Two packets on the beam, heads moving toward the crystal (uv.x = 1)
+            float T = uTime * uRate;
+            float ph = fract(T + (1.0 - vUv.x) * 2.0);
+            float comet = exp(-ph * 9.0) * smoothstep(0.0, 0.015, ph);
+            float pulseCore = exp(-pow(dy * 16.0, 2.0));
+            float shimmer = 0.94 + 0.06 * sin(vUv.x * 90.0 - uTime * 14.0);
+
+            float base = (core + halo) * 0.62 * shimmer;
+            float pulse = (pulseCore * 1.5 + halo * 1.2) * comet * smoothstep(0.08, 0.5, vUv.x);
+            float alpha = (base + pulse) * fadeIn * endCut * taper * uIntensity;
             vec3 col = mix(vec3(0.80, 0.92, 1.0), vec3(1.0, 1.0, 1.0), smoothstep(0.25, 0.90, vUv.x));
             gl_FragColor = vec4(col * alpha, alpha);
           }
@@ -639,7 +658,10 @@
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         uniforms: {
-          uIntensity: { value: isHero ? 0.92 : 0.40 }
+          uIntensity: { value: isHero ? 0.92 : 0.40 },
+          uTime: { value: 0 },
+          uRate: { value: PULSE_RATE },
+          uPhase: { value: 0.0 }
         },
         vertexShader: `
           varying vec2 vUv;
@@ -651,15 +673,21 @@
         fragmentShader: `
           varying vec2 vUv;
           uniform float uIntensity;
+          uniform float uTime;
+          uniform float uRate;
+          uniform float uPhase;
           void main() {
             vec2 p = (vUv - 0.5) * 2.0;
+            float s = fract(uTime * uRate - uPhase);
+            float flash = 0.42 + 1.25 * exp(-s * 10.0);
+            p /= (0.8 + 0.35 * exp(-s * 6.0));
             float d = length(p);
             float core = exp(-d * d * 26.0);
             float halo = exp(-d * d * 5.8) * 0.22;
             // Subtle 4-point gem star glint at optical impact point
             float starH = exp(-abs(p.y) * 24.0) * exp(-abs(p.x) * 3.8) * 0.50;
             float starV = exp(-abs(p.x) * 24.0) * exp(-abs(p.y) * 4.5) * 0.35;
-            float alpha = (core + halo + starH + starV) * (1.0 - smoothstep(0.75, 1.0, d)) * uIntensity;
+            float alpha = (core + halo + starH + starV) * (1.0 - smoothstep(0.75, 1.0, d)) * flash * uIntensity;
             vec3 col = mix(vec3(0.50, 0.92, 1.0), vec3(1.0, 1.0, 1.0), clamp(core + starH * 0.6, 0.0, 1.0));
             gl_FragColor = vec4(col * alpha, alpha);
           }
@@ -669,6 +697,16 @@
       sparkMesh.position.set(entryLocal.x + 0.02, entryLocal.y, entryLocal.z + 0.12);
       sparkMesh.renderOrder = 8;
       stageGroup.add(sparkMesh);
+
+      // 4B-2. Exit spark: flashes when the packet leaves the far facet
+      const exitSparkMat = sparkMat.clone();
+      exitSparkMat.uniforms.uIntensity.value = isHero ? 0.62 : 0.26;
+      exitSparkMat.uniforms.uPhase.value = PULSE_INSIDE;
+      const exitSparkMesh = new THREE.Mesh(sparkGeo, exitSparkMat);
+      exitSparkMesh.position.set(exitLocal.x - 0.02, exitLocal.y, exitLocal.z + 0.12);
+      exitSparkMesh.scale.setScalar(0.8);
+      exitSparkMesh.renderOrder = 8;
+      stageGroup.add(exitSparkMesh);
 
       // 4C. Internal Refracted Spectral Glow Visible INSIDE the Quartz Crystal!
       const internalVec = new THREE.Vector3().subVectors(exitLocal, entryLocal);
@@ -682,7 +720,10 @@
         blending: THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         uniforms: {
-          uIntensity: { value: isHero ? 0.72 : 0.32 }
+          uIntensity: { value: isHero ? 0.72 : 0.32 },
+          uTime: { value: 0 },
+          uRate: { value: PULSE_RATE },
+          uInside: { value: PULSE_INSIDE }
         },
         vertexShader: `
           varying vec2 vUv;
@@ -696,6 +737,9 @@
         fragmentShader: `
           varying vec2 vUv;
           uniform float uIntensity;
+          uniform float uTime;
+          uniform float uRate;
+          uniform float uInside;
           void main() {
             float halfW = mix(0.06, 0.38, pow(vUv.x, 0.80));
             float d = (vUv.y - 0.5) / max(0.001, halfW);
@@ -716,7 +760,11 @@
                 : mix(cBlue, cCyan, smoothstep(0.62, 1.0, t)));
 
             vec3 col = mix(vec3(0.95, 0.99, 1.0), spec, smoothstep(0.03, 0.35, vUv.x));
-            float alpha = (core * 0.88 + halo) * ends * uIntensity;
+
+            // Packet head at uv.x = s / uInside; trailing glow behind it
+            float ph = fract(uTime * uRate - vUv.x * uInside);
+            float comet = exp(-ph * 16.0) * smoothstep(0.0, 0.01, ph);
+            float alpha = (core * 0.88 + halo) * ends * uIntensity * (0.55 + 1.3 * comet);
             gl_FragColor = vec4(col * alpha, alpha);
           }
         `
@@ -737,7 +785,9 @@
         side: THREE.DoubleSide,
         uniforms: {
           uIntensity: { value: isHero ? 0.94 : 0.38 },
-          uTime: { value: 0 }
+          uTime: { value: 0 },
+          uRate: { value: PULSE_RATE },
+          uInside: { value: PULSE_INSIDE }
         },
         vertexShader: `
           varying vec2 vUv;
@@ -755,6 +805,8 @@
           varying vec2 vUv;
           uniform float uIntensity;
           uniform float uTime;
+          uniform float uRate;
+          uniform float uInside;
 
           vec3 spectraPalette(float t) {
             vec3 cMagenta = vec3(0.95, 0.18, 0.66);
@@ -790,7 +842,10 @@
             float exitBright = exp(-vUv.x * 14.0) * exp(-d * d * 4.0) * 0.15;
             vec3 col = mix(specCol, vec3(0.78, 0.98, 1.0), exitBright);
 
-            float alpha = (crispCore * 0.86 * strata + airHalo) * entry * falloff * uIntensity;
+            // Outgoing burst: leaves the exit at cycle uInside and races outward
+            float ph = fract(uTime * uRate - uInside - vUv.x * 0.9);
+            float burst = exp(-ph * 7.0) * smoothstep(0.0, 0.02, ph);
+            float alpha = (crispCore * 0.86 * strata + airHalo) * entry * falloff * uIntensity * (0.72 + 0.75 * burst);
             gl_FragColor = vec4(col * alpha, alpha);
           }
         `
@@ -869,6 +924,10 @@
       function renderOnce(elapsedSec) {
         spectrumMat.uniforms.uTime.value = elapsedSec;
         facetGlintMat.uniforms.uTime.value = elapsedSec;
+        incidentMat.uniforms.uTime.value = elapsedSec;
+        sparkMat.uniforms.uTime.value = elapsedSec;
+        exitSparkMat.uniforms.uTime.value = elapsedSec;
+        internalMat.uniforms.uTime.value = elapsedSec;
         camera.position.set(
           baseCamPos.x + camX * 0.28,
           baseCamPos.y - camY * 0.14,
