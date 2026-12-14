@@ -463,6 +463,43 @@ def _menu_key(label: str) -> str:
     return re.sub(r"\s*\(.*?\)\s*$", "", str(label)).strip().lower()
 
 
+_ABBR_RE = re.compile(r"([A-Za-z][A-Za-z0-9 ./&-]{2,60}?)\s*\(\s*([A-Za-z][A-Za-z0-9-]{1,11})\s*\)")
+
+
+def complete_menu_paths(paths: dict, cases: list) -> dict:
+    """Give a short path the full one another menu already has.
+
+    Groups such as "Common Requirements" write only "เมนู CLIS" or "Sea Manifest > Inbound > X" in their steps.
+    A path is completed from the longest path whose last screen is the same, matching the screen by its name or
+    by an abbreviation the steps define ("Container List (CLIS)" makes "CLIS" mean "Container List").
+    """
+    alias = {}
+    for tc in cases:
+        for step in tc.get("test_steps") or []:
+            for name, abbr in _ABBR_RE.findall(str(step)):
+                name = name.split(">")[-1].strip()
+                for word in ("เมนู", "หน้า", "menu", "page"):
+                    name = re.sub(rf"^.*\b{word}\s+", "", name, flags=re.I)
+                alias.setdefault(abbr.lower(), _menu_key(name))
+    full = {}
+    for p in paths.values():
+        if p:
+            key = _menu_key(p[-1])
+            if len(p) > len(full.get(key, [])):
+                full[key] = p
+    out = {}
+    for name, p in paths.items():
+        if not p:
+            out[name] = p
+            continue
+        key = _menu_key(p[-1])
+        if len(full.get(key, [])) <= len(p):
+            key = alias.get(key, key)
+        best = full.get(key) or []
+        out[name] = list(best) if len(best) > len(p) else p
+    return out
+
+
 def probe_menus(project_id: str, cases: Optional[list] = None) -> list:
     """Menus that have cases needing real data, with their path and counts."""
     pid = _canonical(project_id)
@@ -478,11 +515,12 @@ def probe_menus(project_id: str, cases: Optional[list] = None) -> list:
         if ready.get(str(tc.get("tc_id")), {}).get("status") == "needs_data":
             m["needs_data"] += 1
     pools = load_probe_pools(pid)
+    paths = complete_menu_paths({name: menu_path_for(m["cases"]) for name, m in menus.items()}, cases)
     out = []
     for name, m in menus.items():
         pool = pools.get(name) or {}
         rules = pool.get("rules") or []
-        out.append({"menu": name, "path": menu_path_for(m["cases"]), "cases": len(m["cases"]),
+        out.append({"menu": name, "path": paths[name], "cases": len(m["cases"]),
                     "needs_data": m["needs_data"], "probed_at": pool.get("probed_at", ""),
                     "rows_found": len(pool.get("rows") or []), "error": pool.get("error") or "",
                     "columns": pool.get("columns") or [], "rules": rules,
@@ -614,7 +652,9 @@ def pick_table(tables: list) -> dict:
         # Grids often have a leading checkbox/action cell: align from the right when longer
         cells = r[-len(headers):] if len(r) > len(headers) else r
         out.append({headers[i]: str(cells[i]).strip() for i in range(min(len(headers), len(cells)))})
-    return {"columns": headers, "rows": out}
+    # Checkbox and action-menu columns are empty in every row: they are no use as data
+    headers = [h for h in headers if any(r.get(h) for r in out)]
+    return {"columns": headers, "rows": [{h: r.get(h, "") for h in headers} for r in out]}
 
 
 def _click_label(page, label: str) -> bool:

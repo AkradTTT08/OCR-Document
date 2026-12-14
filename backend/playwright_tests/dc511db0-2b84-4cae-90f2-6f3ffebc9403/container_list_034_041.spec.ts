@@ -146,14 +146,14 @@ test.describe('Container List — นำเข้า, Batch Update และย�
   test('69E-CLIS-041: ทดสอบการยกเลิกข้อมูลแบบทั้งใบ (Full Cancel)', async ({ page }) => {
     const { dlg, tried } = await cancelDialogOnAccept(page);
     const t = (await dlg.innerText()).replace(/\s+/g, ' ');
-    expect(t).toMatch(/Cancel All สามารถ Cancel ได้ \d+ \/ \d+/);
-    await dlg.getByText('Cancel All', { exact: true }).first().click();
+    expect(t).toMatch(/All\s*สามารถ Cancel ได้ \d+ \/ \d+/);
+    await dlg.getByRole('radio', { name: /^All สามารถ Cancel/ }).click();
     await dlg.getByRole('button', { name: /ส่ง Cancel$/ }).last().click();
     const ask = page.locator('.alert-overlay:visible, .ant-modal-content:visible').filter({ hasText: 'ใช่หรือไม่' }).last();
     await expect(ask).toBeVisible();
     const q = (await ask.innerText()).replace(/\s+/g, ' ');
     await ask.getByRole('button', { name: 'Cancel', exact: true }).click();      // answer "no": nothing is cancelled
-    test.info().annotations.push({ type: 'evidence', description: `ทั้งใบ: ${t.match(/Cancel All[^C]*/)?.[0]} · ถามยืนยัน "${q}" · ไม่มีการส่งข้อมูล (${tried.length} คำขอ)` });
+    test.info().annotations.push({ type: 'evidence', description: `ทั้งใบ: ${t.match(/All\s*สามารถ Cancel ได้ \d+ \/ \d+/)?.[0]} · ถามยืนยัน "${q}" · ไม่มีการส่งข้อมูล (${tried.length} คำขอ)` });
     test.skip(true, 'BLOCKED: เอกสาร Accept มีเฉพาะของผู้ทดสอบคนอื่น (เอกสารของเราส่ง Ezybus ไม่ได้คำตอบ จึงไม่ถึง Accept) — ยกเลิกจริงไม่ได้; ตรวจถึงขั้นถามยืนยันแล้ว');
   });
 });

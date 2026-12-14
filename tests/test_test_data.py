@@ -79,6 +79,18 @@ class MenuAndSuggestionTests(unittest.TestCase):
                  tc("C-3", "", steps=["2. ไปที่เมนู Container List แล้วกดค้นหา"])]
         self.assertEqual(td.menu_path_for(cases), ["E-manifest", "Sea Manifest", "Inbound", "Container List"])
 
+    def test_short_menu_paths_take_the_full_path(self):
+        cases = [tc("N-1", "", steps=["1. เปิดหน้าจอ Container List (CLIS)"])]
+        full = ["E-manifest", "Sea Manifest", "Inbound", "Container List"]
+        saop = ["E-manifest", "Sea Manifest", "Inbound", "Ship Agent Operator"]
+        got = td.complete_menu_paths({"Container List": full, "Ship Agent Operator": saop, "Common": ["CLIS"],
+                                      "E2E": saop[1:], "NFR": ["Container List (CLIS)"], "Other": ["Dashboard"], "None": []}, cases)
+        self.assertEqual(got["Common"], full)
+        self.assertEqual(got["E2E"], saop)
+        self.assertEqual(got["NFR"], full)
+        self.assertEqual(got["Other"], ["Dashboard"])
+        self.assertEqual(got["None"], [])
+
     def test_pick_table_and_match(self):
         tables = [{"headers": ["x"], "rows": []},
                   {"headers": ["Container No", "Vessel Name", "Voyage"],

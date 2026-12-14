@@ -38,19 +38,19 @@ test.describe('Container List — ยกเลิก, Timeline และ XML', (
   // @tc_id 69E-CLIS-042 @req_code FR-CL-08
   test('69E-CLIS-042: ทดสอบการยกเลิกข้อมูลแบบรายตู้ (Item Cancel)', async ({ page }) => {
     const { dlg } = await cancelDialogOnAccept(page);
-    await dlg.getByText('Cancel By Container', { exact: true }).first().click();
+    await dlg.getByRole('radio', { name: /^Cancel By Container/ }).click();
     await settle(page, 600);
     await dlg.locator('.ant-table-tbody .ant-checkbox-input').first().check({ force: true });
-    await expect(dlg, 'เลือกตู้แล้วต้องนับ "เลือกแล้ว 1"').toContainText(/Cancel By Container เลือกแล้ว 1 \/ \d+/);
+    await expect(dlg, 'เลือกตู้แล้วต้องนับ "เลือกแล้ว 1"').toContainText(/Cancel By Container\s*เลือกแล้ว 1 \/ \d+/);
     const t = (await dlg.innerText()).replace(/\s+/g, ' ');
-    test.info().annotations.push({ type: 'evidence', description: (t.match(/Cancel By Container เลือกแล้ว \d+ \/ \d+/) || [''])[0] });
+    test.info().annotations.push({ type: 'evidence', description: (t.match(/Cancel By Container\s*เลือกแล้ว \d+ \/ \d+/) || [''])[0] });
     test.skip(true, 'BLOCKED: เลือกยกเลิกรายตู้ได้ (ผ่าน) แต่ส่งจริงไม่ได้ — เอกสาร Accept เป็นของผู้ทดสอบคนอื่น และเอกสารของเราส่ง Ezybus ไม่ได้คำตอบ');
   });
 
   // @tc_id 69E-CLIS-043 @req_code FR-CL-08
   test('69E-CLIS-043: ทดสอบการตรวจสอบความถูกต้องเมื่อไม่ระบุเหตุผลการยกเลิก', async ({ page }) => {
     const { dlg } = await cancelDialogOnAccept(page);
-    await dlg.getByText('Cancel All', { exact: true }).first().click();
+    await dlg.getByRole('radio', { name: /^All สามารถ Cancel/ }).click();
     const field = await reasonField(page, dlg);
     let next = '';
     if (!field) {
@@ -78,7 +78,7 @@ test.describe('Container List — ยกเลิก, Timeline และ XML', (
   // @tc_id 69E-CLIS-045 @req_code FR-CL-08
   test('69E-CLIS-045: ตรวจสอบการยกเลิกโดยระบุเหตุผลที่มีอักขระพิเศษหรือเกินจำนวนตัวอักษรที่กำหนด', async ({ page }) => {
     const { dlg } = await cancelDialogOnAccept(page);
-    await dlg.getByText('Cancel All', { exact: true }).first().click();
+    await dlg.getByRole('radio', { name: /^All สามารถ Cancel/ }).click();
     const field = await reasonField(page, dlg);
     test.info().annotations.push({ type: 'evidence', description: field ? 'มีช่องเหตุผล' : 'หน้าต่าง ส่ง Cancel ไม่มีช่องให้ระบุเหตุผล จึงตรวจอักขระพิเศษ/ความยาวไม่ได้' });
     expect(field, 'ต้องมีช่องเหตุผลการยกเลิกที่ตรวจอักขระพิเศษและความยาว').not.toBeNull();

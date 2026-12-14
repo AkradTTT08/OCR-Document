@@ -90,15 +90,27 @@
     } catch { /* next tick */ }
   }
 
+  let poolLoading = '';
   async function togglePool(menu) {
     if (openPool === menu) { openPool = ''; return; }
     openPool = menu;
-    if (!pools[menu]) {
+    if (pools[menu]) return;
+    poolLoading = menu;
+    try {
       const res = await fetch(`/api/agent/test-data/pools?${q()}`);
-      if (res.ok) pools = (await res.json()).pools || {};
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      pools = data.pools || {};
+      if (!pools[menu]?.rows?.length) { toast(`ไม่พบข้อมูลที่เก็บไว้ของเมนู ${menu} — ลองกดค้นหาข้อมูลจริงอีกครั้ง`, 'warning', 6000); openPool = ''; }
+    } catch (e) {
+      toast(`โหลดข้อมูลของเมนู ${menu} ไม่สำเร็จ: ${e.message || 'เชื่อมต่อ backend ไม่ได้'}`, 'error', 7000);
+      openPool = '';
+    } finally {
+      poolLoading = '';
     }
   }
-
+  // Checkbox / action-menu columns are empty in every row: hide them (older probes stored them)
+  const poolColumns = (pool) => (pool?.columns || []).filter(c => (pool.rows || []).some(r => String(r[c] ?? '').trim()));
   async function showShot(menu) {
     if (shotMenu === menu) { closeShot(); return; }
     const res = await fetch(`/api/agent/test-data/probe-shot?${q()}&menu=${encodeURIComponent(menu)}&t=${Date.now()}`);
@@ -307,38 +319,50 @@
       <div class="tdp-meta">ระบบที่ค้นหา: <code>{creds.base_url}</code></div>
     {/if}
 
-    <table class="tdp-table">
-      <thead><tr><th></th><th>เมนู</th><th>เส้นทางที่จะคลิก</th><th>ต้องหาข้อมูล</th><th>ผลค้นหาล่าสุด</th><th></th></tr></thead>
+    <div class="tdp-scroll">
+    <table class="tdp-table tdp-menus">
+      <colgroup><col class="c-check" /><col class="c-menu" /><col /><col class="c-need" /><col class="c-result" /><col class="c-actions" /></colgroup>
+      <thead><tr><th></th><th>เมนู</th><th>เส้นทางที่จะคลิก</th><th class="tdp-center">ต้องหาข้อมูล</th><th>ผลค้นหาล่าสุด</th><th></th></tr></thead>
       <tbody>
         {#each menus as m (m.menu)}
           {@const live = menuState(m.menu)}
-          <tr>
+          <tr class:chosen={chosenMenus?.has(m.menu)}>
             <td><input type="checkbox" checked={chosenMenus?.has(m.menu)} on:change={() => toggleMenu(m.menu)} disabled={probing} aria-label="ค้นหาเมนู {m.menu}" /></td>
             <td><b>{m.menu}</b> <span class="tdp-dim">({m.cases} ข้อ)</span></td>
-            <td class="tdp-path">{m.path.length ? m.path.join(' › ') : '— ไม่พบในขั้นตอน —'}</td>
-            <td>{#if m.needs_data}<span class="tdp-need">🟡 {m.needs_data}</span>{:else}<span class="tdp-dim">-</span>{/if}</td>
+            <td>
+              {#if m.path.length}
+                <span class="tdp-path">{#each m.path as p, i}{#if i}<span class="tdp-sep">›</span>{/if}<span class="tdp-crumb" class:last={i === m.path.length - 1}>{p}</span>{/each}</span>
+              {:else}<span class="tdp-dim">— ไม่พบในขั้นตอน —</span>{/if}
+            </td>
+            <td class="tdp-center">{#if m.needs_data}<span class="tdp-need" title="ข้อที่ยังต้องหาข้อมูลจริง">{m.needs_data} ข้อ</span>{:else}<span class="tdp-dim">—</span>{/if}</td>
             <td>
               {#if live && live.status !== 'done' && live.status !== 'error'}
                 <span class="tdp-run">{live.status === 'running' ? '◌ กำลังค้นหา...' : (live.status === 'stopped' ? 'หยุด' : 'รอคิว')}</span>
               {:else if (live?.error || m.error) && !(live?.rows_found || m.rows_found)}
                 <span class="tdp-bad" title={live?.error || m.error}>✕ {live?.error || m.error}</span>
               {:else if live?.rows_found || m.rows_found}
-                <span class="tdp-ok">✓ {live?.rows_found || m.rows_found} แถว</span> <span class="tdp-dim">{when(m.probed_at)}</span>
+                <span class="tdp-ok">✓ {live?.rows_found || m.rows_found} แถว</span>
+                <div class="tdp-dim">{when(m.probed_at)}</div>
                 {#if m.rules?.length}<div class="tdp-rulecount" class:none={!m.rows_passing}>ผ่านกฎ {m.rows_passing}/{m.rows_found} แถว</div>{/if}
               {:else}
                 <span class="tdp-dim">ยังไม่เคยค้นหา</span>
               {/if}
             </td>
-            <td class="tdp-actions">
+            <td>
               {#if m.probed_at}
-                <button type="button" class="tdp-link" on:click={() => showShot(m.menu)}>{shotMenu === m.menu ? 'ซ่อนภาพ' : 'ภาพหน้าจอ'}</button>
-                {#if m.rows_found}<button type="button" class="tdp-link" on:click={() => togglePool(m.menu)}>{openPool === m.menu ? 'ซ่อนข้อมูล' : 'ดูข้อมูล'}</button>
-                  <button type="button" class="tdp-link" on:click={() => editRules(m)}>{rulesMenu === m.menu ? 'ปิดกฎ' : `กฎคัดแถว${m.rules?.length ? ` (${m.rules.length})` : ''}`}</button>{/if}
+                <div class="tdp-actions">
+                  <button type="button" class="tdp-chip" class:on={shotMenu === m.menu} on:click={() => showShot(m.menu)}>🖼 {shotMenu === m.menu ? 'ซ่อนภาพ' : 'ภาพหน้าจอ'}</button>
+                  {#if m.rows_found}
+                    <button type="button" class="tdp-chip" class:on={openPool === m.menu} on:click={() => togglePool(m.menu)} disabled={poolLoading === m.menu}>
+                      📋 {poolLoading === m.menu ? 'กำลังโหลด...' : openPool === m.menu ? 'ซ่อนข้อมูล' : 'ดูข้อมูล'}</button>
+                    <button type="button" class="tdp-chip" class:on={rulesMenu === m.menu} on:click={() => editRules(m)}>⚙ {rulesMenu === m.menu ? 'ปิดกฎ' : `กฎคัดแถว${m.rules?.length ? ` (${m.rules.length})` : ''}`}</button>
+                  {/if}
+                </div>
               {/if}
             </td>
           </tr>
           {#if rulesMenu === m.menu}
-            <tr><td colspan="6">
+            <tr class="tdp-detail"><td colspan="6">
               <div class="tdp-rules">
                 <div class="tdp-dim">ใช้เฉพาะแถวที่ผ่าน<b>ทุก</b>กฎ เช่น วันที่เรือเข้า/ออกไม่เก่ากว่า 48 ชั่วโมง, สถานะเท่ากับ Draft, ท่าปลายทางไม่เท่ากับ THBKK</div>
                 {#each ruleDraft as r, i}
@@ -358,7 +382,7 @@
                 {/each}
                 <div class="tdp-bar">
                   <button type="button" class="tdp-link" on:click={() => addRule(m)}>+ เพิ่มกฎ</button>
-                  <button type="button" class="btn-primary-action" on:click={() => saveRules(m.menu)} disabled={savingRules}>
+                  <button type="button" class="tdp-btn" on:click={() => saveRules(m.menu)} disabled={savingRules}>
                     {savingRules ? 'กำลังบันทึก...' : 'บันทึกกฎ'}
                   </button>
                 </div>
@@ -366,16 +390,24 @@
             </td></tr>
           {/if}
           {#if shotMenu === m.menu && shotUrl}
-            <tr><td colspan="6"><img class="tdp-shot" src={shotUrl} alt="หน้าจอเมนู {m.menu} ตอนค้นหาข้อมูล" /></td></tr>
+            <tr class="tdp-detail"><td colspan="6">
+              <div class="tdp-detail-head"><span>🖼 หน้าจอ <b>{m.menu}</b> ตอนค้นหาข้อมูล</span>
+                <button type="button" class="tdp-chip" on:click={closeShot}>✕ ปิด</button></div>
+              <a href={shotUrl} target="_blank" rel="noopener"><img class="tdp-shot" src={shotUrl} alt="หน้าจอเมนู {m.menu} ตอนค้นหาข้อมูล" /></a>
+            </td></tr>
           {/if}
           {#if openPool === m.menu && pools[m.menu]}
-            <tr><td colspan="6">
+            {@const pool = pools[m.menu]}
+            {@const cols = poolColumns(pool)}
+            <tr class="tdp-detail"><td colspan="6">
+              <div class="tdp-detail-head"><span>📋 ข้อมูลจริงจาก <b>{m.menu}</b> · {pool.rows.length} แถว · {cols.length} คอลัมน์ <span class="tdp-dim">({when(pool.probed_at)})</span></span>
+                <button type="button" class="tdp-chip" on:click={() => (openPool = '')}>✕ ปิด</button></div>
               <div class="tdp-pool">
                 <table>
-                  <thead><tr><th>#</th>{#each pools[m.menu].columns as c}<th>{c}</th>{/each}</tr></thead>
+                  <thead><tr><th>#</th>{#each cols as c}<th>{c}</th>{/each}</tr></thead>
                   <tbody>
-                    {#each pools[m.menu].rows as r, i}
-                      <tr><td>{i + 1}</td>{#each pools[m.menu].columns as c}<td>{r[c] ?? ''}</td>{/each}</tr>
+                    {#each pool.rows as r, i}
+                      <tr><td class="tdp-num">{i + 1}</td>{#each cols as c}<td title={r[c] ?? ''}>{r[c] ?? ''}</td>{/each}</tr>
                     {/each}
                   </tbody>
                 </table>
@@ -385,11 +417,12 @@
         {/each}
       </tbody>
     </table>
+    </div>
 
     <div class="tdp-bar">
-      <button type="button" class="btn-primary-action" on:click={startProbe}
+      <button type="button" class="tdp-btn" on:click={startProbe}
         disabled={probing || starting || !chosenMenus?.size || !creds.has_credentials || !creds.has_base_url}>
-        {#if probing}<div class="spinner-small"></div> กำลังค้นหา {probeJob.phase === 'login' ? '(ล็อกอิน)' : probeJob.phase ? `(${probeJob.phase})` : ''}...
+        {#if probing}<span class="tdp-spin"></span> กำลังค้นหา {probeJob.phase === 'login' ? '(ล็อกอิน)' : probeJob.phase ? `(${probeJob.phase})` : ''}...
         {:else}🔎 ค้นหาข้อมูลจริง {chosenMenus?.size || 0} เมนู{/if}
       </button>
       {#if probeJob?.status === 'error'}<span class="tdp-bad">✕ {probeJob.error}</span>{/if}
@@ -420,7 +453,7 @@
         </table>
       </div>
       <div class="tdp-bar">
-        <button type="button" class="btn-primary-action" on:click={applySuggestions} disabled={applying || !pickedSugg?.size}>
+        <button type="button" class="tdp-btn" on:click={applySuggestions} disabled={applying || !pickedSugg?.size}>
           {applying ? 'กำลังบันทึก...' : `✓ ใช้ข้อมูลที่เลือก (${pickedSugg?.size || 0} ข้อ)`}
         </button>
         <span class="tdp-dim">ค่าเดิมจะถูกเก็บไว้ในหมายเหตุของสถานะ และแก้กลับได้ที่การ์ด</span>
@@ -445,7 +478,7 @@
     <div class="tdp-bar">
       <input type="file" multiple bind:this={fileInput} on:change={uploadFiles} hidden
         accept=".xlsx,.xls,.csv,.txt,.pdf,.xml,.edi,.json,.zip,.doc,.docx,.png,.jpg,.jpeg" />
-      <button type="button" class="btn-primary-action" on:click={() => fileInput.click()} disabled={uploading}>
+      <button type="button" class="tdp-btn" on:click={() => fileInput.click()} disabled={uploading}>
         {uploading ? 'กำลังอัปโหลด...' : '⬆️ อัปโหลดไฟล์ทดสอบ'}
       </button>
       <span class="tdp-dim">ไม่เกิน 10 MB ต่อไฟล์ · ชื่อไฟล์ต้องตรงกับที่เขียนใน Test Data</span>
@@ -489,7 +522,7 @@
             <textarea rows="3" bind:value={recipe.overridesText} placeholder={'Port of Discharge: THBKK — กรุงเทพ\nShipper Name: SPECTRA QA SHIPPER CO., LTD.'}></textarea>
           </label>
           <div class="tdp-bar">
-            <button type="button" class="btn-primary-action" on:click={makeFile} disabled={making || !recipe.name}>
+            <button type="button" class="tdp-btn" on:click={makeFile} disabled={making || !recipe.name}>
               {making ? 'กำลังสร้าง...' : '🧪 สร้างไฟล์ทดสอบ'}
             </button>
           </div>
@@ -518,49 +551,86 @@
 </div>
 
 <style>
-  .tdp { border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 12px; padding: 12px 14px; margin: 12px 0; background: rgba(15, 23, 42, 0.55); }
+  .tdp { border: 1px solid rgba(99, 102, 241, 0.35); border-radius: 14px; padding: 14px 16px; margin: 12px 0;
+    background: linear-gradient(180deg, rgba(30, 41, 59, 0.7), rgba(15, 23, 42, 0.7)); box-shadow: 0 8px 24px rgba(2, 6, 23, 0.35); }
   .tdp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .tdp-tabs { display: flex; gap: 6px; }
-  .tdp-tabs button { background: transparent; border: 1px solid rgba(148, 163, 184, 0.3); color: #cbd5e1; border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
-  .tdp-tabs button.active { background: rgba(99, 102, 241, 0.2); border-color: rgba(99, 102, 241, 0.6); color: #e0e7ff; }
-  .tdp-count { margin-left: 4px; font-size: 11px; background: rgba(99, 102, 241, 0.35); border-radius: 99px; padding: 0 7px; }
-  .tdp-close { background: none; border: none; color: #94a3b8; font-size: 16px; cursor: pointer; }
-  .tdp-desc { font-size: 12.5px; color: #94a3b8; margin: 10px 0; line-height: 1.55; }
+  .tdp-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tdp-tabs button { background: transparent; border: 1px solid rgba(148, 163, 184, 0.3); color: #cbd5e1; border-radius: 9px; padding: 7px 14px; cursor: pointer; font-size: 13px; transition: background .15s, border-color .15s; }
+  .tdp-tabs button:hover { border-color: rgba(129, 140, 248, 0.6); }
+  .tdp-tabs button.active { background: rgba(99, 102, 241, 0.22); border-color: rgba(129, 140, 248, 0.7); color: #e0e7ff; font-weight: 600; }
+  .tdp-count { margin-left: 4px; font-size: 11px; background: rgba(99, 102, 241, 0.4); border-radius: 99px; padding: 1px 8px; }
+  .tdp-close { background: none; border: 1px solid transparent; color: #94a3b8; font-size: 15px; cursor: pointer; border-radius: 8px; width: 30px; height: 30px; }
+  .tdp-close:hover { border-color: rgba(148, 163, 184, 0.35); color: #e2e8f0; }
+  .tdp-desc { font-size: 12.5px; color: #a3b0c2; margin: 12px 0; line-height: 1.6; }
   .tdp-warn { background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4); color: #fde68a; border-radius: 8px; padding: 8px 10px; font-size: 12.5px; margin-bottom: 8px; }
-  .tdp-meta { font-size: 12px; color: #94a3b8; margin-bottom: 6px; }
+  .tdp-meta { font-size: 12px; color: #a3b0c2; margin-bottom: 8px; }
+  .tdp-meta code { color: #c7d2fe; }
+
+  /* Menu table: fixed columns so an opened detail row (data, screenshot) scrolls inside instead of widening the panel */
+  .tdp-scroll { overflow-x: auto; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px; }
   .tdp-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  .tdp-table th { text-align: left; color: #94a3b8; font-weight: 600; padding: 5px 6px; border-bottom: 1px solid rgba(148, 163, 184, 0.2); }
-  .tdp-table td { padding: 5px 6px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); color: #e2e8f0; vertical-align: top; }
-  .tdp-path { font-size: 12px; color: #a5b4fc; }
-  .tdp-dim { color: #64748b; font-size: 12px; }
-  .tdp-need { color: #fbbf24; font-weight: 600; }
-  .tdp-ok { color: #4ade80; } .tdp-bad { color: #f87171; font-size: 12px; } .tdp-run { color: #22d3ee; }
-  .tdp-actions { white-space: nowrap; }
+  .tdp-menus { table-layout: fixed; min-width: 760px; }
+  .tdp-menus .c-check { width: 36px; } .tdp-menus .c-menu { width: 22%; } .tdp-menus .c-need { width: 92px; }
+  .tdp-menus .c-result { width: 150px; } .tdp-menus .c-actions { width: 190px; }
+  .tdp-table th { text-align: left; color: #94a3b8; font-weight: 600; font-size: 11.5px; letter-spacing: .02em; padding: 9px 8px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.2); background: rgba(15, 23, 42, 0.6); white-space: nowrap; }
+  .tdp-table td { padding: 9px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); color: #e2e8f0; vertical-align: top; overflow-wrap: anywhere; }
+  .tdp-menus > tbody > tr:not(.tdp-detail):hover { background: rgba(99, 102, 241, 0.06); }
+  .tdp-menus tr.chosen td:first-child { box-shadow: inset 3px 0 0 #818cf8; }
+  .tdp-menus input[type=checkbox] { width: 15px; height: 15px; accent-color: #6366f1; cursor: pointer; }
+  .tdp-center { text-align: center !important; }
+  .tdp-path { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 12px; }
+  .tdp-crumb { color: #94a3b8; } .tdp-crumb.last { color: #c7d2fe; font-weight: 600; }
+  .tdp-sep { color: #475569; }
+  .tdp-dim { color: #8391a7; font-size: 12px; }
+  .tdp-need { display: inline-block; color: #fbbf24; font-weight: 600; background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 99px; padding: 1px 9px; font-size: 11.5px; }
+  .tdp-ok { color: #4ade80; font-weight: 600; } .tdp-bad { color: #f87171; font-size: 12px; } .tdp-run { color: #22d3ee; }
+  .tdp-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+  .tdp-chip { background: rgba(148, 163, 184, 0.08); border: 1px solid rgba(148, 163, 184, 0.3); color: #cbd5e1; border-radius: 7px;
+    padding: 3px 9px; font-size: 11.5px; cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, color .15s; }
+  .tdp-chip:hover:not(:disabled) { border-color: rgba(129, 140, 248, 0.7); color: #e0e7ff; }
+  .tdp-chip.on { background: rgba(99, 102, 241, 0.25); border-color: rgba(129, 140, 248, 0.8); color: #e0e7ff; }
+  .tdp-chip:disabled { opacity: .6; cursor: wait; }
   .tdp-link { background: none; border: none; color: #93c5fd; cursor: pointer; font-size: 12px; text-decoration: underline; padding: 0 4px; }
   .tdp-link.danger { color: #fca5a5; }
-  .tdp-shot { max-width: 100%; max-height: 420px; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.25); }
-  .tdp-pool { max-height: 260px; overflow: auto; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 8px; }
+
+  .tdp-detail > td { background: rgba(2, 6, 23, 0.35); }
+  .tdp-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12.5px; color: #cbd5e1; }
+  .tdp-shot { display: block; max-width: 100%; max-height: 460px; border-radius: 8px; border: 1px solid rgba(148, 163, 184, 0.25); cursor: zoom-in; }
+  .tdp-pool { max-height: 300px; overflow: auto; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 8px; }
   .tdp-pool table { border-collapse: collapse; font-size: 11.5px; width: max-content; min-width: 100%; }
-  .tdp-pool th, .tdp-pool td { padding: 4px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); white-space: nowrap; text-align: left; }
-  .tdp-pool th { position: sticky; top: 0; background: #0f172a; color: #94a3b8; }
-  .tdp-bar { display: flex; align-items: center; gap: 10px; margin: 10px 0; flex-wrap: wrap; }
-  .tdp-sub { margin: 14px 0 6px; font-size: 13px; color: #f8fafc; }
-  .tdp-sugg { max-height: 320px; overflow: auto; }
+  .tdp-pool th, .tdp-pool td { padding: 5px 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.12); white-space: nowrap; text-align: left; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  .tdp-pool th { position: sticky; top: 0; z-index: 1; background: #111a2e; color: #a3b0c2; font-weight: 600; }
+  .tdp-pool tbody tr:nth-child(even) td { background: rgba(148, 163, 184, 0.04); }
+  .tdp-pool tbody tr:hover td { background: rgba(99, 102, 241, 0.1); }
+  .tdp-num { color: #64748b; text-align: right !important; }
+
+  .tdp-bar { display: flex; align-items: center; gap: 10px; margin: 12px 0; flex-wrap: wrap; }
+  .tdp-btn { display: inline-flex; align-items: center; gap: 7px; background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #fff; border: none;
+    border-radius: 9px; padding: 8px 16px; font-size: 13px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(99, 102, 241, 0.35);
+    transition: transform .12s, box-shadow .12s, opacity .12s; }
+  .tdp-btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(99, 102, 241, 0.45); }
+  .tdp-btn:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+  .tdp-spin { width: 13px; height: 13px; border: 2px solid rgba(255, 255, 255, 0.35); border-top-color: #fff; border-radius: 50%; animation: tdp-spin .8s linear infinite; }
+  @keyframes tdp-spin { to { transform: rotate(360deg); } }
+  .tdp-sub { margin: 18px 0 8px; font-size: 13.5px; color: #f8fafc; }
+  .tdp-sugg { max-height: 320px; overflow: auto; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px; }
   .tdp-old { color: #94a3b8; text-decoration: line-through; }
   .tdp-new { color: #bbf7d0; }
   .tdp-files { list-style: none; padding: 0; margin: 0; font-size: 12.5px; }
-  .tdp-files li { display: flex; align-items: center; gap: 8px; padding: 3px 0; color: #fbbf24; }
+  .tdp-files li { display: flex; align-items: center; gap: 8px; padding: 4px 0; color: #fbbf24; flex-wrap: wrap; }
   .tdp-files li.have { color: #4ade80; }
   .tdp-files code { color: #e2e8f0; }
   .tdp-rulecount { font-size: 11.5px; color: #a5b4fc; }
   .tdp-rulecount.none { color: #f87171; }
-  .tdp-rules { border: 1px dashed rgba(99, 102, 241, 0.4); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .tdp-rules { border: 1px dashed rgba(99, 102, 241, 0.45); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
   .tdp-rule { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .tdp-rule select, .tdp-rule input, .tdp-recipe select, .tdp-recipe input, .tdp-recipe textarea {
-    background: #0f172a; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 6px; padding: 4px 6px; font-size: 12.5px; }
+    background: #0f172a; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.35); border-radius: 6px; padding: 5px 8px; font-size: 12.5px; }
+  .tdp-rule select:focus, .tdp-rule input:focus, .tdp-recipe select:focus, .tdp-recipe input:focus, .tdp-recipe textarea:focus { outline: none; border-color: #818cf8; }
   .tdp-recipe { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: flex-end; font-size: 12.5px; color: #cbd5e1; margin-bottom: 8px; }
   .tdp-recipe label { display: flex; flex-direction: column; gap: 3px; }
   .tdp-recipe label.wide { flex-basis: 100%; }
-  .tdp-recipe textarea { width: 100%; font-family: inherit; }
+  .tdp-recipe textarea { width: 100%; font-family: inherit; box-sizing: border-box; }
   .tdp-recipe > .tdp-dim, .tdp-recipe > .tdp-bar { flex-basis: 100%; }
 </style>
