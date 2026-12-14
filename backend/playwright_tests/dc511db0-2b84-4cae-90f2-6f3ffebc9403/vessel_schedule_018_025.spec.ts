@@ -4,6 +4,10 @@ import {
   openVsed, rows, settle, colTexts, hoursLeft, CHIPS, chipCount, clickChip, totalItems, createVsedDraft, saveVsed, vsedUrl,
 } from './vsed_helpers';
 import { gotoRetry } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — closing filter (≤ 12 ชม.) and colours (FR-VS-03), status cards (FR-VS-04)
 

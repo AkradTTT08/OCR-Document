@@ -2,6 +2,10 @@ import { test, expect, Page } from '@playwright/test';
 import {
   openAdd, createClisDraft, goStep, addContainer, containerPopup, containerRows, messages, containerNo, settle, selectIn,
 } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Container List (CLIS) — add page (FR-CL-03) and the รายการตู้สินค้า step (FR-CL-04), on our own Drafts
 

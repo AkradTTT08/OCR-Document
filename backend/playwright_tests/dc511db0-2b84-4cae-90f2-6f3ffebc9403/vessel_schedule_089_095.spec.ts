@@ -1,5 +1,9 @@
 import { test, expect, Page, Locator } from '@playwright/test';
 import { openVsed, rows, settle, clickChip, rowItem, blockWrites, colTexts, colIndex } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — Cancel (FR-VS-14), permissions and the Cargo mark (FR-VS-15).
 // Cancelling belongs to other testers' vessels: every write request is stopped in the browser.

@@ -182,8 +182,10 @@ def _iso_containers(prefix: str, rows: int) -> list:
 
 
 def generate(data: bytes, variant: str, rows: int = 2, prefix: str = "SQA", column: str = "",
-             overrides: Optional[dict] = None, keep_children: bool = False) -> tuple:
-    """Make one test file from the template. Returns (xlsx bytes, keys used, column changed)."""
+             overrides: Optional[dict] = None, keep_children: bool = False, clear_hint: bool = False) -> tuple:
+    """Make one test file from the template. Returns (xlsx bytes, keys used, column changed).
+
+    clear_hint empties the template's description row under the headings: some screens read it as data."""
     import openpyxl
     if variant not in VARIANTS:
         raise ValueError("ไม่รู้จักชนิดไฟล์ " + str(variant))
@@ -230,6 +232,12 @@ def generate(data: bytes, variant: str, rows: int = 2, prefix: str = "SQA", colu
     elif variant == "invalid":
         recs[0][column] = "ABC"
     write_rows(main, recs)
+    if clear_hint:
+        for sheet in [main] + [by_name[c] for c in layout["children"]]:
+            if sheet.get("hint_row"):
+                ws = wb[sheet["name"]]
+                for c in range(1, len(sheet["columns"]) + 1):
+                    ws.cell(row=sheet["hint_row"], column=c).value = None
     for child in layout["children"]:
         sheet = by_name[child]
         if variant == "duplicate_child":
@@ -287,7 +295,7 @@ def clean_recipe(r: dict) -> dict:
             "rows": max(1, min(int(r.get("rows") or 2), MAX_ROWS)),
             "prefix": re.sub(r"[^A-Za-z0-9]", "", str(r.get("prefix") or "SQA"))[:6] or "SQA",
             "column": str(r.get("column") or "")[:120], "overrides": overrides,
-            "keep_children": bool(r.get("keep_children"))}
+            "keep_children": bool(r.get("keep_children")), "clear_hint": bool(r.get("clear_hint"))}
 
 
 def _make(project_id: str, recipe: dict) -> dict:
@@ -295,7 +303,7 @@ def _make(project_id: str, recipe: dict) -> dict:
     with open(os.path.join(_files_dir(project_id), recipe["template"]), "rb") as fh:
         data = fh.read()
     body, keys, column = generate(data, recipe["variant"], recipe["rows"], recipe["prefix"], recipe["column"],
-                                  recipe["overrides"], recipe["keep_children"])
+                                  recipe["overrides"], recipe["keep_children"], recipe.get("clear_hint", False))
     save_test_file(project_id, recipe["name"], body)
     return {**recipe, "column": column, "last_keys": keys, "made_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 

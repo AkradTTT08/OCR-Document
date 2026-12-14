@@ -1,6 +1,10 @@
 import { test, expect, Page } from '@playwright/test';
 import { login } from './spectra_auth';
 import { createVsedDraft, vsedUrl, gotoRetry, settle, selectIn, saveVsed, fillVessel, rows, clickChip, rowItem, dismissAlert } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — ข้อมูลเรือ (FR-VS-07) and สรุป (FR-VS-08)
 

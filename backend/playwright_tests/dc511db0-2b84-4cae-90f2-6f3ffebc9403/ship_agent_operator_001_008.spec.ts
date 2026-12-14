@@ -1,5 +1,9 @@
 import { test, expect, Page } from '@playwright/test';
 import { openSaop, rows, settle, cellTexts, openColumnFilter, messages, totalItems, headerCell } from './saop_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Ship Agent Operator (SAOPER) — list columns, search and filters (FR-SA-01), against the real screens
 

@@ -2,9 +2,13 @@ import { test, expect, Page } from '@playwright/test';
 import {
   openClis, clickChip, rows, settle, rowItem, rowMenuItems, closeMenu, readyClis, clisRow, openTimeline, goStep, createClisDraft,
   chooseImportFile, checkImport, finishImport, containerRows, containerPopup, selectIn, blockWrites, openAdd, pickShipAgent, saveClis,
-  refOnPage, sendClis, skipIfNoAnswer, filterColumn,
+  refOnPage, sendClis, skipIfNoAnswer, filterColumn, addContainer,
 } from './clis_helpers';
 import { note, flat, blocked, OTHERS, clisManualVessel, mmanToAccept } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // End-to-end flows of Container List (CLIS) and the start of Master Sea Cargo Manifest, on the real Sea screens.
 
@@ -53,6 +57,11 @@ test.describe('E2E — Container List', () => {
     await expect(page).toHaveURL(/\/mgt\/edit\//, { timeout: 30000 });
     const ref = await refOnPage(page);
     expect(ref).toMatch(/^DF-CLIS\d{12}$/);
+    // a Draft without containers has no ส่งข้อมูล: add one container and save
+    await goStep(page, 'รายการตู้สินค้า');
+    const cont = await addContainer(page);
+    await saveClis(page);
+    note(`${ref}: ตู้ ${cont}`);
     await openClis(page);
     const r = await sendClis(page, await clisRow(page, ref));
     note(`ส่ง ${ref} → ${r.recipients.join(', ')} · ${r.ok ? 'สำเร็จ' : r.error || r.message}`);

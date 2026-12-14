@@ -4,6 +4,10 @@ import {
   filterColumn, colTexts, hoursLeft, pickDate, rowMenuItems, closeMenu, gotoRetry, vsedUrl, search, dismissAlert,
 } from './vsed_helpers';
 import { note, flat, sendRowOrBlock, peekCancel, timelineOf, ownOrFirst, blocked, OTHERS, vsedToAccept } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // End-to-end flows of Vessel Schedule (VSED) on the real Sea screens, with our own Draft vessels.
 

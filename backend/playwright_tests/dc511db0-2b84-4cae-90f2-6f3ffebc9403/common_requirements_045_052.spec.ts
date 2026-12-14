@@ -4,6 +4,10 @@ import { gotoRetry, vsedUrl, settle, rows, pickDate } from './vsed_helpers';
 import { readySaop, goStep as saopStep, saveSaop, operatorRows, refOnPage as saopRef, openSaop, saopRow, rowItem as saopItem } from './saop_helpers';
 import { openClis, openAdd as clisAdd, rowItem as clisItem, goStep as clisStep, clickChip } from './clis_helpers';
 import { openList as openMman, findRow, rowDownload, readDownload, pdfText } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Common requirements — saving and reading documents (IF-07) and the Timeline API (IF-08), on the real Sea screens
 

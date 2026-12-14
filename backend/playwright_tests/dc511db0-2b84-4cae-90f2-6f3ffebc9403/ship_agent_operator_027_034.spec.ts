@@ -3,6 +3,10 @@ import {
   readySaop, emptySaop, goStep, openAdd, fetchRcn, validateSaop, download, settle, operatorRows, operatorTotals,
 } from './saop_helpers';
 import { openVsed, clickChip as vsedChip, rows as vsedRows } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Ship Agent Operator (SAOPER) — สรุป (FR-SA-05) and ตรวจสอบความถูกต้อง / XML (FR-SA-06), on our own Drafts
 

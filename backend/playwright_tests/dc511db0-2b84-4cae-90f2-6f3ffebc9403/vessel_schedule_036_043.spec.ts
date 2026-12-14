@@ -1,6 +1,10 @@
 import { test, expect, Page } from '@playwright/test';
 import { td } from './spectra_auth';
 import { openVsed, rows, settle, clickChip, rowMenuItems, closeMenu, createVsedDraft, vsedUrl, gotoRetry } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — row menu (FR-VS-05), calendar view (FR-VS-06), add/save (FR-VS-07)
 

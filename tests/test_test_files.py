@@ -99,6 +99,14 @@ class GenerateTests(unittest.TestCase):
         self.assertEqual(row[1], "THLCH — แหลมฉบัง")
         self.assertIsNone(row[4])
 
+    def test_clear_hint_empties_the_description_row(self):
+        kept, _, _ = tf.generate(template_bytes(), "valid", rows=1)
+        cleared, _, _ = tf.generate(template_bytes(), "valid", rows=1, clear_hint=True)
+        self.assertTrue(any(sheet_rows(kept, "2_BillOfLading", start=5, n=1)[0]))
+        self.assertFalse(any(sheet_rows(cleared, "2_BillOfLading", start=5, n=1)[0]))
+        self.assertEqual(sheet_rows(kept, "2_BillOfLading")[0][1:], sheet_rows(cleared, "2_BillOfLading")[0][1:])  # keys are always new
+        self.assertTrue(tf.clean_recipe({"name": "a.xlsx", "template": "t.xlsx", "clear_hint": 1})["clear_hint"])
+
     def test_missing_and_invalid(self):
         data, _, col = tf.generate(template_bytes(), "missing", rows=2)
         self.assertEqual(col, "Shipper Name")

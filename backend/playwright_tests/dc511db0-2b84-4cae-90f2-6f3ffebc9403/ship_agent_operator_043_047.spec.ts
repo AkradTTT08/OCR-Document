@@ -2,6 +2,10 @@ import { test, expect, Page } from '@playwright/test';
 import {
   openSaop, clickChip, rows, rowItem, goStep, settle, blockWrites, openTimeline, rowMenuItems, closeMenu, openMenu,
 } from './saop_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Ship Agent Operator (SAOPER) — Cancel (CANMAN) and item-level answers (FR-SA-08).
 // Cancel is only opened on other testers' Accept documents with every write blocked; nothing is confirmed.

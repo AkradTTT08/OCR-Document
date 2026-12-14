@@ -6,6 +6,10 @@ import {
   containerRows, download, messages, xlsxText,
 } from './clis_helpers';
 import { openList as openMman, findRow, rowDownload, readDownload, rowMenuItems as mmanMenu, closeMenu as mmanClose } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Common requirements — Timeline API (IF-08), Excel import (IF-09) and reports (IF-10), on the real Sea screens
 

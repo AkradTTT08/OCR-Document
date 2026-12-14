@@ -4,6 +4,10 @@ import {
   openVsed, clickChip, rows, settle, rowMenuItems, closeMenu, openMenu, blockWrites, createVsedDraft, openOwnDraft, downloadXml, xmlProblems,
   gotoRetry, vsedUrl,
 } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Common requirements — cancelling (IF-03), XML files (IF-04) and Master Data (IF-05), on the real VSED screens
 

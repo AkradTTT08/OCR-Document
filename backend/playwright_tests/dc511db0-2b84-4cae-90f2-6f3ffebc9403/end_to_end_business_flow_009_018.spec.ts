@@ -5,6 +5,10 @@ import {
   cellTexts, openColumnFilter, timelineDates, MAIN_RCN, saopRow,
 } from './saop_helpers';
 import { note, flat, peekCancel, ownOrFirst, blocked, OTHERS, saopToAccept, OWN_SAOP } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // End-to-end flows of Vessel Schedule (closing, cancel) and Ship Agent Operator (SAOPER) on the real Sea screens.
 

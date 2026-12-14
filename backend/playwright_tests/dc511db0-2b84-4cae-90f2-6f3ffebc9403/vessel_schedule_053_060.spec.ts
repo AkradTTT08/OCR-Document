@@ -1,6 +1,10 @@
 import { test, expect, Page } from '@playwright/test';
 import { login } from './spectra_auth';
 import { createVsedDraft, vsedUrl, gotoRetry, settle, saveVsed, fillVessel, validateVsed, fieldCounter } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — MGT page checks and validation (FR-VS-08, FR-VS-09)
 

@@ -3,6 +3,10 @@ import { login } from './spectra_auth';
 import { createVsedDraft, openOwnDraft, downloadXml, gotoRetry, vsedUrl, rows, fillVessel, saveVsed } from './vsed_helpers';
 import { pdfText } from './mman_helpers';
 import { note, blocked, clisPdf } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Non-functional requirements — PDF reports (NFR-07), environment safety (NFR-08), response times (NFR-09), on the real Sea screens.
 

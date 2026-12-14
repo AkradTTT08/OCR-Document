@@ -3,6 +3,10 @@ import { sendData, skipIfHubDown } from './mman_helpers';
 import {
   createVsedDraft, downloadXml, xmlProblems, openVsed, rows, vsedUrl, gotoRetry, openOwnDraft, openRowTimeline, settle, login, search,
 } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — XML (FR-VS-11) and sending (FR-VS-12)
 

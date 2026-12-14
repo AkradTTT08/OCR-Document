@@ -2,6 +2,10 @@ import { test, expect, Page } from '@playwright/test';
 import { login } from './spectra_auth';
 import { openVsed, rows, settle, gotoRetry, vsedUrl, rowMenuItems, closeMenu, createVsedDraft, openOwnDraft } from './vsed_helpers';
 import { createDraft as mmanDraft, goStep as mmanStep, modal as mmanModal } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Common requirements — Master Data (IF-05) and table / customer APIs (IF-06), on the real Sea screens
 

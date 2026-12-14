@@ -4,6 +4,10 @@ import {
   openList, rowAction, rowDownload, readDownload, goStep, createDraft, importFile, saveMgt, findRow, btn,
   alertBox, settle, blNos, readyDraft, sendData, sendByRef,
 } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 const RCN_IN = '23691203100000015';
 const file = (name: string) => `${__dirname}/test-files/${name}`;

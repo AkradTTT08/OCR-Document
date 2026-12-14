@@ -3,6 +3,10 @@ import {
   createClisDraft, goStep, addContainer, settle, chooseImportFile, checkImport, finishImport, containerRows, importDialog,
   messages, tickContainers, openBatch, batchDialog, batchField, openClis, clickChip, rows, rowItem, blockWrites, readyClis,
 } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Container List (CLIS) — Import Excel checks (FR-CL-06), Batch Update (FR-CL-07), Cancel (FR-CL-08)
 

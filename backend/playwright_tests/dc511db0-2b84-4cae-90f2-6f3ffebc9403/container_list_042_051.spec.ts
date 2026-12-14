@@ -3,6 +3,10 @@ import {
   settle, goStep, openClis, clickChip, rows, rowItem, blockWrites, openTimeline, chipCount, readyClis, clisRow, download,
   rowMenuItems, closeMenu,
 } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Container List (CLIS) — Cancel (FR-CL-08), Timeline (FR-CL-09), XML from the list (FR-CL-10)
 // Cancel is only ever opened on other testers' Accept documents with every write blocked; nothing is confirmed.

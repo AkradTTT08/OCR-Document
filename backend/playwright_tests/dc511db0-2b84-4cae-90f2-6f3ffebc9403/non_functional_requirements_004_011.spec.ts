@@ -3,6 +3,10 @@ import { createVsedDraft, openOwnDraft, downloadXml, openVsed, colTexts, saveVse
 import { createClisDraft, goStep, addContainer, containerRows } from './clis_helpers';
 import { openList as openMman } from './mman_helpers';
 import { note, blocked } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Non-functional requirements — data formats (NFR-02) and access control (NFR-03), on the real Sea screens.
 
@@ -13,7 +17,7 @@ function xmlDates(xml: string) {
 
 /** A request the MMAN list makes, replayed from a context that has no sign-in. */
 async function mmanApiWithoutSignIn(page: import('@playwright/test').Page) {
-  const reqP = page.waitForRequest(r => /\/api\/.*(manifest|mscm|master)/i.test(r.url()) && ['fetch', 'xhr'].includes(r.resourceType()), { timeout: 30000 });
+  const reqP = page.waitForRequest(r => /\/api\/v1\/manifest\/sea-manifest\//i.test(r.url()) && ['fetch', 'xhr'].includes(r.resourceType()), { timeout: 30000 });
   await openMman(page, 'inbound');
   const req = await reqP;
   const anon = await pwRequest.newContext();

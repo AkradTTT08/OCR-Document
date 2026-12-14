@@ -4,6 +4,10 @@ import { createClisDraft, goStep, chooseImportFile, checkImport, finishImport, c
 import { createVsedDraft, openOwnDraft, rowItem as vsedItem, gotoRetry, vsedUrl, search } from './vsed_helpers';
 import { createDraft, goStep as mmanStep, importFile, saveMgt } from './mman_helpers';
 import { note, blocked, clisPdf } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Non-functional requirements — data integrity of imports and sends (NFR-06), PDF reports (NFR-07), on the real Sea screens.
 

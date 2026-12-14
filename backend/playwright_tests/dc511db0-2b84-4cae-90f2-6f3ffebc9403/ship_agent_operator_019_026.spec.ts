@@ -3,6 +3,10 @@ import {
   openAdd, saveSaop, messages, readySaop, goStep, fillOperator, addOperator, operatorPopup, rows, settle,
   download, dismissAlert, operatorRows as operatorLines, rowMenuItems, openMenu, alertBox,
 } from './saop_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Ship Agent Operator (SAOPER) — mandatory fields, tax numbers (FR-SA-03), Container Operator modal (FR-SA-04), summary (FR-SA-05)
 

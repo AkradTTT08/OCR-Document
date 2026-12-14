@@ -5,6 +5,10 @@ import {
   saveMgt, batchDeleteBL, isoContainer, listRowOfRef, listUrl, RCN_OUT, OUT_BL, findRow,
   expectClisContainerLocked,
 } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 const RCN_IN = '23691203100000015';
 const blCountInList = async (row: any, ref: string) => Number(((await row.innerText()).match(new RegExp(ref + '\\s+(\\d+)')) || [])[1]);

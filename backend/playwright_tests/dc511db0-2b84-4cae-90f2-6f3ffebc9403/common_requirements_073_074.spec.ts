@@ -1,6 +1,10 @@
 import { test, expect } from '@playwright/test';
 import { readySaop, goStep, fillOperator, operatorPopup, messages, settle } from './saop_helpers';
 import { createClisDraft, goStep as clisStep, importDialog, download, xlsxText } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Common requirements — review items OI-08 / OI-10 (FR-RM-12), on the real Sea screens
 

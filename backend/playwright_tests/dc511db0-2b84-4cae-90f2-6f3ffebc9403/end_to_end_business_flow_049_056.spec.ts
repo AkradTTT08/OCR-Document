@@ -3,6 +3,10 @@ import { openClis, clickChip as clisChip, rows, settle, rowMenuItems, closeMenu,
   finishImport, containerRows, clisRow, sendClis, skipIfNoAnswer, search } from './clis_helpers';
 import { openSaop, clickChip as saopChip, readySaop } from './saop_helpers';
 import { note, blocked, OTHERS, vsedToAccept, saopToAccept, mmanToAccept, peekMmanCancel, cancelRefs, ownOrFirst, OWN_SAOP } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // End-to-end flows across VSED → SAOPER → CLIS → MMAN and reports, on the real Sea screens.
 

@@ -1,5 +1,9 @@
 import { test, expect, Page } from '@playwright/test';
 import { openVsed, rows, CHIPS, chipCount, clickChip, totalItems, rowMenuItems, closeMenu, search, colTexts, filterColumn } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — card counts (FR-VS-04) and the row menu per status (FR-VS-05)
 

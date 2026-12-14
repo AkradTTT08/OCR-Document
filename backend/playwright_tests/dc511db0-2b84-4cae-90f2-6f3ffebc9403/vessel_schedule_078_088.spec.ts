@@ -3,6 +3,10 @@ import {
   createVsedDraft, openOwnDraft, openVsed, rows, settle, clickChip, rowMenuItems, closeMenu, rowItem, blockWrites, colTexts,
   hoursLeft, openRowTimeline, downloadXml, xmlProblems, alertBox,
 } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — Ezybus down (FR-VS-12), Closed Vessel (FR-VS-13), Cancel (FR-VS-14).
 // Closing or cancelling a real vessel belongs to other testers: those steps run with every write

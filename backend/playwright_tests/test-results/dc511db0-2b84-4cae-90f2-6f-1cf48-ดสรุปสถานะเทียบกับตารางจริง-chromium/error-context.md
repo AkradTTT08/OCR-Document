@@ -1,0 +1,1412 @@
+# Instructions
+
+- Following Playwright test failed.
+- Explain why, be concise, respect Playwright best practices.
+- Provide a snippet of code with the fix, if possible.
+
+# Test info
+
+- Name: dc511db0-2b84-4cae-90f2-6f3ffebc9403\vessel_schedule_026_035.spec.ts >> Vessel Schedule — การ์ดสถานะ และปุ่มจัดการ >> 69E-VSED-028: ตรวจสอบความถูกต้องของจำนวนรายการในการ์ดสรุปสถานะเทียบกับตารางจริง
+- Location: dc511db0-2b84-4cae-90f2-6f3ffebc9403\vessel_schedule_026_035.spec.ts:37:3
+
+# Error details
+
+```
+Error: ผลรวมทุกการ์ด (154) ต้องเท่ากับจำนวนเอกสารทั้งหมด (156)
+
+expect(received).toBe(expected) // Object.is equality
+
+Expected: 156
+Received: 154
+```
+
+# Page snapshot
+
+```yaml
+- generic [ref=f2e1]:
+  - alert [ref=f2e2]
+  - generic [ref=f2e4]:
+    - complementary [ref=f2e6]:
+      - generic [ref=f2e7]:
+        - generic [ref=f2e8]:
+          - generic [ref=f2e9] [cursor=pointer]:
+            - img "logo" [ref=f2e10]
+            - generic [ref=f2e11]: EzySuite
+          - button [ref=f2e12] [cursor=pointer]:
+            - img "menu-fold" [ref=f2e14]
+        - generic [ref=f2e17]: MENU
+        - menu [ref=f2e19]:
+          - menuitem "home Home" [ref=f2e20] [cursor=pointer]:
+            - img "home" [ref=f2e21]
+            - generic [ref=f2e24]: Home
+          - menuitem "System Control System Control" [ref=f2e26] [cursor=pointer]:
+            - img "System Control" [ref=f2e27]
+            - generic [ref=f2e28]: System Control
+          - menuitem "CIS CIS" [ref=f2e30] [cursor=pointer]:
+            - img "CIS" [ref=f2e31]
+            - generic [ref=f2e32]: CIS
+          - menuitem "Master Reference File Master Reference File" [ref=f2e34] [cursor=pointer]:
+            - img "Master Reference File" [ref=f2e35]
+            - generic [ref=f2e36]: Master Reference File
+          - menuitem "Declaration Declaration" [ref=f2e38] [cursor=pointer]:
+            - img "Declaration" [ref=f2e39]
+            - generic [ref=f2e40]: Declaration
+          - menuitem "Smart Tools Smart Tools" [ref=f2e42] [cursor=pointer]:
+            - img "Smart Tools" [ref=f2e43]
+            - generic [ref=f2e44]: Smart Tools
+          - menuitem "Open API Open API" [ref=f2e46] [cursor=pointer]:
+            - img "Open API" [ref=f2e47]
+            - generic [ref=f2e48]: Open API
+          - menuitem "Manifest Manifest" [expanded] [ref=f2e50] [cursor=pointer]:
+            - img "Manifest" [ref=f2e51]
+            - generic [ref=f2e52]: Manifest
+          - menu [ref=f2e54]:
+            - menuitem "• Air Manifest" [ref=f2e55] [cursor=pointer]:
+              - generic: •
+              - generic [ref=f2e56]: Air Manifest
+            - menuitem "• Sea Manifest" [expanded] [ref=f2e58] [cursor=pointer]:
+              - generic: •
+              - generic [ref=f2e59]: Sea Manifest
+            - menu [ref=f2e61]:
+              - menuitem "o Inbound (VSED)" [expanded] [ref=f2e62] [cursor=pointer]:
+                - generic: o
+                - generic [ref=f2e63]: Inbound (VSED)
+              - menu [ref=f2e65]:
+                - menuitem "▪ Vessel Schedule (Inbound)" [ref=f2e66] [cursor=pointer]:
+                  - generic: ▪
+                  - generic [ref=f2e67]: Vessel Schedule (Inbound)
+                - menuitem "▪ Ship Agent Operator (Inbound)" [ref=f2e69] [cursor=pointer]:
+                  - generic: ▪
+                  - generic [ref=f2e70]: Ship Agent Operator (Inbound)
+                - menuitem "▪ Container List (Inbound)" [ref=f2e72] [cursor=pointer]:
+                  - generic: ▪
+                  - generic [ref=f2e73]: Container List (Inbound)
+                - menuitem "▪ Master Sea Cargo Manifest (Inbound)" [ref=f2e75] [cursor=pointer]:
+                  - generic: ▪
+                  - generic [ref=f2e76]: Master Sea Cargo Manifest (Inbound)
+              - menuitem "o Outbound (VSED)" [ref=f2e78] [cursor=pointer]:
+                - generic: o
+                - generic [ref=f2e79]: Outbound (VSED)
+              - menuitem "o Sending Port" [ref=f2e81] [cursor=pointer]:
+                - generic: o
+                - generic [ref=f2e82]: Sending Port
+            - menuitem "• Car Manifest" [ref=f2e84] [cursor=pointer]:
+              - generic: •
+              - generic [ref=f2e85]: Car Manifest
+        - generic [ref=f2e87]: Copyright © 2025 EzySuite by TIFFA EDI Services Co., Ltd. All rights reserved. Version (Click)
+    - generic [ref=f2e89]:
+      - banner [ref=f2e90]:
+        - generic [ref=f2e92]:
+          - generic [ref=f2e97]:
+            - combobox [ref=f2e99]
+            - generic "HECE - Customs Broker -" [ref=f2e100]
+          - generic [ref=f2e101]: AT
+          - strong [ref=f2e105]: Akrad TF
+          - img "logo" [ref=f2e106] [cursor=pointer]
+      - main [ref=f2e107]:
+        - generic [ref=f2e108]:
+          - generic [ref=f2e109]:
+            - generic [ref=f2e110]:
+              - navigation [ref=f2e112]:
+                - list [ref=f2e113]:
+                  - listitem [ref=f2e114]: Manifest
+                  - listitem [aria-hidden] [ref=f2e115]: /
+                  - listitem [ref=f2e116]: Sea Manifest
+                  - listitem [aria-hidden] [ref=f2e117]: /
+                  - listitem [ref=f2e118]: Inbound (VSED)
+                  - listitem [aria-hidden] [ref=f2e119]: /
+                  - listitem [ref=f2e120]: Vessel Schedule (Inbound)
+              - heading "Vessel Schedule (Inbound)" [level=1] [ref=f2e122]
+            - button "plus Add Vessel Schedule" [ref=f2e124] [cursor=pointer]:
+              - img "plus" [ref=f2e125]
+              - generic [ref=f2e129]: Add Vessel Schedule
+          - generic [ref=f2e130]:
+            - region "กลุ่มสถานะ 1" [ref=f2e131]:
+              - generic [ref=f2e132]: Draft / Error / Sent
+              - generic [ref=f2e133]:
+                - 'button "Draft: 63" [ref=f2e134] [cursor=pointer]'
+                - 'button "Error: 15" [ref=f2e138] [cursor=pointer]'
+                - 'button "Sent: 4" [ref=f2e142] [cursor=pointer]'
+            - region "กลุ่มสถานะ 2" [ref=f2e146]:
+              - generic [ref=f2e147]: Pre Arrival Accept / Close Vessel
+              - generic [ref=f2e148]:
+                - 'button "Pre Arrival Accept: 46" [ref=f2e149] [cursor=pointer]'
+                - 'button "Close Vessel: 18" [ref=f2e153] [cursor=pointer]'
+            - region "กลุ่มสถานะ 3" [ref=f2e157]:
+              - generic [ref=f2e158]: Cancel
+              - 'button "Cancel: 8" [active] [ref=f2e160] [cursor=pointer]'
+          - generic [ref=f2e165]:
+            - generic [ref=f2e166]:
+              - generic [ref=f2e167]:
+                - generic [ref=f2e168]:
+                  - img "search" [ref=f2e170]
+                  - textbox "ค้นหาด้วย Vessel Name / Callsign / Voyage No." [ref=f2e173]
+                - button "Search" [ref=f2e174] [cursor=pointer]
+                - button "Clear" [ref=f2e176] [cursor=pointer]
+                - button "field-time ต้องปิดลำเรือ (≤ 12 ชม.)" [ref=f2e178] [cursor=pointer]:
+                  - img "field-time" [ref=f2e180]
+                  - generic [ref=f2e184]: ต้องปิดลำเรือ (≤ 12 ชม.)
+              - generic [ref=f2e185]:
+                - button "table ตาราง" [ref=f2e186] [cursor=pointer]:
+                  - img "table" [ref=f2e188]
+                  - generic [ref=f2e191]: ตาราง
+                - button "calendar ปฏิทิน" [ref=f2e192] [cursor=pointer]:
+                  - img "calendar" [ref=f2e194]
+                  - generic [ref=f2e197]: ปฏิทิน
+            - generic [ref=f2e198]:
+              - generic [ref=f2e199]:
+                - img "table" [ref=f2e200]
+                - text: ตารางรายละเอียด Vessel Schedule
+              - button "filter Filter 17" [ref=f2e205] [cursor=pointer]:
+                - generic [ref=f2e206]:
+                  - generic [ref=f2e207]:
+                    - img "filter" [ref=f2e208]
+                    - text: Filter
+                  - generic [ref=f2e211]: "17"
+            - generic [ref=f2e212]:
+              - generic [ref=f2e214]:
+                - generic [ref=f2e219]:
+                  - table [ref=f2e221]:
+                    - rowgroup [ref=f2e243]:
+                      - row [ref=f2e244]:
+                        - columnheader [ref=f2e245]
+                        - columnheader "ลำดับ" [ref=f2e246]
+                        - columnheader "VESSEL INFORMATION" [ref=f2e247]
+                        - columnheader "REFERENCE" [ref=f2e248]
+                        - columnheader "RESPONSE" [ref=f2e249]
+                        - columnheader "CARGO SUMMARY" [ref=f2e250]
+                        - columnheader "DOCUMENT STATUS" [ref=f2e251]
+                        - columnheader "Create By" [ref=f2e252] [cursor=pointer]:
+                          - generic [ref=f2e253]:
+                            - generic [ref=f2e254]: Create By
+                            - button [ref=f2e265]:
+                              - img "search" [ref=f2e266]
+                        - columnheader "Action" [ref=f2e269]
+                      - row [ref=f2e270]:
+                        - columnheader "Vessel Name/Callsign" [ref=f2e271] [cursor=pointer]:
+                          - generic [ref=f2e272]:
+                            - generic [ref=f2e273]: Vessel Name/Callsign
+                            - button [ref=f2e284]:
+                              - img "search" [ref=f2e285]
+                        - columnheader "Voyage No." [ref=f2e288] [cursor=pointer]:
+                          - generic [ref=f2e289]:
+                            - generic [ref=f2e290]: Voyage No.
+                            - button [ref=f2e301]:
+                              - img "search" [ref=f2e302]
+                        - columnheader "ETA/ATA" [ref=f2e305] [cursor=pointer]:
+                          - generic [ref=f2e306]:
+                            - generic [ref=f2e307]: ETA/ATA
+                            - button [ref=f2e318]:
+                              - img "calendar" [ref=f2e319]
+                        - columnheader "POD" [ref=f2e322] [cursor=pointer]:
+                          - generic [ref=f2e323]:
+                            - generic [ref=f2e324]: POD
+                            - button [ref=f2e335]:
+                              - img "search" [ref=f2e336]
+                        - columnheader "Berth" [ref=f2e339] [cursor=pointer]:
+                          - generic [ref=f2e340]:
+                            - generic [ref=f2e341]: Berth
+                            - button [ref=f2e352]:
+                              - img "search" [ref=f2e353]
+                        - columnheader "RCN No./Reference No." [ref=f2e356] [cursor=pointer]:
+                          - generic [ref=f2e357]:
+                            - generic [ref=f2e358]: RCN No./Reference No.
+                            - button [ref=f2e369]:
+                              - img "search" [ref=f2e370]
+                        - columnheader "Message Function" [ref=f2e373] [cursor=pointer]:
+                          - generic [ref=f2e374]:
+                            - generic [ref=f2e375]: Message Function
+                            - button [ref=f2e386]:
+                              - img "filter" [ref=f2e387]
+                        - columnheader "TCD" [ref=f2e390] [cursor=pointer]:
+                          - generic [ref=f2e391]:
+                            - generic [ref=f2e392]: TCD
+                            - button [ref=f2e403]:
+                              - img "filter" [ref=f2e404]
+                        - columnheader "MD" [ref=f2e407] [cursor=pointer]:
+                          - generic [ref=f2e408]:
+                            - generic [ref=f2e409]: MD
+                            - button [ref=f2e420]:
+                              - img "filter" [ref=f2e421]
+                        - columnheader "Port" [ref=f2e424] [cursor=pointer]:
+                          - generic [ref=f2e425]:
+                            - generic [ref=f2e426]: Port
+                            - button [ref=f2e437]:
+                              - img "filter" [ref=f2e438]
+                        - columnheader "สถานะ" [ref=f2e441] [cursor=pointer]:
+                          - generic [ref=f2e442]:
+                            - generic [ref=f2e443]: สถานะ
+                            - button [ref=f2e454]:
+                              - img "filter" [ref=f2e455]
+                        - columnheader "Cargo" [ref=f2e458] [cursor=pointer]:
+                          - generic [ref=f2e459]:
+                            - generic [ref=f2e460]: Cargo
+                            - button [ref=f2e471]:
+                              - img "filter" [ref=f2e472]
+                        - columnheader "Gross Weight" [ref=f2e475] [cursor=pointer]
+                        - columnheader "SAOPER" [ref=f2e486] [cursor=pointer]
+                        - columnheader "CLIS" [ref=f2e497] [cursor=pointer]
+                        - columnheader "MMAN" [ref=f2e508] [cursor=pointer]
+                  - table [ref=f2e520]:
+                    - rowgroup [ref=f2e542]:
+                      - row [ref=f2e543]:
+                        - cell [ref=f2e544]:
+                          - checkbox [ref=f2e547] [cursor=pointer]
+                        - cell "1" [ref=f2e549]
+                        - cell "SPECTRA QA Q1UPZ SQAQ1UPZ · เรือหรือรถไฟ Container" [ref=f2e550]:
+                          - generic [ref=f2e551]:
+                            - generic [ref=f2e552]: SPECTRA QA Q1UPZ
+                            - generic [ref=f2e553]: SQAQ1UPZ · เรือหรือรถไฟ Container
+                        - cell "QQ1UPZN" [ref=f2e554]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e555]:
+                          - generic [ref=f2e557]:
+                            - generic [ref=f2e558]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e559]
+                        - cell "LCBA0" [ref=f2e560]
+                        - cell "- DF-VS261215000019" [ref=f2e561]:
+                          - generic [ref=f2e562]:
+                            - generic [ref=f2e563]: "-"
+                            - generic [ref=f2e564]: DF-VS261215000019
+                        - cell "2 - Pre Arrival" [ref=f2e565]
+                        - cell [ref=f2e566]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e567] [cursor=pointer]:
+                            - button "Draft" [ref=f2e568]
+                        - cell [ref=f2e571]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e572] [cursor=pointer]:
+                            - button "Draft" [ref=f2e573]
+                        - cell [ref=f2e576]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e577] [cursor=pointer]:
+                            - button "Draft" [ref=f2e578]
+                        - cell "-" [ref=f2e581]
+                        - cell "-" [ref=f2e582]
+                        - cell "5,000.000 KGM" [ref=f2e583]
+                        - cell [ref=f2e584]:
+                          - button "0/0" [ref=f2e586] [cursor=pointer]
+                        - cell [ref=f2e587]:
+                          - button "0/0" [ref=f2e589] [cursor=pointer]
+                        - cell [ref=f2e590]:
+                          - button "0/0" [ref=f2e592] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e593]
+                        - cell [ref=f2e594]:
+                          - img "more" [ref=f2e596] [cursor=pointer]
+                      - row [ref=f2e599]:
+                        - cell [ref=f2e600]:
+                          - checkbox [ref=f2e603] [cursor=pointer]
+                        - cell "2" [ref=f2e605]
+                        - cell "SPECTRA QA Q1UP0 SQAQ1UP0 · เรือหรือรถไฟ Container" [ref=f2e606]:
+                          - generic [ref=f2e607]:
+                            - generic [ref=f2e608]: SPECTRA QA Q1UP0
+                            - generic [ref=f2e609]: SQAQ1UP0 · เรือหรือรถไฟ Container
+                        - cell "QQ1UP0N" [ref=f2e610]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e611]:
+                          - generic [ref=f2e613]:
+                            - generic [ref=f2e614]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e615]
+                        - cell "LCBA0" [ref=f2e616]
+                        - cell "- DF-VS261215000018" [ref=f2e617]:
+                          - generic [ref=f2e618]:
+                            - generic [ref=f2e619]: "-"
+                            - generic [ref=f2e620]: DF-VS261215000018
+                        - cell "2 - Pre Arrival" [ref=f2e621]
+                        - cell [ref=f2e622]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e623] [cursor=pointer]:
+                            - button "Draft" [ref=f2e624]
+                        - cell [ref=f2e627]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e628] [cursor=pointer]:
+                            - button "Draft" [ref=f2e629]
+                        - cell [ref=f2e632]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e633] [cursor=pointer]:
+                            - button "Draft" [ref=f2e634]
+                        - cell "-" [ref=f2e637]
+                        - cell "-" [ref=f2e638]
+                        - cell "5,000.000 KGM" [ref=f2e639]
+                        - cell [ref=f2e640]:
+                          - button "0/0" [ref=f2e642] [cursor=pointer]
+                        - cell [ref=f2e643]:
+                          - button "0/0" [ref=f2e645] [cursor=pointer]
+                        - cell [ref=f2e646]:
+                          - button "0/0" [ref=f2e648] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e649]
+                        - cell [ref=f2e650]:
+                          - img "more" [ref=f2e652] [cursor=pointer]
+                      - row [ref=f2e655]:
+                        - cell [ref=f2e656]
+                        - cell "3" [ref=f2e657]
+                        - cell "MV-TEST-01 MV-TEST-01 · -" [ref=f2e658]:
+                          - generic [ref=f2e659]:
+                            - generic [ref=f2e660]: MV-TEST-01
+                            - generic [ref=f2e661]: MV-TEST-01 · -
+                        - cell "001A" [ref=f2e662]
+                        - cell "ATA 20/12/2026 10:00:00 175 ชม. 46 น." [ref=f2e663]:
+                          - generic [ref=f2e664]:
+                            - generic [ref=f2e665]:
+                              - generic [ref=f2e666]: ATA
+                              - text: 20/12/2026 10:00:00
+                            - generic [ref=f2e667]: 175 ชม. 46 น.
+                        - cell "THLCH" [ref=f2e668]
+                        - cell "-" [ref=f2e669]
+                        - cell "SQ7275284684 DF-VS261215000017 นอกระบบ" [ref=f2e670]:
+                          - generic [ref=f2e671]:
+                            - generic [ref=f2e672]: SQ7275284684
+                            - generic [ref=f2e673]: DF-VS261215000017
+                            - generic [ref=f2e674]: นอกระบบ
+                        - cell "9 - Original" [ref=f2e675]
+                        - cell [ref=f2e676]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e677] [cursor=pointer]:
+                            - button "Accept" [ref=f2e678]
+                        - cell [ref=f2e681]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e682] [cursor=pointer]:
+                            - button "Accept" [ref=f2e683]
+                        - cell [ref=f2e686]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e687] [cursor=pointer]:
+                            - button "Accept" [ref=f2e688]
+                        - cell "Close Vessel" [ref=f2e691]
+                        - cell "-" [ref=f2e692]
+                        - cell "0.000 KGM" [ref=f2e693]
+                        - cell [ref=f2e694]:
+                          - button "0/0" [ref=f2e696] [cursor=pointer]
+                        - cell [ref=f2e697]:
+                          - button "0/1" [ref=f2e699] [cursor=pointer]
+                        - cell [ref=f2e700]:
+                          - button "0/0" [ref=f2e702] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e703]
+                        - cell [ref=f2e704]:
+                          - img "more" [ref=f2e706] [cursor=pointer]
+                      - row [ref=f2e709]:
+                        - cell [ref=f2e710]:
+                          - checkbox [ref=f2e713] [cursor=pointer]
+                        - cell "4" [ref=f2e715]
+                        - cell "SPECTRA QA Q1UDI SQAQ1UDI · เรือหรือรถไฟ Container" [ref=f2e716]:
+                          - generic [ref=f2e717]:
+                            - generic [ref=f2e718]: SPECTRA QA Q1UDI
+                            - generic [ref=f2e719]: SQAQ1UDI · เรือหรือรถไฟ Container
+                        - cell "QQ1UDIN" [ref=f2e720]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e721]:
+                          - generic [ref=f2e723]:
+                            - generic [ref=f2e724]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e725]
+                        - cell "LCBA0" [ref=f2e726]
+                        - cell "- DF-VS261215000016" [ref=f2e727]:
+                          - generic [ref=f2e728]:
+                            - generic [ref=f2e729]: "-"
+                            - generic [ref=f2e730]: DF-VS261215000016
+                        - cell "2 - Pre Arrival" [ref=f2e731]
+                        - cell [ref=f2e732]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e733] [cursor=pointer]:
+                            - button "Draft" [ref=f2e734]
+                        - cell [ref=f2e737]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e738] [cursor=pointer]:
+                            - button "Draft" [ref=f2e739]
+                        - cell [ref=f2e742]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e743] [cursor=pointer]:
+                            - button "Draft" [ref=f2e744]
+                        - cell "-" [ref=f2e747]
+                        - cell "-" [ref=f2e748]
+                        - cell "5,000.000 KGM" [ref=f2e749]
+                        - cell [ref=f2e750]:
+                          - button "0/0" [ref=f2e752] [cursor=pointer]
+                        - cell [ref=f2e753]:
+                          - button "0/0" [ref=f2e755] [cursor=pointer]
+                        - cell [ref=f2e756]:
+                          - button "0/0" [ref=f2e758] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e759]
+                        - cell [ref=f2e760]:
+                          - img "more" [ref=f2e762] [cursor=pointer]
+                      - row [ref=f2e765]:
+                        - cell [ref=f2e766]:
+                          - checkbox [ref=f2e769] [cursor=pointer]
+                        - cell "5" [ref=f2e771]
+                        - cell "SPECTRA QA Q1UCY SQAQ1UCY · เรือหรือรถไฟ Container" [ref=f2e772]:
+                          - generic [ref=f2e773]:
+                            - generic [ref=f2e774]: SPECTRA QA Q1UCY
+                            - generic [ref=f2e775]: SQAQ1UCY · เรือหรือรถไฟ Container
+                        - cell "QQ1UCYN" [ref=f2e776]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e777]:
+                          - generic [ref=f2e779]:
+                            - generic [ref=f2e780]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e781]
+                        - cell "LCBA0" [ref=f2e782]
+                        - cell "- DF-VS261215000015" [ref=f2e783]:
+                          - generic [ref=f2e784]:
+                            - generic [ref=f2e785]: "-"
+                            - generic [ref=f2e786]: DF-VS261215000015
+                        - cell "2 - Pre Arrival" [ref=f2e787]
+                        - cell [ref=f2e788]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e789] [cursor=pointer]:
+                            - button "Draft" [ref=f2e790]
+                        - cell [ref=f2e793]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e794] [cursor=pointer]:
+                            - button "Draft" [ref=f2e795]
+                        - cell [ref=f2e798]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e799] [cursor=pointer]:
+                            - button "Draft" [ref=f2e800]
+                        - cell "-" [ref=f2e803]
+                        - cell "-" [ref=f2e804]
+                        - cell "5,000.000 KGM" [ref=f2e805]
+                        - cell [ref=f2e806]:
+                          - button "0/0" [ref=f2e808] [cursor=pointer]
+                        - cell [ref=f2e809]:
+                          - button "0/0" [ref=f2e811] [cursor=pointer]
+                        - cell [ref=f2e812]:
+                          - button "0/0" [ref=f2e814] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e815]
+                        - cell [ref=f2e816]:
+                          - img "more" [ref=f2e818] [cursor=pointer]
+                      - row [ref=f2e821]:
+                        - cell [ref=f2e822]:
+                          - checkbox [ref=f2e825] [cursor=pointer]
+                        - cell "6" [ref=f2e827]
+                        - cell "SPECTRA QA Q1U2Y SQAQ1U2Y · เรือหรือรถไฟ Container" [ref=f2e828]:
+                          - generic [ref=f2e829]:
+                            - generic [ref=f2e830]: SPECTRA QA Q1U2Y
+                            - generic [ref=f2e831]: SQAQ1U2Y · เรือหรือรถไฟ Container
+                        - cell "QQ1U2YN" [ref=f2e832]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e833]:
+                          - generic [ref=f2e835]:
+                            - generic [ref=f2e836]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e837]
+                        - cell "LCBA0" [ref=f2e838]
+                        - cell "- DF-VS261215000014" [ref=f2e839]:
+                          - generic [ref=f2e840]:
+                            - generic [ref=f2e841]: "-"
+                            - generic [ref=f2e842]: DF-VS261215000014
+                        - cell "2 - Pre Arrival" [ref=f2e843]
+                        - cell [ref=f2e844]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e845] [cursor=pointer]:
+                            - button "Draft" [ref=f2e846]
+                        - cell [ref=f2e849]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e850] [cursor=pointer]:
+                            - button "Draft" [ref=f2e851]
+                        - cell [ref=f2e854]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e855] [cursor=pointer]:
+                            - button "Draft" [ref=f2e856]
+                        - cell "-" [ref=f2e859]
+                        - cell "-" [ref=f2e860]
+                        - cell "5,000.000 KGM" [ref=f2e861]
+                        - cell [ref=f2e862]:
+                          - button "0/0" [ref=f2e864] [cursor=pointer]
+                        - cell [ref=f2e865]:
+                          - button "0/0" [ref=f2e867] [cursor=pointer]
+                        - cell [ref=f2e868]:
+                          - button "0/0" [ref=f2e870] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e871]
+                        - cell [ref=f2e872]:
+                          - img "more" [ref=f2e874] [cursor=pointer]
+                      - row [ref=f2e877]:
+                        - cell [ref=f2e878]:
+                          - checkbox [ref=f2e881] [cursor=pointer]
+                        - cell "7" [ref=f2e883]
+                        - cell "SPECTRA QA Q1TK3 SQAQ1TK3 · เรือหรือรถไฟ Container" [ref=f2e884]:
+                          - generic [ref=f2e885]:
+                            - generic [ref=f2e886]: SPECTRA QA Q1TK3
+                            - generic [ref=f2e887]: SQAQ1TK3 · เรือหรือรถไฟ Container
+                        - cell "QQ1TK3N" [ref=f2e888]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e889]:
+                          - generic [ref=f2e891]:
+                            - generic [ref=f2e892]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e893]
+                        - cell "LCBA0" [ref=f2e894]
+                        - cell "- DF-VS261215000013" [ref=f2e895]:
+                          - generic [ref=f2e896]:
+                            - generic [ref=f2e897]: "-"
+                            - generic [ref=f2e898]: DF-VS261215000013
+                        - cell "2 - Pre Arrival" [ref=f2e899]
+                        - cell [ref=f2e900]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e901] [cursor=pointer]:
+                            - button "Draft" [ref=f2e902]
+                        - cell [ref=f2e905]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e906] [cursor=pointer]:
+                            - button "Draft" [ref=f2e907]
+                        - cell [ref=f2e910]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e911] [cursor=pointer]:
+                            - button "Draft" [ref=f2e912]
+                        - cell "-" [ref=f2e915]
+                        - cell "-" [ref=f2e916]
+                        - cell "123,456.789 KGM" [ref=f2e917]
+                        - cell [ref=f2e918]:
+                          - button "0/0" [ref=f2e920] [cursor=pointer]
+                        - cell [ref=f2e921]:
+                          - button "0/0" [ref=f2e923] [cursor=pointer]
+                        - cell [ref=f2e924]:
+                          - button "0/0" [ref=f2e926] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e927]
+                        - cell [ref=f2e928]:
+                          - img "more" [ref=f2e930] [cursor=pointer]
+                      - row [ref=f2e933]:
+                        - cell [ref=f2e934]:
+                          - checkbox [ref=f2e937] [cursor=pointer]
+                        - cell "8" [ref=f2e939]
+                        - cell "SPECTRA QA Q1TJC SQAQ1TJC · เรือหรือรถไฟ Container" [ref=f2e940]:
+                          - generic [ref=f2e941]:
+                            - generic [ref=f2e942]: SPECTRA QA Q1TJC
+                            - generic [ref=f2e943]: SQAQ1TJC · เรือหรือรถไฟ Container
+                        - cell "QQ1TJCN" [ref=f2e944]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e945]:
+                          - generic [ref=f2e947]:
+                            - generic [ref=f2e948]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e949]
+                        - cell "LCBA0" [ref=f2e950]
+                        - cell "- DF-VS261215000012" [ref=f2e951]:
+                          - generic [ref=f2e952]:
+                            - generic [ref=f2e953]: "-"
+                            - generic [ref=f2e954]: DF-VS261215000012
+                        - cell "2 - Pre Arrival" [ref=f2e955]
+                        - cell [ref=f2e956]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e957] [cursor=pointer]:
+                            - button "Draft" [ref=f2e958]
+                        - cell [ref=f2e961]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e962] [cursor=pointer]:
+                            - button "Draft" [ref=f2e963]
+                        - cell [ref=f2e966]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e967] [cursor=pointer]:
+                            - button "Draft" [ref=f2e968]
+                        - cell "-" [ref=f2e971]
+                        - cell "-" [ref=f2e972]
+                        - cell "5,000.000 KGM" [ref=f2e973]
+                        - cell [ref=f2e974]:
+                          - button "0/0" [ref=f2e976] [cursor=pointer]
+                        - cell [ref=f2e977]:
+                          - button "0/0" [ref=f2e979] [cursor=pointer]
+                        - cell [ref=f2e980]:
+                          - button "0/0" [ref=f2e982] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e983]
+                        - cell [ref=f2e984]:
+                          - img "more" [ref=f2e986] [cursor=pointer]
+                      - row [ref=f2e989]:
+                        - cell [ref=f2e990]
+                        - cell "9" [ref=f2e991]
+                        - cell "MV-TEST-01 MV-TEST-01 · -" [ref=f2e992]:
+                          - generic [ref=f2e993]:
+                            - generic [ref=f2e994]: MV-TEST-01
+                            - generic [ref=f2e995]: MV-TEST-01 · -
+                        - cell "001A" [ref=f2e996]
+                        - cell "ATA 20/12/2026 10:00:00 175 ชม. 46 น." [ref=f2e997]:
+                          - generic [ref=f2e998]:
+                            - generic [ref=f2e999]:
+                              - generic [ref=f2e1000]: ATA
+                              - text: 20/12/2026 10:00:00
+                            - generic [ref=f2e1001]: 175 ชม. 46 น.
+                        - cell "THLCH" [ref=f2e1002]
+                        - cell "-" [ref=f2e1003]
+                        - cell "SQ7272939901 DF-VS261215000011 นอกระบบ" [ref=f2e1004]:
+                          - generic [ref=f2e1005]:
+                            - generic [ref=f2e1006]: SQ7272939901
+                            - generic [ref=f2e1007]: DF-VS261215000011
+                            - generic [ref=f2e1008]: นอกระบบ
+                        - cell "9 - Original" [ref=f2e1009]
+                        - cell [ref=f2e1010]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1011] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1012]
+                        - cell [ref=f2e1015]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1016] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1017]
+                        - cell [ref=f2e1020]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1021] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1022]
+                        - cell "Close Vessel" [ref=f2e1025]
+                        - cell "-" [ref=f2e1026]
+                        - cell "0.000 KGM" [ref=f2e1027]
+                        - cell [ref=f2e1028]:
+                          - button "0/0" [ref=f2e1030] [cursor=pointer]
+                        - cell [ref=f2e1031]:
+                          - button "0/1" [ref=f2e1033] [cursor=pointer]
+                        - cell [ref=f2e1034]:
+                          - button "0/0" [ref=f2e1036] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1037]
+                        - cell [ref=f2e1038]:
+                          - img "more" [ref=f2e1040] [cursor=pointer]
+                      - row [ref=f2e1043]:
+                        - cell [ref=f2e1044]
+                        - cell "10" [ref=f2e1045]
+                        - cell "MV-TEST-01 MV-TEST-01 · -" [ref=f2e1046]:
+                          - generic [ref=f2e1047]:
+                            - generic [ref=f2e1048]: MV-TEST-01
+                            - generic [ref=f2e1049]: MV-TEST-01 · -
+                        - cell "001A" [ref=f2e1050]
+                        - cell "ATA 20/12/2026 10:00:00 175 ชม. 46 น." [ref=f2e1051]:
+                          - generic [ref=f2e1052]:
+                            - generic [ref=f2e1053]:
+                              - generic [ref=f2e1054]: ATA
+                              - text: 20/12/2026 10:00:00
+                            - generic [ref=f2e1055]: 175 ชม. 46 น.
+                        - cell "THLCH" [ref=f2e1056]
+                        - cell "-" [ref=f2e1057]
+                        - cell "SQ7272927459 DF-VS261215000010 นอกระบบ" [ref=f2e1058]:
+                          - generic [ref=f2e1059]:
+                            - generic [ref=f2e1060]: SQ7272927459
+                            - generic [ref=f2e1061]: DF-VS261215000010
+                            - generic [ref=f2e1062]: นอกระบบ
+                        - cell "9 - Original" [ref=f2e1063]
+                        - cell [ref=f2e1064]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1065] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1066]
+                        - cell [ref=f2e1069]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1070] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1071]
+                        - cell [ref=f2e1074]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1075] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1076]
+                        - cell "Close Vessel" [ref=f2e1079]
+                        - cell "-" [ref=f2e1080]
+                        - cell "0.000 KGM" [ref=f2e1081]
+                        - cell [ref=f2e1082]:
+                          - button "0/0" [ref=f2e1084] [cursor=pointer]
+                        - cell [ref=f2e1085]:
+                          - button "0/1" [ref=f2e1087] [cursor=pointer]
+                        - cell [ref=f2e1088]:
+                          - button "0/0" [ref=f2e1090] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1091]
+                        - cell [ref=f2e1092]:
+                          - img "more" [ref=f2e1094] [cursor=pointer]
+                      - row [ref=f2e1097]:
+                        - cell [ref=f2e1098]:
+                          - checkbox [ref=f2e1101] [cursor=pointer]
+                        - cell "11" [ref=f2e1103]
+                        - cell "SPECTRA QA Q1RM6 SQAQ1RM6 · เรือหรือรถไฟ Container" [ref=f2e1104]:
+                          - generic [ref=f2e1105]:
+                            - generic [ref=f2e1106]: SPECTRA QA Q1RM6
+                            - generic [ref=f2e1107]: SQAQ1RM6 · เรือหรือรถไฟ Container
+                        - cell "QQ1RM6N" [ref=f2e1108]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e1109]:
+                          - generic [ref=f2e1111]:
+                            - generic [ref=f2e1112]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1113]
+                        - cell "LCBA0" [ref=f2e1114]
+                        - cell "- HECE000000012" [ref=f2e1115]:
+                          - generic [ref=f2e1116]:
+                            - generic [ref=f2e1117]: "-"
+                            - generic [ref=f2e1118]: HECE000000012
+                        - cell "2 - Pre Arrival" [ref=f2e1119]
+                        - cell [ref=f2e1120]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1121] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1122]
+                        - cell [ref=f2e1125]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1126] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1127]
+                        - cell [ref=f2e1130]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1131] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1132]
+                        - cell "-" [ref=f2e1135]
+                        - cell "-" [ref=f2e1136]
+                        - cell "5,000.000 KGM" [ref=f2e1137]
+                        - cell [ref=f2e1138]:
+                          - button "0/0" [ref=f2e1140] [cursor=pointer]
+                        - cell [ref=f2e1141]:
+                          - button "0/0" [ref=f2e1143] [cursor=pointer]
+                        - cell [ref=f2e1144]:
+                          - button "0/0" [ref=f2e1146] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1147]
+                        - cell [ref=f2e1148]:
+                          - img "more" [ref=f2e1150] [cursor=pointer]
+                      - row [ref=f2e1153]:
+                        - cell [ref=f2e1154]:
+                          - checkbox [ref=f2e1157] [cursor=pointer]
+                        - cell "12" [ref=f2e1159]
+                        - cell "SPECTRA QA Q1QXZ SQAQ1QXZ · เรือหรือรถไฟ Container" [ref=f2e1160]:
+                          - generic [ref=f2e1161]:
+                            - generic [ref=f2e1162]: SPECTRA QA Q1QXZ
+                            - generic [ref=f2e1163]: SQAQ1QXZ · เรือหรือรถไฟ Container
+                        - cell "QQ1QXZN" [ref=f2e1164]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e1165]:
+                          - generic [ref=f2e1167]:
+                            - generic [ref=f2e1168]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1169]
+                        - cell "LCBA0" [ref=f2e1170]
+                        - cell "- HECE000000011" [ref=f2e1171]:
+                          - generic [ref=f2e1172]:
+                            - generic [ref=f2e1173]: "-"
+                            - generic [ref=f2e1174]: HECE000000011
+                        - cell "2 - Pre Arrival" [ref=f2e1175]
+                        - cell [ref=f2e1176]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1177] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1178]
+                        - cell [ref=f2e1181]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1182] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1183]
+                        - cell [ref=f2e1186]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1187] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1188]
+                        - cell "-" [ref=f2e1191]
+                        - cell "-" [ref=f2e1192]
+                        - cell "5,000.000 KGM" [ref=f2e1193]
+                        - cell [ref=f2e1194]:
+                          - button "0/0" [ref=f2e1196] [cursor=pointer]
+                        - cell [ref=f2e1197]:
+                          - button "0/0" [ref=f2e1199] [cursor=pointer]
+                        - cell [ref=f2e1200]:
+                          - button "0/0" [ref=f2e1202] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1203]
+                        - cell [ref=f2e1204]:
+                          - img "more" [ref=f2e1206] [cursor=pointer]
+                      - row [ref=f2e1209]:
+                        - cell [ref=f2e1210]
+                        - cell "13" [ref=f2e1211]
+                        - cell "MV-TEST-01 MV-TEST-01 · -" [ref=f2e1212]:
+                          - generic [ref=f2e1213]:
+                            - generic [ref=f2e1214]: MV-TEST-01
+                            - generic [ref=f2e1215]: MV-TEST-01 · -
+                        - cell "001A" [ref=f2e1216]
+                        - cell "ATA 20/12/2026 10:00:00 175 ชม. 46 น." [ref=f2e1217]:
+                          - generic [ref=f2e1218]:
+                            - generic [ref=f2e1219]:
+                              - generic [ref=f2e1220]: ATA
+                              - text: 20/12/2026 10:00:00
+                            - generic [ref=f2e1221]: 175 ชม. 46 น.
+                        - cell "THLCH" [ref=f2e1222]
+                        - cell "-" [ref=f2e1223]
+                        - cell "123456 DF-VS261215000007 นอกระบบ" [ref=f2e1224]:
+                          - generic [ref=f2e1225]:
+                            - generic [ref=f2e1226]: "123456"
+                            - generic [ref=f2e1227]: DF-VS261215000007
+                            - generic [ref=f2e1228]: นอกระบบ
+                        - cell "9 - Original" [ref=f2e1229]
+                        - cell [ref=f2e1230]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1231] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1232]
+                        - cell [ref=f2e1235]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1236] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1237]
+                        - cell [ref=f2e1240]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1241] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1242]
+                        - cell "Close Vessel" [ref=f2e1245]
+                        - cell "-" [ref=f2e1246]
+                        - cell "0.000 KGM" [ref=f2e1247]
+                        - cell [ref=f2e1248]:
+                          - button "0/0" [ref=f2e1250] [cursor=pointer]
+                        - cell [ref=f2e1251]:
+                          - button "0/1" [ref=f2e1253] [cursor=pointer]
+                        - cell [ref=f2e1254]:
+                          - button "0/0" [ref=f2e1256] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1257]
+                        - cell [ref=f2e1258]:
+                          - img "more" [ref=f2e1260] [cursor=pointer]
+                      - row [ref=f2e1263]:
+                        - cell [ref=f2e1264]:
+                          - checkbox [ref=f2e1267] [cursor=pointer]
+                        - cell "14" [ref=f2e1269]
+                        - cell "SPECTRA QA Q1PP7 SQAQ1PP7 · เรือหรือรถไฟ Container" [ref=f2e1270]:
+                          - generic [ref=f2e1271]:
+                            - generic [ref=f2e1272]: SPECTRA QA Q1PP7
+                            - generic [ref=f2e1273]: SQAQ1PP7 · เรือหรือรถไฟ Container
+                        - cell "QQ1PP7N" [ref=f2e1274]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e1275]:
+                          - generic [ref=f2e1277]:
+                            - generic [ref=f2e1278]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1279]
+                        - cell "LCBA0" [ref=f2e1280]
+                        - cell "- DF-VS261215000006" [ref=f2e1281]:
+                          - generic [ref=f2e1282]:
+                            - generic [ref=f2e1283]: "-"
+                            - generic [ref=f2e1284]: DF-VS261215000006
+                        - cell "2 - Pre Arrival" [ref=f2e1285]
+                        - cell [ref=f2e1286]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1287] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1288]
+                        - cell [ref=f2e1291]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1292] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1293]
+                        - cell [ref=f2e1296]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1297] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1298]
+                        - cell "-" [ref=f2e1301]
+                        - cell "-" [ref=f2e1302]
+                        - cell "5,000.000 KGM" [ref=f2e1303]
+                        - cell [ref=f2e1304]:
+                          - button "0/0" [ref=f2e1306] [cursor=pointer]
+                        - cell [ref=f2e1307]:
+                          - button "0/0" [ref=f2e1309] [cursor=pointer]
+                        - cell [ref=f2e1310]:
+                          - button "0/0" [ref=f2e1312] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1313]
+                        - cell [ref=f2e1314]:
+                          - img "more" [ref=f2e1316] [cursor=pointer]
+                      - row [ref=f2e1319]:
+                        - cell [ref=f2e1320]:
+                          - checkbox [ref=f2e1323] [cursor=pointer]
+                        - cell "15" [ref=f2e1325]
+                        - cell "SPECTRA QA Q1PNN SQAQ1PNN · เรือหรือรถไฟ Container" [ref=f2e1326]:
+                          - generic [ref=f2e1327]:
+                            - generic [ref=f2e1328]: SPECTRA QA Q1PNN
+                            - generic [ref=f2e1329]: SQAQ1PNN · เรือหรือรถไฟ Container
+                        - cell "QQ1PNNN" [ref=f2e1330]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e1331]:
+                          - generic [ref=f2e1333]:
+                            - generic [ref=f2e1334]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1335]
+                        - cell "LCBA0" [ref=f2e1336]
+                        - cell "- HECE000000010" [ref=f2e1337]:
+                          - generic [ref=f2e1338]:
+                            - generic [ref=f2e1339]: "-"
+                            - generic [ref=f2e1340]: HECE000000010
+                        - cell "2 - Pre Arrival" [ref=f2e1341]
+                        - cell [ref=f2e1342]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1343] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1344]
+                        - cell [ref=f2e1347]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1348] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1349]
+                        - cell [ref=f2e1352]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1353] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1354]
+                        - cell "-" [ref=f2e1357]
+                        - cell "-" [ref=f2e1358]
+                        - cell "5,000.000 KGM" [ref=f2e1359]
+                        - cell [ref=f2e1360]:
+                          - button "0/0" [ref=f2e1362] [cursor=pointer]
+                        - cell [ref=f2e1363]:
+                          - button "0/0" [ref=f2e1365] [cursor=pointer]
+                        - cell [ref=f2e1366]:
+                          - button "0/0" [ref=f2e1368] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1369]
+                        - cell [ref=f2e1370]:
+                          - img "more" [ref=f2e1372] [cursor=pointer]
+                      - row [ref=f2e1375]:
+                        - cell [ref=f2e1376]:
+                          - checkbox [ref=f2e1379] [cursor=pointer]
+                        - cell "16" [ref=f2e1381]
+                        - cell "SPECTRA QA Q1PM4 SQAQ1PM4 · เรือหรือรถไฟ Container" [ref=f2e1382]:
+                          - generic [ref=f2e1383]:
+                            - generic [ref=f2e1384]: SPECTRA QA Q1PM4
+                            - generic [ref=f2e1385]: SQAQ1PM4 · เรือหรือรถไฟ Container
+                        - cell "QQ1PM4N" [ref=f2e1386]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e1387]:
+                          - generic [ref=f2e1389]:
+                            - generic [ref=f2e1390]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1391]
+                        - cell "LCBA0" [ref=f2e1392]
+                        - cell "- DF-VS261215000004" [ref=f2e1393]:
+                          - generic [ref=f2e1394]:
+                            - generic [ref=f2e1395]: "-"
+                            - generic [ref=f2e1396]: DF-VS261215000004
+                        - cell "2 - Pre Arrival" [ref=f2e1397]
+                        - cell [ref=f2e1398]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1399] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1400]
+                        - cell [ref=f2e1403]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1404] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1405]
+                        - cell [ref=f2e1408]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1409] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1410]
+                        - cell "-" [ref=f2e1413]
+                        - cell "-" [ref=f2e1414]
+                        - cell "5,000.000 KGM" [ref=f2e1415]
+                        - cell [ref=f2e1416]:
+                          - button "0/0" [ref=f2e1418] [cursor=pointer]
+                        - cell [ref=f2e1419]:
+                          - button "0/0" [ref=f2e1421] [cursor=pointer]
+                        - cell [ref=f2e1422]:
+                          - button "0/0" [ref=f2e1424] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1425]
+                        - cell [ref=f2e1426]:
+                          - img "more" [ref=f2e1428] [cursor=pointer]
+                      - row [ref=f2e1431]:
+                        - cell [ref=f2e1432]:
+                          - checkbox [ref=f2e1435] [cursor=pointer]
+                        - cell "17" [ref=f2e1437]
+                        - cell "SPECTRA QA Q1PKG SQAQ1PKG · เรือหรือรถไฟ Container" [ref=f2e1438]:
+                          - generic [ref=f2e1439]:
+                            - generic [ref=f2e1440]: SPECTRA QA Q1PKG
+                            - generic [ref=f2e1441]: SQAQ1PKG · เรือหรือรถไฟ Container
+                        - cell "EQ1PKGN" [ref=f2e1442]
+                        - cell "ETA 21/12/2026 10:00:00" [ref=f2e1443]:
+                          - generic [ref=f2e1445]:
+                            - generic [ref=f2e1446]: ETA
+                            - text: 21/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1447]
+                        - cell "LCBA0" [ref=f2e1448]
+                        - cell "- HECE000000009" [ref=f2e1449]:
+                          - generic [ref=f2e1450]:
+                            - generic [ref=f2e1451]: "-"
+                            - generic [ref=f2e1452]: HECE000000009
+                        - cell "2 - Pre Arrival" [ref=f2e1453]
+                        - cell [ref=f2e1454]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1455] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1456]
+                        - cell [ref=f2e1459]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1460] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1461]
+                        - cell [ref=f2e1464]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1465] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1466]
+                        - cell "-" [ref=f2e1469]
+                        - cell "-" [ref=f2e1470]
+                        - cell "5,000.000 KGM" [ref=f2e1471]
+                        - cell [ref=f2e1472]:
+                          - button "0/0" [ref=f2e1474] [cursor=pointer]
+                        - cell [ref=f2e1475]:
+                          - button "0/0" [ref=f2e1477] [cursor=pointer]
+                        - cell [ref=f2e1478]:
+                          - button "0/0" [ref=f2e1480] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1481]
+                        - cell [ref=f2e1482]:
+                          - img "more" [ref=f2e1484] [cursor=pointer]
+                      - row [ref=f2e1487]:
+                        - cell [ref=f2e1488]:
+                          - checkbox [ref=f2e1491] [cursor=pointer]
+                        - cell "18" [ref=f2e1493]
+                        - cell "SPECTRA QA Q1PIY SQAQ1PIY · เรือหรือรถไฟ Container" [ref=f2e1494]:
+                          - generic [ref=f2e1495]:
+                            - generic [ref=f2e1496]: SPECTRA QA Q1PIY
+                            - generic [ref=f2e1497]: SQAQ1PIY · เรือหรือรถไฟ Container
+                        - cell "QQ1PIYN" [ref=f2e1498]
+                        - cell "ETA 20/12/2026 10:00:00" [ref=f2e1499]:
+                          - generic [ref=f2e1501]:
+                            - generic [ref=f2e1502]: ETA
+                            - text: 20/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1503]
+                        - cell "LCBA0" [ref=f2e1504]
+                        - cell "- HECE000000008" [ref=f2e1505]:
+                          - generic [ref=f2e1506]:
+                            - generic [ref=f2e1507]: "-"
+                            - generic [ref=f2e1508]: HECE000000008
+                        - cell "2 - Pre Arrival" [ref=f2e1509]
+                        - cell [ref=f2e1510]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1511] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1512]
+                        - cell [ref=f2e1515]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1516] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1517]
+                        - cell [ref=f2e1520]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1521] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1522]
+                        - cell "-" [ref=f2e1525]
+                        - cell "-" [ref=f2e1526]
+                        - cell "5,000.000 KGM" [ref=f2e1527]
+                        - cell [ref=f2e1528]:
+                          - button "0/0" [ref=f2e1530] [cursor=pointer]
+                        - cell [ref=f2e1531]:
+                          - button "0/0" [ref=f2e1533] [cursor=pointer]
+                        - cell [ref=f2e1534]:
+                          - button "0/0" [ref=f2e1536] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1537]
+                        - cell [ref=f2e1538]:
+                          - img "more" [ref=f2e1540] [cursor=pointer]
+                      - row [ref=f2e1543]:
+                        - cell [ref=f2e1544]
+                        - cell "19" [ref=f2e1545]
+                        - cell "TIFFA_TEST_01 TIFFA_TEST_01 · -" [ref=f2e1546]:
+                          - generic [ref=f2e1547]:
+                            - generic [ref=f2e1548]: TIFFA_TEST_01
+                            - generic [ref=f2e1549]: TIFFA_TEST_01 · -
+                        - cell "TIFFA_TEST_01" [ref=f2e1550]
+                        - cell "ATA 20/12/2026 10:00:00 175 ชม. 46 น." [ref=f2e1551]:
+                          - generic [ref=f2e1552]:
+                            - generic [ref=f2e1553]:
+                              - generic [ref=f2e1554]: ATA
+                              - text: 20/12/2026 10:00:00
+                            - generic [ref=f2e1555]: 175 ชม. 46 น.
+                        - cell "THLCH" [ref=f2e1556]
+                        - cell "-" [ref=f2e1557]
+                        - cell "123456 DF-VS261215000001 นอกระบบ" [ref=f2e1558]:
+                          - generic [ref=f2e1559]:
+                            - generic [ref=f2e1560]: "123456"
+                            - generic [ref=f2e1561]: DF-VS261215000001
+                            - generic [ref=f2e1562]: นอกระบบ
+                        - cell "9 - Original" [ref=f2e1563]
+                        - cell [ref=f2e1564]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1565] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1566]
+                        - cell [ref=f2e1569]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1570] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1571]
+                        - cell [ref=f2e1574]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1575] [cursor=pointer]:
+                            - button "Accept" [ref=f2e1576]
+                        - cell "Close Vessel" [ref=f2e1579]
+                        - cell "-" [ref=f2e1580]
+                        - cell "0.000 KGM" [ref=f2e1581]
+                        - cell [ref=f2e1582]:
+                          - button "0/0" [ref=f2e1584] [cursor=pointer]
+                        - cell [ref=f2e1585]:
+                          - button "0/1" [ref=f2e1587] [cursor=pointer]
+                        - cell [ref=f2e1588]:
+                          - button "0/0" [ref=f2e1590] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1591]
+                        - cell [ref=f2e1592]:
+                          - img "more" [ref=f2e1594] [cursor=pointer]
+                      - row [ref=f2e1597]:
+                        - cell [ref=f2e1598]:
+                          - checkbox [ref=f2e1601] [cursor=pointer]
+                        - cell "20" [ref=f2e1603]
+                        - cell "SPECTRA QA Q1O0X SQAQ1O0X · เรือหรือรถไฟ Container" [ref=f2e1604]:
+                          - generic [ref=f2e1605]:
+                            - generic [ref=f2e1606]: SPECTRA QA Q1O0X
+                            - generic [ref=f2e1607]: SQAQ1O0X · เรือหรือรถไฟ Container
+                        - cell "QQ1O0XN" [ref=f2e1608]
+                        - cell "ETA 19/12/2026 10:00:00" [ref=f2e1609]:
+                          - generic [ref=f2e1611]:
+                            - generic [ref=f2e1612]: ETA
+                            - text: 19/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1613]
+                        - cell "LCBA0" [ref=f2e1614]
+                        - cell "- DF-VS261214000042" [ref=f2e1615]:
+                          - generic [ref=f2e1616]:
+                            - generic [ref=f2e1617]: "-"
+                            - generic [ref=f2e1618]: DF-VS261214000042
+                        - cell "2 - Pre Arrival" [ref=f2e1619]
+                        - cell [ref=f2e1620]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1621] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1622]
+                        - cell [ref=f2e1625]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1626] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1627]
+                        - cell [ref=f2e1630]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1631] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1632]
+                        - cell "-" [ref=f2e1635]
+                        - cell "-" [ref=f2e1636]
+                        - cell "5,000.000 KGM" [ref=f2e1637]
+                        - cell [ref=f2e1638]:
+                          - button "0/0" [ref=f2e1640] [cursor=pointer]
+                        - cell [ref=f2e1641]:
+                          - button "0/0" [ref=f2e1643] [cursor=pointer]
+                        - cell [ref=f2e1644]:
+                          - button "0/0" [ref=f2e1646] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1647]
+                        - cell [ref=f2e1648]:
+                          - img "more" [ref=f2e1650] [cursor=pointer]
+                      - row [ref=f2e1653]:
+                        - cell [ref=f2e1654]:
+                          - checkbox [ref=f2e1657] [cursor=pointer]
+                        - cell "21" [ref=f2e1659]
+                        - cell "SPECTRA QA Q1NXY SQAQ1NXY · เรือหรือรถไฟ Container" [ref=f2e1660]:
+                          - generic [ref=f2e1661]:
+                            - generic [ref=f2e1662]: SPECTRA QA Q1NXY
+                            - generic [ref=f2e1663]: SQAQ1NXY · เรือหรือรถไฟ Container
+                        - cell "QQ1NXYN" [ref=f2e1664]
+                        - cell "ETA 19/12/2026 10:00:00" [ref=f2e1665]:
+                          - generic [ref=f2e1667]:
+                            - generic [ref=f2e1668]: ETA
+                            - text: 19/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1669]
+                        - cell "LCBA0" [ref=f2e1670]
+                        - cell "- DF-VS261214000041" [ref=f2e1671]:
+                          - generic [ref=f2e1672]:
+                            - generic [ref=f2e1673]: "-"
+                            - generic [ref=f2e1674]: DF-VS261214000041
+                        - cell "2 - Pre Arrival" [ref=f2e1675]
+                        - cell [ref=f2e1676]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1677] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1678]
+                        - cell [ref=f2e1681]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1682] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1683]
+                        - cell [ref=f2e1686]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1687] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1688]
+                        - cell "-" [ref=f2e1691]
+                        - cell "-" [ref=f2e1692]
+                        - cell "5,000.000 KGM" [ref=f2e1693]
+                        - cell [ref=f2e1694]:
+                          - button "0/0" [ref=f2e1696] [cursor=pointer]
+                        - cell [ref=f2e1697]:
+                          - button "0/0" [ref=f2e1699] [cursor=pointer]
+                        - cell [ref=f2e1700]:
+                          - button "0/0" [ref=f2e1702] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1703]
+                        - cell [ref=f2e1704]:
+                          - img "more" [ref=f2e1706] [cursor=pointer]
+                      - row [ref=f2e1709]:
+                        - cell [ref=f2e1710]:
+                          - checkbox [ref=f2e1713] [cursor=pointer]
+                        - cell "22" [ref=f2e1715]
+                        - cell "SPECTRA QA Q1NXF SQAQ1NXF · เรือหรือรถไฟ Container" [ref=f2e1716]:
+                          - generic [ref=f2e1717]:
+                            - generic [ref=f2e1718]: SPECTRA QA Q1NXF
+                            - generic [ref=f2e1719]: SQAQ1NXF · เรือหรือรถไฟ Container
+                        - cell "QQ1NXFN" [ref=f2e1720]
+                        - cell "ETA 19/12/2026 10:00:00" [ref=f2e1721]:
+                          - generic [ref=f2e1723]:
+                            - generic [ref=f2e1724]: ETA
+                            - text: 19/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1725]
+                        - cell "LCBA0" [ref=f2e1726]
+                        - cell "- DF-VS261214000040" [ref=f2e1727]:
+                          - generic [ref=f2e1728]:
+                            - generic [ref=f2e1729]: "-"
+                            - generic [ref=f2e1730]: DF-VS261214000040
+                        - cell "2 - Pre Arrival" [ref=f2e1731]
+                        - cell [ref=f2e1732]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1733] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1734]
+                        - cell [ref=f2e1737]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1738] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1739]
+                        - cell [ref=f2e1742]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1743] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1744]
+                        - cell "-" [ref=f2e1747]
+                        - cell "-" [ref=f2e1748]
+                        - cell "5,000.000 KGM" [ref=f2e1749]
+                        - cell [ref=f2e1750]:
+                          - button "0/0" [ref=f2e1752] [cursor=pointer]
+                        - cell [ref=f2e1753]:
+                          - button "0/0" [ref=f2e1755] [cursor=pointer]
+                        - cell [ref=f2e1756]:
+                          - button "0/0" [ref=f2e1758] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1759]
+                        - cell [ref=f2e1760]:
+                          - img "more" [ref=f2e1762] [cursor=pointer]
+                      - row [ref=f2e1765]:
+                        - cell [ref=f2e1766]:
+                          - checkbox [ref=f2e1769] [cursor=pointer]
+                        - cell "23" [ref=f2e1771]
+                        - cell "SPECTRA QA Q1NWJ SQAQ1NWJ · เรือหรือรถไฟ Container" [ref=f2e1772]:
+                          - generic [ref=f2e1773]:
+                            - generic [ref=f2e1774]: SPECTRA QA Q1NWJ
+                            - generic [ref=f2e1775]: SQAQ1NWJ · เรือหรือรถไฟ Container
+                        - cell "QQ1NWJN" [ref=f2e1776]
+                        - cell "ETA 19/12/2026 10:00:00" [ref=f2e1777]:
+                          - generic [ref=f2e1779]:
+                            - generic [ref=f2e1780]: ETA
+                            - text: 19/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1781]
+                        - cell "LCBA0" [ref=f2e1782]
+                        - cell "- DF-VS261214000039" [ref=f2e1783]:
+                          - generic [ref=f2e1784]:
+                            - generic [ref=f2e1785]: "-"
+                            - generic [ref=f2e1786]: DF-VS261214000039
+                        - cell "2 - Pre Arrival" [ref=f2e1787]
+                        - cell [ref=f2e1788]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1789] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1790]
+                        - cell [ref=f2e1793]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1794] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1795]
+                        - cell [ref=f2e1798]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1799] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1800]
+                        - cell "-" [ref=f2e1803]
+                        - cell "-" [ref=f2e1804]
+                        - cell "5,000.000 KGM" [ref=f2e1805]
+                        - cell [ref=f2e1806]:
+                          - button "0/0" [ref=f2e1808] [cursor=pointer]
+                        - cell [ref=f2e1809]:
+                          - button "0/0" [ref=f2e1811] [cursor=pointer]
+                        - cell [ref=f2e1812]:
+                          - button "0/0" [ref=f2e1814] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1815]
+                        - cell [ref=f2e1816]:
+                          - img "more" [ref=f2e1818] [cursor=pointer]
+                      - row [ref=f2e1821]:
+                        - cell [ref=f2e1822]:
+                          - checkbox [ref=f2e1825] [cursor=pointer]
+                        - cell "24" [ref=f2e1827]
+                        - cell "SPECTRA QA Q1NW0 SQAQ1NW0 · เรือหรือรถไฟ Container" [ref=f2e1828]:
+                          - generic [ref=f2e1829]:
+                            - generic [ref=f2e1830]: SPECTRA QA Q1NW0
+                            - generic [ref=f2e1831]: SQAQ1NW0 · เรือหรือรถไฟ Container
+                        - cell "QQ1NW0N" [ref=f2e1832]
+                        - cell "ETA 19/12/2026 10:00:00" [ref=f2e1833]:
+                          - generic [ref=f2e1835]:
+                            - generic [ref=f2e1836]: ETA
+                            - text: 19/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1837]
+                        - cell "LCBA0" [ref=f2e1838]
+                        - cell "- DF-VS261214000038" [ref=f2e1839]:
+                          - generic [ref=f2e1840]:
+                            - generic [ref=f2e1841]: "-"
+                            - generic [ref=f2e1842]: DF-VS261214000038
+                        - cell "2 - Pre Arrival" [ref=f2e1843]
+                        - cell [ref=f2e1844]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1845] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1846]
+                        - cell [ref=f2e1849]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1850] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1851]
+                        - cell [ref=f2e1854]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1855] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1856]
+                        - cell "-" [ref=f2e1859]
+                        - cell "-" [ref=f2e1860]
+                        - cell "5,000.000 KGM" [ref=f2e1861]
+                        - cell [ref=f2e1862]:
+                          - button "0/0" [ref=f2e1864] [cursor=pointer]
+                        - cell [ref=f2e1865]:
+                          - button "0/0" [ref=f2e1867] [cursor=pointer]
+                        - cell [ref=f2e1868]:
+                          - button "0/0" [ref=f2e1870] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1871]
+                        - cell [ref=f2e1872]:
+                          - img "more" [ref=f2e1874] [cursor=pointer]
+                      - row [ref=f2e1877]:
+                        - cell [ref=f2e1878]:
+                          - checkbox [ref=f2e1881] [cursor=pointer]
+                        - cell "25" [ref=f2e1883]
+                        - cell "SPECTRA QA Q1NVG SQAQ1NVG · เรือหรือรถไฟ Container" [ref=f2e1884]:
+                          - generic [ref=f2e1885]:
+                            - generic [ref=f2e1886]: SPECTRA QA Q1NVG
+                            - generic [ref=f2e1887]: SQAQ1NVG · เรือหรือรถไฟ Container
+                        - cell "QQ1NVGN" [ref=f2e1888]
+                        - cell "ETA 19/12/2026 10:00:00" [ref=f2e1889]:
+                          - generic [ref=f2e1891]:
+                            - generic [ref=f2e1892]: ETA
+                            - text: 19/12/2026 10:00:00
+                        - cell "THLCH" [ref=f2e1893]
+                        - cell "LCBA0" [ref=f2e1894]
+                        - cell "- DF-VS261214000037" [ref=f2e1895]:
+                          - generic [ref=f2e1896]:
+                            - generic [ref=f2e1897]: "-"
+                            - generic [ref=f2e1898]: DF-VS261214000037
+                        - cell "2 - Pre Arrival" [ref=f2e1899]
+                        - cell [ref=f2e1900]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1901] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1902]
+                        - cell [ref=f2e1905]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1906] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1907]
+                        - cell [ref=f2e1910]:
+                          - generic "ดู Timeline สถานะ" [ref=f2e1911] [cursor=pointer]:
+                            - button "Draft" [ref=f2e1912]
+                        - cell "-" [ref=f2e1915]
+                        - cell "-" [ref=f2e1916]
+                        - cell "5,000.000 KGM" [ref=f2e1917]
+                        - cell [ref=f2e1918]:
+                          - button "0/0" [ref=f2e1920] [cursor=pointer]
+                        - cell [ref=f2e1921]:
+                          - button "0/0" [ref=f2e1923] [cursor=pointer]
+                        - cell [ref=f2e1924]:
+                          - button "0/0" [ref=f2e1926] [cursor=pointer]
+                        - cell "akrad123456e" [ref=f2e1927]
+                        - cell [ref=f2e1928]:
+                          - img "more" [ref=f2e1930] [cursor=pointer]
+                - status [ref=f2e1935]
+              - list [ref=f2e1938]:
+                - listitem [ref=f2e1939]: Total 156 items
+                - listitem "Previous Page" [ref=f2e1940]:
+                  - button [disabled] [ref=f2e1941]:
+                    - img "left" [ref=f2e1942]
+                - listitem "1" [ref=f2e1945] [cursor=pointer]
+                - listitem "2" [ref=f2e1947] [cursor=pointer]
+                - listitem "3" [ref=f2e1949] [cursor=pointer]
+                - listitem "Next 3 Pages" [ref=f2e1951] [cursor=pointer]:
+                  - generic [ref=f2e1953]:
+                    - img "double-right" [ref=f2e1954]
+                    - generic [ref=f2e1957]: •••
+                - listitem "7" [ref=f2e1958] [cursor=pointer]
+                - listitem "Next Page" [ref=f2e1960] [cursor=pointer]:
+                  - button [ref=f2e1961]:
+                    - img "right" [ref=f2e1962]
+                - listitem [ref=f2e1965]:
+                  - generic "Page Size" [ref=f2e1966] [cursor=pointer]:
+                    - generic [ref=f2e1968]:
+                      - combobox "Page Size" [ref=f2e1970]
+                      - generic "25 / page" [ref=f2e1971]
+```
+
+# Test source
+
+```ts
+  1  | import { test, expect, Page } from '@playwright/test';
+  2  | import { openVsed, rows, CHIPS, chipCount, clickChip, totalItems, rowMenuItems, closeMenu, search, colTexts, filterColumn } from './vsed_helpers';
+  3  | import { markKnownDefect } from './known_defects';
+  4  | 
+  5  | // a known defect of the system runs as test.fail() (see known_defects.ts)
+  6  | test.beforeEach(async ({}, info) => markKnownDefect(info));
+  7  | 
+  8  | // Vessel Schedule — card counts (FR-VS-04) and the row menu per status (FR-VS-05)
+  9  | 
+  10 | /** Row menu of the first row shown under a status card. */
+  11 | async function menuOf(page: Page, chip: string): Promise<string[]> {
+  12 |   await openVsed(page);
+  13 |   const n = await clickChip(page, chip);
+  14 |   test.skip(n === 0, `BLOCKED: ระบบทดสอบไม่มีเอกสารสถานะ ${chip}`);
+  15 |   const items = await rowMenuItems(page, rows(page).first());
+  16 |   await closeMenu(page);
+  17 |   test.info().annotations.push({ type: 'evidence', description: `${chip}: ${items.join(', ')}` });
+  18 |   return items;
+  19 | }
+  20 | 
+  21 | /** XML (CANMAN) is the XML of a cancellation: the same kind of action as XML. */
+  22 | const kinds = (items: string[]) => [...new Set(items.map(i => (/^XML/.test(i) ? 'XML' : i)))];
+  23 | 
+  24 | test.describe('Vessel Schedule — การ์ดสถานะ และปุ่มจัดการ', () => {
+  25 |   // @tc_id 69E-VSED-026 @req_code FR-VS-04
+  26 |   test('69E-VSED-026: ตรวจสอบความถูกต้องของจำนวนรายการในการ์ดสรุปสถานะ', async ({ page }) => {
+  27 |     test.setTimeout(180_000);
+  28 |     await openVsed(page);
+  29 |     for (const c of ['Draft', 'Error', 'Sent']) {
+  30 |       const n = await clickChip(page, c);
+  31 |       expect(await totalItems(page), `การ์ด ${c} = ${n} ต้องตรงกับจำนวนในตาราง`).toBe(n);
+  32 |       await clickChip(page, c);   // off again
+  33 |     }
+  34 |   });
+  35 | 
+  36 |   // @tc_id 69E-VSED-028 @req_code FR-VS-04
+  37 |   test('69E-VSED-028: ตรวจสอบความถูกต้องของจำนวนรายการในการ์ดสรุปสถานะเทียบกับตารางจริง', async ({ page }) => {
+  38 |     test.setTimeout(240_000);
+  39 |     await openVsed(page);
+  40 |     const all = await totalItems(page);
+  41 |     let sum = 0;
+  42 |     for (const c of CHIPS) {
+  43 |       const n = await clickChip(page, c);
+  44 |       expect(await totalItems(page), `การ์ด ${c} = ${n} ต้องตรงกับจำนวนในตาราง`).toBe(n);
+  45 |       sum += n;
+  46 |       await clickChip(page, c);
+  47 |     }
+> 48 |     expect(sum, `ผลรวมทุกการ์ด (${sum}) ต้องเท่ากับจำนวนเอกสารทั้งหมด (${all})`).toBe(all);
+     |                                                                                  ^ Error: ผลรวมทุกการ์ด (154) ต้องเท่ากับจำนวนเอกสารทั้งหมด (156)
+  49 |   });
+  50 | 
+  51 |   // @tc_id 69E-VSED-030 @req_code FR-VS-05
+  52 |   test('69E-VSED-030: ตรวจสอบปุ่มจัดการสำหรับสถานะ Draft', async ({ page }) => {
+  53 |     expect(kinds(await menuOf(page, 'Draft'))).toEqual(['View', 'Edit', 'ส่งข้อมูล', 'XML']);
+  54 |   });
+  55 | 
+  56 |   // @tc_id 69E-VSED-031 @req_code FR-VS-05
+  57 |   test('69E-VSED-031: ตรวจสอบข้อจำกัดการแก้ไขสำหรับสถานะ Original Accept', async ({ page }) => {
+  58 |     await openVsed(page);
+  59 |     await filterColumn(page, 'Message Function', ['9 - Original']);
+  60 |     await filterColumn(page, 'TCD', ['Accept']);
+  61 |     const rowsOA = rows(page);
+  62 |     test.skip((await rowsOA.count()) === 0, 'BLOCKED: ระบบทดสอบไม่มีเอกสาร Original Accept');
+  63 |     const items = await rowMenuItems(page, rowsOA.first());
+  64 |     await closeMenu(page);
+  65 |     test.info().annotations.push({ type: 'evidence', description: items.join(', ') });
+  66 |     expect(items, 'Original Accept ต้องไม่มี Edit').not.toContain('Edit');
+  67 |     expect(items, 'Original Accept ต้องไม่มี Cancel').not.toContain('Cancel');
+  68 |   });
+  69 | 
+  70 |   // @tc_id 69E-VSED-032 @req_code FR-VS-05
+  71 |   test('69E-VSED-032: ตรวจสอบปุ่มจัดการสำหรับสถานะ Error', async ({ page }) => {
+  72 |     expect(kinds(await menuOf(page, 'Error'))).toEqual(['View', 'Edit', 'XML']);
+  73 |   });
+  74 | 
+  75 |   // @tc_id 69E-VSED-033 @req_code FR-VS-05
+  76 |   test('69E-VSED-033: ตรวจสอบปุ่มจัดการสำหรับสถานะ Sent', async ({ page }) => {
+  77 |     expect(kinds(await menuOf(page, 'Sent'))).toEqual(['View', 'XML']);
+  78 |   });
+  79 | 
+  80 |   // @tc_id 69E-VSED-034 @req_code FR-VS-05
+  81 |   test('69E-VSED-034: ตรวจสอบปุ่มจัดการสำหรับสถานะ Partial Accept', async ({ page }) => {
+  82 |     await openVsed(page);
+  83 |     // VSED has no Partial Accept card; look for such a document in the response columns
+  84 |     const resp = [...await colTexts(page, 'TCD'), ...await colTexts(page, 'MD'), ...await colTexts(page, 'Port')];
+  85 |     const hasCard = await page.getByRole('button', { name: /^Partial Accept: \d+$/ }).count();
+  86 |     test.skip(!hasCard && !resp.some(t => /Partial/i.test(t)),
+  87 |       'BLOCKED: Vessel Schedule ไม่มีสถานะ Partial Accept (การ์ดมีแค่ Draft/Error/Sent, Pre Arrival Accept/Close Vessel, Cancel) และไม่มีเอกสารสถานะนี้');
+  88 |     expect(kinds(await menuOf(page, 'Partial Accept'))).toEqual(['View', 'Edit', 'XML']);
+  89 |   });
+  90 | 
+  91 |   // @tc_id 69E-VSED-035 @req_code FR-VS-05
+  92 |   test('69E-VSED-035: ตรวจสอบปุ่มจัดการสำหรับสถานะ Pre Arrival Accept', async ({ page }) => {
+  93 |     const items = await menuOf(page, 'Pre Arrival Accept');
+  94 |     for (const i of ['View', 'Edit', 'Closed Vessel', 'XML', 'Cancel']) expect(items, `ต้องมีปุ่ม ${i}`).toContain(i);
+  95 |   });
+  96 | });
+  97 | 
+```

@@ -2,8 +2,13 @@ import { test, expect, Page } from '@playwright/test';
 import { login } from './spectra_auth';
 import { gotoRetry, listUrl, fetchRcn as mmanFetch, alertBox, settle } from './mman_helpers';
 import { openClis, rows, clickChip, openTimeline, cellTexts } from './clis_helpers';
+import { dismissAlert } from './vsed_helpers';
 import { timelineDates } from './saop_helpers';
 import { note, flat, blocked } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Non-functional requirements — the 48-hour window and its log (NFR-04), lazy loading (NFR-05), on the real Sea screens.
 
@@ -18,10 +23,17 @@ async function mmanWithRcn(page: Page, rcn: string) {
   await mmanFetch(page, rcn);
   await settle(page, 1500);
   const warn = (await page.locator('body').innerText()).replace(/\s+/g, ' ').match(/[^.]{0,60}48 ชั่วโมง[^.]{0,80}/)?.[0] || '';
-  await page.getByRole('button', { name: 'บันทึก', exact: true }).first().click();
-  const saved = await page.waitForURL(/\/mgt\/edit\//, { timeout: 15000 }).then(() => true, () => false);
-  const msg = (await page.locator('.ant-message, .ant-notification, .alert-overlay:visible').allInnerTexts()).join(' | ').replace(/\s+/g, ' ');
-  return { warn, saved, msg };
+  const alertText = (await page.locator('.alert-overlay:visible').allInnerTexts()).join(' | ').replace(/\s+/g, ' ');
+  await dismissAlert(page);   // the 48-hour warning covers the page until it is closed
+  const clicked = await page.getByRole('button', { name: 'บันทึก', exact: true }).first().click({ timeout: 15000 }).then(() => true, () => false);
+  // late RCN: "กรุณาพบเจ้าหน้าที่… ยกเลิก / ยืนยันบันทึก" asks before saving our Draft
+  const ask = page.locator('.alert-overlay:visible').filter({ hasText: /ยืนยันบันทึก/ });
+  const asked = clicked && await ask.first().waitFor({ timeout: 8000 }).then(() => true, () => false);
+  const askText = asked ? (await ask.first().innerText()).replace(/\s+/g, ' ') : '';
+  if (asked) await ask.first().getByRole('button', { name: 'ยืนยันบันทึก' }).click();
+  const saved = clicked && await page.waitForURL(/\/mgt\/edit\//, { timeout: 20000 }).then(() => true, () => false);
+  const msg = (askText ? `ถามยืนยัน "${askText}" → กดยืนยันบันทึก · ` : '') + (await page.locator('.ant-message, .ant-notification, .alert-overlay:visible').allInnerTexts()).join(' | ').replace(/\s+/g, ' ');
+  return { warn: warn || alertText, saved, msg: clicked ? msg : `กดบันทึกไม่ได้ — หน้าต่างแจ้งเตือนยังบังหน้าจอ (${alertText})` };
 }
 
 /** Rows before / after scrolling to the end of the CLIS list, and the list requests made. */

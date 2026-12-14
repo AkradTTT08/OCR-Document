@@ -18,11 +18,12 @@
       "Measurement Unit": ""
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQAI98HXMJ001",
-      "SQAI98HXMJ002"
+      "SQAI98II05001",
+      "SQAI98II05002"
     ],
-    "made_at": "2026-12-15T01:26:33+07:00"
+    "made_at": "2026-12-15T02:10:34+07:00"
   },
   {
     "name": "MMAN-Import-Duplicate-Container.xlsx",
@@ -44,10 +45,11 @@
       "Container Number": "MIEU4768270"
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQAD98HXML001"
+      "SQAD98II07001"
     ],
-    "made_at": "2026-12-15T01:26:33+07:00"
+    "made_at": "2026-12-15T02:10:34+07:00"
   },
   {
     "name": "MMAN-Import-Incomplete.xlsx",
@@ -68,10 +70,11 @@
       "Measurement Unit": ""
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQAM98HXMO001"
+      "SQAM98II0A001"
     ],
-    "made_at": "2026-12-15T01:26:33+07:00"
+    "made_at": "2026-12-15T02:10:34+07:00"
   },
   {
     "name": "MMAN-Import-Invalid.xlsx",
@@ -92,10 +95,11 @@
       "Measurement Unit": ""
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQAV98HXMR001"
+      "SQAV98II0D001"
     ],
-    "made_at": "2026-12-15T01:26:34+07:00"
+    "made_at": "2026-12-15T02:10:35+07:00"
   },
   {
     "name": "TIFFA-MMAN-Export-Template.xlsx",
@@ -121,11 +125,12 @@
       "Measurement Unit": ""
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQAE98HXMT001",
-      "SQAE98HXMT002"
+      "SQAE98II0F001",
+      "SQAE98II0F002"
     ],
-    "made_at": "2026-12-15T01:26:34+07:00"
+    "made_at": "2026-12-15T02:10:35+07:00"
   },
   {
     "name": "CLIS-Import-Valid.xlsx",
@@ -141,11 +146,12 @@
       "Container Operator Branch": "000000"
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQCU7279430",
-      "SQCU7279446"
+      "SQCU7543538",
+      "SQCU7543543"
     ],
-    "made_at": "2026-12-15T01:26:34+07:00"
+    "made_at": "2026-12-15T02:10:35+07:00"
   },
   {
     "name": "CLIS-Import-Duplicate-Container.xlsx",
@@ -161,10 +167,11 @@
       "Container Operator Branch": "000000"
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQDU7279460"
+      "SQDU7543589"
     ],
-    "made_at": "2026-12-15T01:26:34+07:00"
+    "made_at": "2026-12-15T02:10:35+07:00"
   },
   {
     "name": "CLIS-Import-Invalid-Size.xlsx",
@@ -180,10 +187,11 @@
       "Container Operator Branch": "000000"
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQEU7279490"
+      "SQEU7543617"
     ],
-    "made_at": "2026-12-15T01:26:34+07:00"
+    "made_at": "2026-12-15T02:10:36+07:00"
   },
   {
     "name": "CLIS-Import-Missing-Size.xlsx",
@@ -199,15 +207,16 @@
       "Container Operator Branch": "000000"
     },
     "keep_children": false,
+    "clear_hint": false,
     "last_keys": [
-      "SQFU7279513"
+      "SQFU7543631"
     ],
-    "made_at": "2026-12-15T01:26:34+07:00"
+    "made_at": "2026-12-15T02:10:36+07:00"
   },
   {
     "name": "CLIS-Import-Clean.xlsx",
     "template": "template-CLIS-Inbound.xlsx",
-    "variant": "valid_clean",
+    "variant": "valid",
     "rows": 2,
     "prefix": "SQC",
     "column": "",
@@ -215,14 +224,15 @@
       "Remark": "",
       "Port of Discharge": "THLCH — แหลมฉบัง",
       "Container Operator Tax No.": "099300001060",
-      "Container Operator Branch": "000000"
+      "Container Operator Branch": "000000",
+      "Stowage Position": "0101012"
     },
     "keep_children": false,
+    "clear_hint": true,
     "last_keys": [
-      "SQCU7261684",
-      "SQCU7261690"
+      "SQCU7543651",
+      "SQCU7543667"
     ],
-    "made_at": "2026-12-15T01:23:36+07:00",
-    "note": "CLIS-Import-Valid.xlsx without the description row and with Stowage 0101012 (BAY0502 is refused on save)"
+    "made_at": "2026-12-15T02:10:36+07:00"
   }
 ]

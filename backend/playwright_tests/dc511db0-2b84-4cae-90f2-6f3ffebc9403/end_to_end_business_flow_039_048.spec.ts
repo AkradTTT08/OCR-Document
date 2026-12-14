@@ -6,6 +6,10 @@ import {
 import { openClis, clisRow } from './clis_helpers';
 import { login } from './spectra_auth';
 import { note, flat, timelineOf, blocked, OTHERS, mmanToAccept, validateOn, peekMmanCancel, cancelRefs } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // End-to-end flows of Master Sea Cargo Manifest (MMAN) on the real Sea screens, with our own Draft documents.
 

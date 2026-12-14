@@ -2,6 +2,10 @@ import { test, expect, Page, Locator } from '@playwright/test';
 import { openVsed, clickChip, chipCount, rows, settle, rowMenuItems, closeMenu, openMenu, blockWrites, createVsedDraft, openOwnDraft, colTexts } from './vsed_helpers';
 import { openSaop, rowItem as saopItem, goStep as saopStep, operatorRows } from './saop_helpers';
 import { openClis, readyClis, clisRow, sendClis } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Common requirements — answers from Ezybus (IF-02) and cancelling (IF-03), on the real screens
 

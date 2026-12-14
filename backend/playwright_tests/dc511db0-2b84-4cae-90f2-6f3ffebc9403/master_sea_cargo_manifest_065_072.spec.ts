@@ -5,6 +5,10 @@ import {
   pdfText, modal, settle,
   alertBox,
 } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 /** Block every request that would change data (cancel / send / save), and count them. */
 async function blockWrites(page: Page) {

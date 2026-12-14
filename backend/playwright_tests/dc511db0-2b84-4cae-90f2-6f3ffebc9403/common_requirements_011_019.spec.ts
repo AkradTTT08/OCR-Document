@@ -3,6 +3,10 @@ import { openVsed, clickChip as vsedChip, rows, settle, search as vsedSearch, ro
 import { openSaop, clickChip as saopChip, openTimeline as saopTimeline, openAdd as saopAdd, fetchRcn as saopFetch, FETCH_RCN, readySaop, saopRow, sendSaop } from './saop_helpers';
 import { openClis, openTimeline as clisTimeline, readyClis, clisRow, sendClis, skipIfNoAnswer, openAdd as clisAdd, fetchRcn as clisFetch, rowItem as clisItem } from './clis_helpers';
 import { openList as openMman, filterStatus as mmanStatus } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Common requirements — the same flow in every Sea menu (FR-X-02) and sending to Ezybus (IF-01), on the real screens
 

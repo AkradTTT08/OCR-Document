@@ -3,6 +3,10 @@ import {
   settle, goStep, openClis, rows, rowItem, readyClis, clisRow, download, createClisDraft, addContainer, dismissAlert,
   sendClis, skipIfNoAnswer, openTimeline, messages,
 } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Container List (CLIS) — XML (FR-CL-10) and sending to Ezybus (FR-CL-11), on our own Drafts
 

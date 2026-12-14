@@ -3,6 +3,10 @@ import { login } from './spectra_auth';
 import {
   readyDraft, sendData, skipIfHubDown, listRowOfRef, goStep, settle, rows, btn, sendByRef, gotoRetry,
 } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 const RCN_IN = '23691203100000015';
 const toast = (page: Page) => page.locator('.ant-message, .ant-notification, .alert-overlay:visible, .ant-modal-content:visible');

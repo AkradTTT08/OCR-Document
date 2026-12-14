@@ -3,6 +3,10 @@ import {
   emptySaop, validateSaop, openSaop, clickChip, rows, openTimeline, timelineDates, settle, saopRow, readySaop,
   sendSaop, skipIfNoAnswer, cellTexts,
 } from './saop_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Ship Agent Operator (SAOPER) — Mandatory check (FR-SA-06), Timeline (FR-SA-07), sending (FR-SA-08)
 

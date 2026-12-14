@@ -8,6 +8,10 @@ import {
   pickShipAgent, saveClis, refOnPage,
 } from './clis_helpers';
 import { note, flat, peekCancel, ownOrFirst, blocked, OTHERS, saopToAccept, clisToAccept, clisManualVessel, OWN_SAOP } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // End-to-end flows of Ship Agent Operator (SAOPER) and Container List (CLIS) on the real Sea screens.
 

@@ -3,6 +3,10 @@ import {
   openClis, rows, settle, cellTexts, clickChip, chipCount, CHIPS, rowMenuItems, closeMenu, rowItem, messages, createClisDraft,
   goStep, col, escapeRe,
 } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Container List (CLIS) — search limits, status counts, menus, 48-hour countdown, Draft number
 // (FR-CL-01, FR-CL-02, FR-CL-03)

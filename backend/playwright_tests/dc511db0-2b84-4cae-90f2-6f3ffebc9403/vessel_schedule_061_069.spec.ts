@@ -3,6 +3,10 @@ import {
   createVsedDraft, validateVsed, lastCheck, downloadXml, settle, openVsed, rows, clickChip, openRowTimeline, openOwnDraft, parseDmy,
   colTexts, filterColumn,
 } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule — validation (FR-VS-09) and the status Timeline (FR-VS-10)
 

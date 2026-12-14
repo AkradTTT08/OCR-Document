@@ -6,6 +6,10 @@ import { openClis, clickChip as clisChip, createClisDraft, goStep, chooseImportF
 import { gotoRetry, listUrl, createDraft, goStep as mmanStep, importFile, btn, batchDialog, batchField, saveMgt, fetchRcn as mmanFetch } from './mman_helpers';
 import { login } from './spectra_auth';
 import { note, flat, blocked, OTHERS, peekCancel, peekMmanCancel, validateOn } from './e2e_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // End-to-end flows: import + send + cancel, batch update, RCN reuse and cancelling in every Sea menu.
 

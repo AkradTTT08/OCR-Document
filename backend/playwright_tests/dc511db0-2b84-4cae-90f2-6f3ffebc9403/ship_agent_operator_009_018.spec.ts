@@ -3,6 +3,10 @@ import {
   openSaop, rows, settle, clickChip, chipCount, totalItems, rowMenuItems, closeMenu, rowItem, saopRow, readySaop, createSaopDraft,
   openAdd, fetchRcn, goStep, download, blockWrites, saveSaop, messages, emptySaop, FETCH_RCN,
 } from './saop_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Ship Agent Operator (SAOPER) — menus by status, cards, Original Accept, add page (FR-SA-02, FR-SA-03)
 

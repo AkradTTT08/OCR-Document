@@ -4,6 +4,10 @@ import {
   openVsed, rows, settle, search, colTexts, colIndex, filterColumn, filterEtaRange, ceDate, parseDmy, headerCell, totalItems,
   createVsedDraft, pickDate, saveVsed,
 } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Vessel Schedule list — search, filters and sorting (FR-VS-02), ETA/ATA colours (FR-VS-03)
 

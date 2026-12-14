@@ -3,6 +3,10 @@ import {
   openClis, rows, settle, cellTexts, filterColumn, openColumnFilter, search, totalItems, messages, openAdd, addContainer,
   createClisDraft, goStep, containerPopup,
 } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Container List (CLIS) — list columns, filters and search checks (FR-CL-01), against the real screens
 

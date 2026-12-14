@@ -2,6 +2,10 @@ import { test, expect } from '@playwright/test';
 import {
   settle, openClis, clickChip, rows, rowMenuItems, closeMenu, readyClis, createClisDraft, download, xlsxText, messages,
 } from './clis_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Container List (CLIS) — resend after Error (FR-CL-11) and reports (FR-CL-12)
 

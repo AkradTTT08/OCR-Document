@@ -2,6 +2,10 @@ import { test, expect } from '@playwright/test';
 import { login, td } from './spectra_auth';
 import { openList, rows, rowOf, filterStatus, statusCount, rowMenuItems, closeMenu, goStep, rowAction, listUrl, fetchRcn, settle, gotoRetry,
 } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 test.describe('Master Sea Cargo Manifest', () => {
   // @tc_id 69E-MMAN-001 @req_code FR-MM-01

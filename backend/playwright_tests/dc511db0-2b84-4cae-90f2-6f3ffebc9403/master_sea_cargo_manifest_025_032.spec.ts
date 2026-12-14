@@ -5,6 +5,10 @@ import {
   findRow, modal, settle, firstRcn,
   alertBox, expectClisContainerLocked,
 } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 const RCN_IN = '23691203100000015';
 const checkCard = (page: Page, title: RegExp) =>

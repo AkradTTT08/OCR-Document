@@ -2,6 +2,10 @@ import { test, expect } from '@playwright/test';
 import { login, td } from './spectra_auth';
 import { openList, rows, rowOf, rowAction, goStep, listUrl, fetchRcn, createDraft, alertBox, blCards, addBL, uniqueBL, saveMgt, batchDeleteBL, findRow, gotoRetry,
 } from './mman_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 const num = (s: string) => Number(String(s).replace(/[^\d.]/g, ''));
 

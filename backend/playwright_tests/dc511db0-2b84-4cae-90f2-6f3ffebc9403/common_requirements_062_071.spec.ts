@@ -4,6 +4,10 @@ import { readyClis, download, xlsxText, containerRows, goStep as clisStep } from
 import { openList as openMman, findRow, rowDownload, readDownload, pdfText, createDraft as mmanDraft, goStep as mmanStep, importFile, batchDialog, batchField, btn, rows, settle } from './mman_helpers';
 import { openAdd as saopAdd, fetchRcn, FETCH_RCN, readySaop, goStep as saopStep } from './saop_helpers';
 import { openVsed, filterColumn, colTexts } from './vsed_helpers';
+import { markKnownDefect } from './known_defects';
+
+// a known defect of the system runs as test.fail() (see known_defects.ts)
+test.beforeEach(async ({}, info) => markKnownDefect(info));
 
 // Common requirements — reports (IF-10), SAOPER ↔ VSED (IF-11) and the review items (FR-RM-12), on the real Sea screens
 
