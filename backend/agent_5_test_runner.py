@@ -328,6 +328,12 @@ def run_playwright_test_detailed(filename: str) -> dict:
         os.makedirs(report_dir, exist_ok=True)
         report_path = os.path.join(report_dir, f"run_{uuid.uuid4().hex}.json")
         env = _build_sanitized_subprocess_env()
+        try:   # the test account saved for the project's site (else backend .env)
+            import test_account_store
+            pid_part = clean_rel.split("/")[0]
+            test_account_store.apply_to_env(env, pid_part, os.path.join(tests_dir, pid_part))
+        except Exception as acc_err:
+            logger.info(f"Saved test account not applied: {acc_err}")
         env["PLAYWRIGHT_JSON_OUTPUT_FILE"] = report_path   # current Playwright
         env["PLAYWRIGHT_JSON_OUTPUT_NAME"] = report_path   # older Playwright
 

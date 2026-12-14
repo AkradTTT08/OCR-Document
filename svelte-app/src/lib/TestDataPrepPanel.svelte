@@ -188,10 +188,9 @@
     </p>
     {#if !creds.has_credentials || !creds.has_base_url}
       <div class="tdp-warn">
-        ⚠️ ยังค้นหาไม่ได้: ตั้งค่า
-        {#if !creds.has_credentials}<code>SPECTRA_TEST_USERNAME</code> และ <code>SPECTRA_TEST_PASSWORD</code> (บัญชีทดสอบ){/if}
-        {#if !creds.has_base_url}{#if !creds.has_credentials} และ {/if}<code>SPECTRA_TEST_BASE_URL</code>{/if}
-        ในไฟล์ <code>backend/.env</code> แล้วรีสตาร์ท backend
+        ⚠️ ยังค้นหาไม่ได้:
+        {#if !creds.has_credentials}ยังไม่มีบัญชีทดสอบ — ใส่ Username / Password ของเว็บที่จะทดสอบในช่องด้านบนของ Phase 3 (ระบบบันทึกให้){/if}
+        {#if !creds.has_base_url}{#if !creds.has_credentials} และ {/if}ยังไม่มี URL ของระบบทดสอบ — ตั้ง Target Site ของโปรเจกต์{/if}
       </div>
     {:else}
       <div class="tdp-meta">ระบบที่ค้นหา: <code>{creds.base_url}</code></div>

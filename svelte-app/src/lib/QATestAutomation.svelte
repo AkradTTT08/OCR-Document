@@ -71,6 +71,12 @@
   let exploreUrl = '';
   let exploreUsername = '';
   let explorePassword = '';
+  // Test-site login saved per project and site (password encrypted on the server, never sent back)
+  let savedAccount = null;          // { site, username, password_set, ... }
+  let autoFilledUser = '';
+  let accountUrlSeen = null;
+  let accountTimer = null;
+  let accountSaving = false;
   let playInstructions = '';
   let isExploring = false;
   let exploreResult = null;
@@ -834,9 +840,86 @@
   // ---- 1-Click pre-start checks ----
   let testAccountStatus = null;   // { base_url_set, base_url, username_set, password_set } from backend/.env
 
+  async function loadSavedAccount() {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid) return;
+    const url = exploreUrl || projectDefaultUrl || '';
+    try {
+      const res = await fetch(`/api/agent/test-account?project_id=${encodeURIComponent(pid)}&url=${encodeURIComponent(url)}`);
+      const data = res.ok ? await res.json() : null;
+      savedAccount = data?.account || null;
+      if (savedAccount && (!exploreUsername || exploreUsername === autoFilledUser)) {
+        exploreUsername = savedAccount.username;
+        autoFilledUser = savedAccount.username;
+        explorePassword = '';
+      } else if (!savedAccount && exploreUsername && exploreUsername === autoFilledUser) {
+        exploreUsername = '';
+        autoFilledUser = '';
+      }
+    } catch (e) {
+      savedAccount = null;
+    }
+    loadTestAccountStatus();
+  }
+
+  // Load the saved login whenever the site changes (typing is debounced)
+  $: if (($selectedProjectStore?.id || $selectedProjectStore?.project_id) && exploreUrl !== accountUrlSeen) {
+    accountUrlSeen = exploreUrl;
+    clearTimeout(accountTimer);
+    accountTimer = setTimeout(loadSavedAccount, 400);
+  }
+
+  async function saveTestAccount() {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    const url = exploreUrl || projectDefaultUrl || '';
+    const user = (exploreUsername || '').trim();
+    if (!pid || !url || !user || accountSaving) return;
+    const sameUser = savedAccount && savedAccount.username === user;
+    if (!explorePassword && !(sameUser && savedAccount.password_set)) return;   // a new user needs a password
+    if (sameUser && !explorePassword) return;                                  // nothing changed
+    accountSaving = true;
+    try {
+      const res = await fetch('/api/agent/test-account', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: pid, url, username: user, password: explorePassword })
+      });
+      const data = await res.json();
+      if (!res.ok) { toast(data.error || 'บันทึกบัญชีทดสอบไม่สำเร็จ', 'error'); return; }
+      savedAccount = data.account;
+      autoFilledUser = user;
+      explorePassword = '';
+      toast(`บันทึกบัญชีทดสอบของ ${savedAccount.site} แล้ว — ครั้งหน้าไม่ต้องกรอกใหม่`, 'success');
+      loadTestAccountStatus();
+      loadReadiness(pid);
+    } catch (e) {
+      toast('เชื่อมต่อ backend ไม่ได้', 'error');
+    } finally {
+      accountSaving = false;
+    }
+  }
+
+  async function forgetTestAccount() {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid || !savedAccount) return;
+    if (!window.confirm(`ลบบัญชีทดสอบที่บันทึกไว้ของ ${savedAccount.site} ?`)) return;
+    const url = exploreUrl || projectDefaultUrl || '';
+    const res = await fetch(`/api/agent/test-account?project_id=${encodeURIComponent(pid)}&url=${encodeURIComponent(url)}`, { method: 'DELETE' });
+    if (res.ok) {
+      toast('ลบบัญชีที่บันทึกไว้แล้ว', 'success');
+      if (exploreUsername === autoFilledUser) exploreUsername = '';
+      savedAccount = null;
+      autoFilledUser = '';
+      loadTestAccountStatus();
+      loadReadiness(pid);
+    }
+  }
+
   async function loadTestAccountStatus() {
     try {
-      const res = await fetch('/api/agent/test-account-status');
+      const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+      const q = pid ? `?project_id=${encodeURIComponent(pid)}&url=${encodeURIComponent(exploreUrl || projectDefaultUrl || '')}` : '';
+      const res = await fetch(`/api/agent/test-account-status${q}`);
       testAccountStatus = res.ok ? await res.json() : null;
     } catch (e) {
       testAccountStatus = null;
@@ -858,17 +941,22 @@
     return { level: 'ok', text: `จะเปิด ${u.host}` };
   }
 
-  function checkPipelineLogin(user, pass, urlLevel) {
+  function checkPipelineLogin(user, pass, urlLevel, saved) {
     if (urlLevel !== 'ok') return { level: 'muted', text: 'ใช้เมื่อมี URL' };
-    if (user && pass) return { level: 'ok', text: `เข้าสู่ระบบด้วย ${user} ก่อนเล่นเว็บ (ไม่ถูกบันทึก)` };
+    if (user && !pass && saved?.password_set && saved.username === user) {
+      return { level: 'ok', text: `เข้าสู่ระบบด้วย ${user} (รหัสผ่านที่บันทึกไว้ของ ${saved.site})` };
+    }
+    if (user && pass) return { level: 'ok', text: `เข้าสู่ระบบด้วย ${user} — ระบบจะบันทึกบัญชีนี้ให้โปรเจกต์ (รหัสผ่านเข้ารหัส)` };
     if (user || pass) return { level: 'warn', text: 'กรอกให้ครบทั้ง Username และ Password' };
     return { level: 'warn', text: 'ไม่ได้กรอก — จะเล่นได้แค่หน้า Login' };
   }
 
   function checkTestAccount(st, url) {
-    if (!st) return { level: 'muted', text: 'ยังอ่านสถานะจาก backend/.env ไม่ได้ — จะตรวจอีกครั้งตอนกดเริ่ม' };
+    if (!st) return { level: 'muted', text: 'ยังอ่านสถานะบัญชีทดสอบไม่ได้ — จะตรวจอีกครั้งตอนกดเริ่ม' };
+    if (st.source === 'project') return { level: 'ok', text: `ใช้บัญชีที่บันทึกไว้ของ ${st.saved_site} — Script จะ login ด้วยบัญชีนี้ตอนรัน` };
     const missing = [!st.base_url_set && 'SPECTRA_TEST_BASE_URL', !st.username_set && 'SPECTRA_TEST_USERNAME', !st.password_set && 'SPECTRA_TEST_PASSWORD'].filter(Boolean);
-    if (missing.length) return { level: 'warn', text: `ยังไม่ได้ตั้ง ${missing.join(', ')} ใน backend/.env — สร้าง Script ได้ แต่ตอนรันใน Phase 5 ทุก test จะถูกข้าม` };
+    if (missing.length && !(st.username_set && st.password_set)) return { level: 'warn', text: 'ยังไม่มีบัญชีทดสอบ — ใส่ Username / Password ด้านบนแล้วระบบจะบันทึกให้ (หรือตั้ง SPECTRA_TEST_USERNAME / PASSWORD ใน backend/.env) ไม่อย่างนั้นตอนรันใน Phase 5 ทุก test จะถูกข้าม' };
+    if (missing.length) return { level: 'ok', text: 'ใช้บัญชีจาก backend/.env — Script จะ login ที่ URL ที่เขียนไว้ในสคริปต์' };
     try {
       if (url && new URL(st.base_url).host !== new URL(url).host) {
         return { level: 'warn', text: `ตั้งไว้แล้ว แต่ SPECTRA_TEST_BASE_URL (${new URL(st.base_url).host}) ไม่ตรงกับ URL ด้านบน — Script จะรันกับ ${new URL(st.base_url).host}` };
@@ -878,7 +966,7 @@
   }
 
   $: pipelineUrlCheck = checkPipelineUrl(exploreUrl);
-  $: pipelineLoginCheck = checkPipelineLogin(exploreUsername, explorePassword, pipelineUrlCheck.level);
+  $: pipelineLoginCheck = checkPipelineLogin(exploreUsername, explorePassword, pipelineUrlCheck.level, savedAccount);
   $: pipelineAccountCheck = checkTestAccount(testAccountStatus, exploreUrl);
   $: pipelineBlocked = pipelineUrlCheck.level === 'error' || (pipelineLoginCheck.level === 'warn' && !!(exploreUsername || explorePassword));
 
@@ -2553,6 +2641,7 @@
               <input
                 type="text"
                 bind:value={exploreUsername}
+                on:change={saveTestAccount}
                 placeholder="Username สำหรับ Login เว็บที่จะทดสอบ"
                 aria-label="Username สำหรับ Login (1-Click)"
                 autocomplete="off"
@@ -2562,12 +2651,23 @@
               <input
                 type="password"
                 bind:value={explorePassword}
-                placeholder="Password"
+                on:change={saveTestAccount}
+                placeholder={savedAccount?.password_set && savedAccount.username === exploreUsername ? '•••••••• (บันทึกไว้แล้ว — เว้นว่างได้)' : 'Password'}
                 aria-label="Password สำหรับ Login (1-Click)"
                 autocomplete="new-password"
                 class="url-input"
                 disabled={isRunningAutonomous}
               />
+            </div>
+            <div class="account-saved-line">
+              {#if accountSaving}
+                <span>กำลังบันทึกบัญชี...</span>
+              {:else if savedAccount}
+                <span>💾 บันทึกบัญชี <b>{savedAccount.username}</b> ของ {savedAccount.site} แล้ว (รหัสผ่านเข้ารหัส) — ใช้ตอนเล่นเว็บ, ค้นหาข้อมูลจริง และรันใน Phase 5</span>
+                <button type="button" class="tdp-link-inline" on:click={forgetTestAccount}>ลบที่บันทึก</button>
+              {:else}
+                <span>กรอก Username และ Password แล้วระบบจะบันทึกไว้ให้โปรเจกต์นี้ ครั้งหน้าไม่ต้องกรอกใหม่ (ใช้บัญชีทดสอบเท่านั้น)</span>
+              {/if}
             </div>
             <ul class="pipeline-checklist" aria-label="ตรวจก่อนเริ่ม 1-Click">
               <li class="chk-{pipelineUrlCheck.level}">
@@ -2939,7 +3039,7 @@
                                 {#if rd.start === 'login'}
                                   ล็อกอินด้วยบัญชีทดสอบ
                                   {#if readiness.probe?.has_credentials}<span class="rd-ok">(ตั้งค่าแล้ว)</span>
-                                  {:else}<span class="rd-bad">(ยังไม่ได้ตั้ง SPECTRA_TEST_USERNAME / PASSWORD — test จะถูกข้าม)</span>{/if}
+                                  {:else}<span class="rd-bad">(ยังไม่มีบัญชีทดสอบ — ใส่ Username / Password ในช่องด้านบนของ Phase 3 ไม่อย่างนั้น test จะถูกข้าม)</span>{/if}
                                 {:else if rd.start === 'openApp'}เปิดหน้าแรกโดยไม่ล็อกอิน{:else}—{/if}
                                 {#if readiness.probe?.base_url}ที่ <code>{readiness.probe.base_url}</code>{/if}
                               </span>
@@ -3007,6 +3107,7 @@
                   <input
                     type="text"
                     bind:value={exploreUsername}
+                    on:change={saveTestAccount}
                     placeholder="Username สำหรับ Login (ถ้ามี)"
                     aria-label="Username สำหรับ Login"
                     class="url-input"
@@ -3015,7 +3116,8 @@
                   <input
                     type="password"
                     bind:value={explorePassword}
-                    placeholder="Password (ถ้ามี)"
+                    on:change={saveTestAccount}
+                    placeholder={savedAccount?.password_set && savedAccount.username === exploreUsername ? '•••••••• (บันทึกไว้แล้ว)' : 'Password (ถ้ามี)'}
                     aria-label="Password สำหรับ Login"
                     class="url-input"
                     style="flex: 1;"
@@ -3579,6 +3681,10 @@
 {/if}
 
 <style>
+  .account-saved-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #94a3b8; margin: 6px 0 2px; }
+  .account-saved-line b { color: #e2e8f0; }
+  .tdp-link-inline { background: none; border: none; color: #fca5a5; cursor: pointer; font-size: 12px; text-decoration: underline; padding: 0; }
+
   .tc-run-data { margin-top: 8px; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; background: rgba(2, 6, 23, 0.35); }
   .tc-run-data summary { cursor: pointer; color: #e2e8f0; font-weight: 600; }
   .rd-src { margin-left: 8px; font-weight: 400; color: #64748b; font-size: 11.5px; font-family: Consolas, monospace; }

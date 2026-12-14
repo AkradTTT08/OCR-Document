@@ -157,7 +157,7 @@ class AccuracyReportTests(unittest.TestCase):
         self.assertEqual(rep["verdict_status"], "NOT_RUN")
         self.assertEqual(self.prompts, [])
         self.assertEqual([m["execution_status"] for m in rep["traceability_matrix"]], ["skipped", "skipped", "fixme"])
-        self.assertTrue(any("SPECTRA_TEST_BASE_URL" in r for r in rep["improvement_recommendations"]))
+        self.assertTrue(any("SPECTRA_TEST_USERNAME" in r and "Phase 3" in r for r in rep["improvement_recommendations"]))
 
     def test_mixed_run_scores_come_from_results(self):
         rows = runner.parse_playwright_json_report(MIXED)

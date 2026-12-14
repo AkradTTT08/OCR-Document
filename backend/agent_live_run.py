@@ -436,6 +436,11 @@ def start_live_run(project_id: str, files: list, test_cases: Optional[list] = No
 
     env = _build_sanitized_subprocess_env()
     env["SPECTRA_LIVE_DIR"] = run_dir
+    try:   # the test account saved for the project's site (else backend .env)
+        import test_account_store
+        test_account_store.apply_to_env(env, canonical_pid, os.path.join(tests_dir, canonical_pid))
+    except Exception as acc_err:
+        logger.warning("Saved test account not applied: %s", acc_err)
     if only_ready:
         env["SPECTRA_ONLY_READY"] = "1"
     cmd = cli + ["test", f"--config={LIVE_CONFIG_FILE}"] + clean_files

@@ -543,11 +543,14 @@ def handle_autonomous_qa_pipeline():
 
         payload = get_request_user_payload() or {}
         job = _pipeline_new_job(project_id, payload.get('username') or payload.get('sub'))
+        import test_account_store
+        p_user, p_pass = test_account_store.fill_password(project_id, url, str(data.get('username') or ''),
+                                                          str(data.get('password') or ''))
         params = {
             'project_id': project_id,
             'url': url,
-            'username': str(data.get('username') or ''),
-            'password': str(data.get('password') or ''),
+            'username': p_user,
+            'password': p_pass,
             'play_instructions': str(data.get('play_instructions') or '')[:4000],
             'browser_type': browser_type,
             'rerun_alignment': bool(data.get('rerun_alignment', False)),
@@ -562,15 +565,65 @@ def handle_autonomous_qa_pipeline():
 @bp.route('/api/agent/test-account-status', methods=['GET'])
 @menu_required('qa_automate')
 def get_test_account_status():
-    """Whether the account the generated scripts log in with (SPECTRA_TEST_* in backend/.env) is set. Never returns the values."""
+    """Whether the account the generated scripts log in with is set: the one saved for the
+    project's site (?project_id=&url=), else SPECTRA_TEST_* in backend/.env. Never returns the password."""
     base_url = (os.environ.get('SPECTRA_TEST_BASE_URL') or '').strip()
-    return jsonify({
+    out = {
         'success': True,
         'base_url_set': bool(base_url),
         'base_url': base_url,
         'username_set': bool((os.environ.get('SPECTRA_TEST_USERNAME') or '').strip()),
         'password_set': bool(os.environ.get('SPECTRA_TEST_PASSWORD') or ''),
-    })
+        'source': 'env',
+    }
+    pid = request.args.get('project_id', '')
+    if pid and is_valid_uuid(pid) and check_project_access(pid, payload=get_request_user_payload()) is None:
+        import test_account_store
+        try:
+            saved = test_account_store.get_account(pid, request.args.get('url', ''))
+        except Exception:
+            saved = None
+        if saved and saved['password_set']:
+            out.update({'username_set': True, 'password_set': True, 'source': 'project', 'saved_site': saved['site']})
+    return jsonify(out)
+
+
+@bp.route('/api/agent/test-account', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def get_saved_test_account():
+    """Saved login for the site of ?url= (username only; whether a password is saved)."""
+    import test_account_store
+    pid = _td_project_id()
+    return jsonify({'success': True, 'account': test_account_store.get_account(pid, request.args.get('url', '')),
+                    'accounts': test_account_store.list_accounts(pid)})
+
+
+@bp.route('/api/agent/test-account', methods=['PUT'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def save_test_account():
+    """{project_id, url, username, password?} save the test-site login (password encrypted;
+    empty keeps the saved one)."""
+    import test_account_store
+    data, err = _get_json_dict()
+    if err:
+        return err
+    try:
+        acc = test_account_store.save_account(_td_project_id(), str(data.get('url') or ''), str(data.get('username') or ''),
+                                              str(data.get('password') or ''), updated_by=_request_username())
+    except (ValueError, RuntimeError) as ve:
+        return jsonify({'error': str(ve)}), 400
+    return jsonify({'success': True, 'account': acc})
+
+
+@bp.route('/api/agent/test-account', methods=['DELETE'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def delete_test_account():
+    import test_account_store
+    removed = test_account_store.delete_account(_td_project_id(), request.args.get('url', ''))
+    return jsonify({'success': True, 'removed': removed})
 
 
 @bp.route('/api/agent/autonomous-pipeline/<job_id>', methods=['GET'])
@@ -598,6 +651,9 @@ def _handle_mcp_play_web_impl(*, deprecated: bool = False):
     project_id = data.get('project_id')
     username = str(data.get('username') or '')
     password = str(data.get('password') or '')
+    if project_id and isinstance(raw_url, str):   # project access was checked by the decorator
+        import test_account_store
+        username, password = test_account_store.fill_password(str(project_id), raw_url, username, password)
     play_instructions = str(data.get('play_instructions') or '')[:4000]
     selected_test_cases = data.get('selected_test_cases') if isinstance(data.get('selected_test_cases'), list) else []
     browser_type = str(data.get('browser_type') or 'chromium').strip().lower()

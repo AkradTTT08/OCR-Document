@@ -2373,7 +2373,7 @@ def playwright_mcp_interactive_play(
 # Script generation helpers (no I/O, unit-tested)
 # ------------------------------------------------------------------------------
 AUTH_HELPER_FILE = "spectra_auth.ts"
-AUTH_HELPER_VERSION = "spectra-auth v3"   # bump when build_auth_helper changes; older files are rewritten
+AUTH_HELPER_VERSION = "spectra-auth v4"   # bump when build_auth_helper changes; older files are rewritten
 NOT_READY_MARK = "[ยังไม่พร้อมรัน]"         # same as agent_test_data.NOT_READY_PREFIX
 
 
@@ -2599,7 +2599,7 @@ export async function login(page: Page) {{
   skipIfNotReady();
   const user = process.env.SPECTRA_TEST_USERNAME;
   const pass = process.env.SPECTRA_TEST_PASSWORD;
-  test.skip(!user || !pass, 'ตั้งค่า SPECTRA_TEST_USERNAME และ SPECTRA_TEST_PASSWORD ใน .env ของ backend ก่อนรัน');
+  test.skip(!user || !pass, 'ยังไม่มีบัญชีทดสอบ: ใส่ Username / Password ของเว็บที่จะทดสอบใน Phase 3 ของ Spectra QA หรือตั้ง SPECTRA_TEST_USERNAME และ SPECTRA_TEST_PASSWORD ใน .env ของ backend');
   await openApp(page);
   const passField = page.locator('input[type="password"]').first();
   const onLoginPage = await passField.waitFor({{ state: 'visible', timeout: 8000 }}).then(() => true).catch(() => false);
@@ -3109,7 +3109,7 @@ def evaluate_automation_business_and_flow_accuracy(
 
         if not recommendations:
             if has_run and counts["skipped"] and not executed:
-                recommendations.append("ตั้ง SPECTRA_TEST_BASE_URL / SPECTRA_TEST_USERNAME / SPECTRA_TEST_PASSWORD ใน backend/.env แล้วรีสตาร์ท backend ก่อนรันอีกครั้ง")
+                recommendations.append("ใส่ Username / Password ของเว็บที่จะทดสอบใน Phase 3 (ระบบบันทึกให้ต่อโปรเจกต์) หรือตั้ง SPECTRA_TEST_USERNAME / SPECTRA_TEST_PASSWORD ใน backend/.env แล้วรันอีกครั้ง")
             if counts.get("not_ready"):
                 recommendations.append(f"เตรียม Test Data จริงให้อีก {counts['not_ready']} test ใน Phase 3 (ค้นหาข้อมูลจริงจากระบบ หรือยืนยันข้อมูลเอง) แล้วรันใหม่")
             if counts["failed"]:

@@ -604,7 +604,7 @@ def _login(page, base_url: str, user: str, password: str) -> None:
     try:
         pw.wait_for(state="hidden", timeout=20000)
     except Exception:
-        raise LoginError("ล็อกอินด้วยบัญชีทดสอบไม่สำเร็จ ตรวจ SPECTRA_TEST_USERNAME / SPECTRA_TEST_PASSWORD")
+        raise LoginError("ล็อกอินด้วยบัญชีทดสอบไม่สำเร็จ ตรวจ Username / Password ที่บันทึกใน Phase 3")
     try:
         page.wait_for_load_state("networkidle", timeout=8000)
     except Exception:
@@ -647,8 +647,6 @@ def probe_one_menu(page, base_url: str, path: list, user: str, password: str) ->
 
 
 def _probe_creds(project_id: str):
-    user = os.environ.get("SPECTRA_TEST_USERNAME", "").strip()
-    password = os.environ.get("SPECTRA_TEST_PASSWORD", "")
     base = os.environ.get("SPECTRA_TEST_BASE_URL", "").strip()
     if not base:
         try:
@@ -660,7 +658,9 @@ def _probe_creds(project_id: str):
             base = (row[0] or "").strip() if row else ""
         except Exception:
             base = ""
-    return base, user, password
+    import test_account_store   # saved for the project's site in Phase 3, else backend .env
+    acc = test_account_store.resolve(project_id, base)
+    return base, acc["username"], acc["password"]
 
 
 def probe_credentials_status(project_id: str) -> dict:
@@ -732,7 +732,7 @@ def start_probe(project_id: str, menu_names: list, started_by: str = "") -> dict
     pid = _canonical(project_id)
     base, user, password = _probe_creds(pid)
     if not (user and password):
-        raise ValueError("ตั้งค่า SPECTRA_TEST_USERNAME และ SPECTRA_TEST_PASSWORD (บัญชีทดสอบ) ใน backend/.env แล้วรีสตาร์ท backend ก่อน")
+        raise ValueError("ยังไม่มีบัญชีทดสอบ: ใส่ Username / Password ของเว็บที่จะทดสอบใน Phase 3 (ระบบบันทึกให้) หรือตั้ง SPECTRA_TEST_USERNAME / PASSWORD ใน backend/.env")
     if not base:
         raise ValueError("ยังไม่มี URL ของระบบทดสอบ ตั้ง SPECTRA_TEST_BASE_URL หรือ Target Site ของโปรเจกต์ก่อน")
     from agent_playwright_automation import validate_navigation_url
