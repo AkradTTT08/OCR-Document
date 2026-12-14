@@ -738,6 +738,100 @@ def generate_test_script():
         return jsonify({'error': 'Test script generation failed'}), 500
 
 
+@bp.route('/api/agent/live-run', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def start_live_run_route():
+    """Phase 5 run modal: run spec files one test at a time and stream progress + screen."""
+    data, err = _get_json_dict()
+    if err:
+        return err
+    project_id = str(data.get('project_id') or '').strip()
+    files = data.get('files') if isinstance(data.get('files'), list) else []
+    if data.get('all_files'):
+        from agent_playwright_automation import list_current_suites
+        files = [s['saved_path'] for s in list_current_suites(project_id)]
+    files = [str(f) for f in files][:300]
+    try:
+        from agent_playwright_automation import get_or_extract_project_test_cases
+        ok_tc, tc_res = get_or_extract_project_test_cases(project_id, force_refresh=False)
+        test_cases = tc_res.get('test_cases', []) if ok_tc and isinstance(tc_res, dict) else []
+    except Exception:
+        test_cases = []
+    from agent_live_run import job_status, start_live_run
+    try:
+        job = start_live_run(project_id, files, test_cases)
+    except RuntimeError as busy:
+        return jsonify({'error': 'มีการรันอื่นกำลังทำงานอยู่ รอให้เสร็จหรือกดหยุดก่อน',
+                        'running_job_id': str(busy)}), 409
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    return jsonify(job_status(job)), 202
+
+
+def _live_job_or_404(job_id):
+    from agent_live_run import get_job
+    job = get_job(job_id, request.args.get('project_id', ''))
+    if not job:
+        return None, (jsonify({'error': 'ไม่พบการรันนี้ (อาจถูกล้างไปแล้ว)'}), 404)
+    return job, None
+
+
+@bp.route('/api/agent/live-run/<job_id>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_status(job_id):
+    job, err = _live_job_or_404(job_id)
+    if err:
+        return err
+    from agent_live_run import job_status
+    return jsonify(job_status(job))
+
+
+@bp.route('/api/agent/live-run/<job_id>/stop', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_stop(job_id):
+    job, err = _live_job_or_404(job_id)
+    if err:
+        return err
+    from agent_live_run import stop_job
+    stop_job(job)
+    return jsonify({'success': True})
+
+
+@bp.route('/api/agent/live-run/<job_id>/image/<name>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_image(job_id, name):
+    job, err = _live_job_or_404(job_id)
+    if err:
+        return err
+    from agent_live_run import image_path
+    path = image_path(job, name)
+    if not path:
+        return jsonify({'error': 'ไม่พบภาพ'}), 404
+    resp = send_file(path, mimetype='image/png' if path.lower().endswith('.png') else 'image/jpeg', max_age=0)
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@bp.route('/api/agent/live-run/<job_id>/report', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_report(job_id):
+    job, err = _live_job_or_404(job_id)
+    if err:
+        return err
+    from agent_live_run import build_report_html
+    name = re.sub(r'[^\w\- ]', '', str(request.args.get('name') or ''))[:60]
+    body = build_report_html(job, name)
+    stamp = (job.get('started_at') or '').replace(':', '').replace('-', '')[:13]
+    resp = Response(body, mimetype='text/html; charset=utf-8')
+    resp.headers['Content-Disposition'] = f'attachment; filename="playwright-report-{stamp or job["job_id"][:8]}.html"'
+    return resp
+
+
 @bp.route('/api/agent/project-scripts/<project_id>', methods=['GET'])
 @menu_required('qa_automate')
 @project_access_required(required=True, validate_uuid=True)

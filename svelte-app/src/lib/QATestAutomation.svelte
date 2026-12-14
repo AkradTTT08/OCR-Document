@@ -7,6 +7,7 @@
   import { selectedProjectStore, qaRefinementFeedback } from './qaHistoryStore.js';
   import ProjectSelection from './ProjectSelection.svelte';
   import QAAgentBadge from './QAAgentBadge.svelte';
+  import LiveRunModal from './LiveRunModal.svelte';
   import { QA_AGENT_BY_VIEW } from './qaAgentsCatalog.js';
 
   const qaAgent = QA_AGENT_BY_VIEW.qa_automate;
@@ -78,6 +79,7 @@
   // Phase 5: Execution, Self-Healing & Business/Flow Accuracy Evaluation state
   let activePhase = 1; // 1 | 2 | 3 | 4 | 5 | 'all'
   let isRunningTest = false;
+  let liveRun = null;   // { files, allFiles, title } while the live run modal is open
   let runTestSuccess = null;
   let runTestOutput = null;
   let runTestVerdict = null;   // passed | partial | not_run | failed | error (from the real run)
@@ -1297,7 +1299,14 @@
     return `${parts.join(' · ')} จาก ${c.total} test`;
   }
 
-  async function startTestExecution() {
+  // Phase 5 Run: opens the live run modal (page view, steps per test, error location, report)
+  function startTestExecution(allFiles = false) {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    const file = selectedTestSuite?.saved_path;
+    if (!pid || (!allFiles && !file)) {
+      toast('เลือกไฟล์สคริปต์ใน Phase 4 ก่อนรัน', 'warning');
+      return;
+    }
     isRunningTest = true;
     runTestSuccess = null;
     runTestOutput = null;
@@ -1307,47 +1316,26 @@
     runTestError = null;
     healResult = null;
     healError = null;
-    try {
-      const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
-      toast('กำลังรันสคริปต์ Playwright และวัดผลความแม่นยำเทียบกับ Flow และ Business ของลูกค้า...', 'info');
-      const res = await fetch('/api/agent/run-test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project_id: pid,
-          file_name: selectedTestSuite?.saved_path || generateResult?.file_name,
-          code: selectedTestSuite?.code || generateResult?.code || '',
-          selected_test_cases: selectedTestCasesList,
-          recorded_actions: exploreResult?.recorded_actions || [],
-          evaluate_accuracy: true
-        })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        runTestSuccess = data.success;
-        runTestOutput = data.output;
-        runTestVerdict = data.verdict || (data.success ? 'passed' : 'failed');
-        runTestCounts = data.counts || null;
-        runTestResults = Array.isArray(data.results) ? data.results : null;
-        accuracyReport = data.accuracy_report || null;
-        const c = runTestCounts;
-        const msg = {
-          passed: `ผ่านจริงทุก test (${c?.passed}/${c?.total})`,
-          partial: `ผ่านจริง ${c?.passed}/${c?.total} — ที่เหลือถูกข้าม ไม่ได้ตรวจ`,
-          not_run: `ยังไม่ได้ตรวจกับระบบจริง — ทั้ง ${c?.total || 0} test ถูกข้าม (ดูสาเหตุในตาราง)`,
-          failed: `มี test ล้มเหลว ${c?.failed} ข้อ — กด Self-Healing ให้ AI ช่วยแก้ได้`,
-          error: 'รันสคริปต์ไม่สำเร็จ — ดู Console Output'
-        }[runTestVerdict] || 'รันเสร็จแล้ว';
-        toast(msg, runTestVerdict === 'passed' ? 'success' : (runTestVerdict === 'failed' || runTestVerdict === 'error' ? 'error' : 'warning'), 7000);
-      } else {
-        runTestError = data.error || 'Failed to run test';
-      }
-    } catch (err) {
-      console.error(err);
-      runTestError = 'Network error during execution.';
-    } finally {
-      isRunningTest = false;
-    }
+    liveRun = allFiles
+      ? { files: [], allFiles: true, title: `ทุกไฟล์ของโปรเจกต์ (${generateResult?.suites?.length || 0} ไฟล์)` }
+      : { files: [file], allFiles: false, title: selectedTestSuite?.file_name || file.split('/').pop() };
+  }
+
+  function onLiveRunDone(e) {
+    const d = e.detail || {};
+    runTestResults = Array.isArray(d.results) ? d.results : null;
+    runTestCounts = d.counts || null;
+    runTestVerdict = d.verdict || null;
+    runTestSuccess = d.verdict === 'passed' || d.verdict === 'partial' || d.verdict === 'not_run';
+    runTestOutput = d.output || '';
+    isRunningTest = false;
+    // The scorecard below is for one file; a run of every file is summarised in the modal and its report
+    if (liveRun && !liveRun.allFiles) runStandaloneAccuracyEvaluation();
+  }
+
+  function onLiveRunClose() {
+    liveRun = null;
+    isRunningTest = false;
   }
 
   async function runStandaloneAccuracyEvaluation() {
@@ -3132,7 +3120,7 @@
                         <button
                           type="button"
                           class="btn-primary-action"
-                          on:click={() => { activePhase = 5; startTestExecution(); }}
+                          on:click={() => { activePhase = 5; startTestExecution(false); }}
                         >
                           ▶️ รันสคริปต์นี้ & วัดผลความแม่นยำ →
                         </button>
@@ -3180,21 +3168,32 @@
             </div>
           </div>
           <p class="desc-text">
-            รันไฟล์ที่เลือกด้วย Playwright จริง แล้วสรุป <strong>ผลรันราย test</strong> (ผ่าน / ล้มเหลว / ถูกข้าม) — คะแนน "ผ่านจริง" นับเฉพาะ test ที่ได้รันและผ่านบนระบบจริง ส่วนการตรวจ Assertion ด้วย AI เป็นการอ่านโค้ด ไม่ใช่ผลรัน
+            รันไฟล์ที่เลือกด้วย Playwright จริง ทีละ test ในหน้าต่างที่<strong>เห็นหน้าเว็บขณะรัน</strong> พร้อมบอกว่ามาจาก Test Case ข้อไหน, Error ตรงบรรทัดไหน และดาวน์โหลดรายงานได้ แล้วสรุป <strong>ผลรันราย test</strong> (ผ่าน / ล้มเหลว / ถูกข้าม) — คะแนน "ผ่านจริง" นับเฉพาะ test ที่ได้รันและผ่านบนระบบจริง ส่วนการตรวจ Assertion ด้วย AI เป็นการอ่านโค้ด ไม่ใช่ผลรัน
           </p>
 
           <div class="execution-action-bar">
             <button
               type="button"
               class="btn-primary-action"
-              on:click={startTestExecution}
-              disabled={isRunningTest || !generateResult}
+              on:click={() => startTestExecution(false)}
+              disabled={isRunningTest || !selectedTestSuite}
+              title={selectedTestSuite ? `รัน ${selectedTestSuite.file_name}` : 'เลือกไฟล์ใน Phase 4 ก่อน'}
             >
               {#if isRunningTest}
-                <div class="spinner-small"></div> กำลังรัน Playwright & วัดผลความแม่นยำ...
+                <div class="spinner-small"></div> กำลังรัน Playwright...
               {:else}
                 ▶️ รันสคริปต์ทดสอบ & วัดผลความแม่นยำ (Run & Evaluate)
               {/if}
+            </button>
+
+            <button
+              type="button"
+              class="btn-secondary-sm"
+              on:click={() => startTestExecution(true)}
+              disabled={isRunningTest || !generateResult?.suites?.length}
+              title="รันทุกไฟล์ทีละ test พร้อมดูหน้าจอและออกรายงานรวม"
+            >
+              ▶️ รันทุกไฟล์ ({generateResult?.suites?.length || 0})
             </button>
 
             <button
@@ -3374,6 +3373,18 @@
     {/if}
   </div>
 </div>
+
+{#if liveRun}
+  <LiveRunModal
+    projectId={$selectedProjectStore?.id || $selectedProjectStore?.project_id}
+    projectName={$selectedProjectStore?.project_code || $selectedProjectStore?.name || ''}
+    files={liveRun.files}
+    allFiles={liveRun.allFiles}
+    title={liveRun.title}
+    on:done={onLiveRunDone}
+    on:close={onLiveRunClose}
+  />
+{/if}
 
 <style>
   .qa-automate-wrapper {

@@ -2521,7 +2521,32 @@ def build_auth_helper(target_url: str) -> str:
 //   SPECTRA_TEST_BASE_URL, SPECTRA_TEST_USERNAME, SPECTRA_TEST_PASSWORD
 export const BASE_URL = process.env.SPECTRA_TEST_BASE_URL || '{safe_url}';
 
+// Live view for the Spectra QA run modal: only when the app sets SPECTRA_LIVE_DIR, the page's
+// screen is streamed (Chrome DevTools screencast) to <SPECTRA_LIVE_DIR>/frame.jpg. No effect otherwise.
+const liveStarted = new WeakSet<Page>();
+export async function startLiveView(page: Page) {{
+  const dir = process.env.SPECTRA_LIVE_DIR;
+  if (!dir || liveStarted.has(page)) return;
+  liveStarted.add(page);
+  try {{
+    const fs = require('fs');
+    const path = require('path');
+    const target = path.join(dir, 'frame.jpg');
+    const cdp = await page.context().newCDPSession(page);
+    cdp.on('Page.screencastFrame', (f: any) => {{
+      try {{
+        const tmp = target + '.' + process.pid + '.tmp';
+        fs.writeFileSync(tmp, Buffer.from(f.data, 'base64'));
+        try {{ fs.renameSync(tmp, target); }} catch {{ fs.copyFileSync(tmp, target); fs.rmSync(tmp, {{ force: true }}); }}
+      }} catch {{ /* a dropped frame is fine */ }}
+      cdp.send('Page.screencastFrameAck', {{ sessionId: f.sessionId }}).catch(() => {{}});
+    }});
+    await cdp.send('Page.startScreencast', {{ format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 800 }});
+  }} catch {{ /* live view is optional (non-Chromium browsers) */ }}
+}}
+
 export async function openApp(page: Page) {{
+  await startLiveView(page);
   await page.goto(BASE_URL, {{ waitUntil: 'domcontentloaded' }});
 }}
 
@@ -2545,6 +2570,22 @@ export async function login(page: Page) {{
   await expect(passField).toBeHidden({{ timeout: 20000 }});
 }}
 """
+
+
+def ensure_live_auth_helper(project_tests_dir: str) -> None:
+    """Older projects have a spectra_auth.ts without the live view hook: rewrite it with the
+    same default URL so the run modal can show the page. Specs are not touched."""
+    path = os.path.join(project_tests_dir, AUTH_HELPER_FILE)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            current = fh.read()
+    except OSError:
+        current = ""
+    if "startLiveView" in current:
+        return
+    m = re.search(r"SPECTRA_TEST_BASE_URL \|\| '([^']*)'", current)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(build_auth_helper(m.group(1) if m else ""))
 
 
 def build_script_batch_prompt(menu: str, cases: list, target_url: str, web_context: str = "") -> str:
