@@ -9,6 +9,7 @@
   export let projectName = '';
   export let files = [];          // saved paths, e.g. "<project>/container_list_001_008.spec.ts"
   export let allFiles = false;    // run every spec of the project
+  export let onlyReady = false;   // tests whose Test Data is not ready skip themselves
   export let title = '';
 
   const dispatch = createEventDispatcher();
@@ -36,7 +37,8 @@
     flaky: { icon: '✓', label: 'ผ่านหลังรันซ้ำ', cls: 'ok' },
     failed: { icon: '✕', label: 'ล้มเหลว', cls: 'bad' },
     skipped: { icon: '⤼', label: 'ถูกข้าม', cls: 'warn' },
-    fixme: { icon: '⤼', label: 'fixme (ไม่ได้รัน)', cls: 'warn' }
+    fixme: { icon: '⤼', label: 'fixme (ไม่ได้รัน)', cls: 'warn' },
+    not_ready: { icon: '◇', label: 'ยังไม่มี Test Data จริง', cls: 'nodata' }
   };
   const st = (s) => STATUS[s] || { icon: '•', label: s || '-', cls: 'muted' };
   const q = () => `project_id=${encodeURIComponent(projectId)}`;
@@ -96,7 +98,8 @@
     });
     const c = job.counts || {};
     toast(job.status === 'stopped' ? 'หยุดการรันแล้ว'
-      : `รันเสร็จ: ผ่าน ${c.passed || 0} · ล้มเหลว ${c.failed || 0} · ถูกข้าม ${(c.skipped || 0) + (c.fixme || 0)}`,
+      : `รันเสร็จ: ผ่าน ${c.passed || 0} · ล้มเหลว ${c.failed || 0} · ถูกข้าม ${(c.skipped || 0) + (c.fixme || 0)}`
+        + (c.not_ready ? ` · ยังไม่มี Test Data จริง ${c.not_ready}` : ''),
       c.failed ? 'error' : (c.executed ? 'success' : 'warning'), 6000);
   }
 
@@ -106,7 +109,7 @@
       const res = await fetch('/api/agent/live-run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: projectId, files, all_files: allFiles })
+        body: JSON.stringify({ project_id: projectId, files, all_files: allFiles, only_ready: onlyReady })
       });
       const data = await res.json();
       if (res.status === 409 && data.running_job_id) {
@@ -209,6 +212,7 @@
         <span class="chip ok">✓ {(counts.passed || 0) + (counts.flaky || 0)}</span>
         <span class="chip bad">✕ {counts.failed || 0}</span>
         <span class="chip warn">⤼ {(counts.skipped || 0) + (counts.fixme || 0)}</span>
+        {#if onlyReady || counts.not_ready}<span class="chip nodata" title="ข้ามเพราะ Test Data ยังไม่พร้อม (ดูใน Phase 3)">◇ {counts.not_ready || 0}</span>{/if}
       </div>
       <div class="lr-actions">
         {#if running}
@@ -259,7 +263,9 @@
                 <img src={liveUrl} alt="หน้าเว็บขณะรัน" />
               {:else}
                 <div class="lr-screen-empty">
-                  {#if selected?.status === 'skipped' || selected?.status === 'fixme'}
+                  {#if selected?.status === 'not_ready'}
+                    ยังไม่ได้รัน เพราะ Test Data ยังไม่พร้อม — เตรียมข้อมูลใน Phase 3 แล้วรันใหม่
+                  {:else if selected?.status === 'skipped' || selected?.status === 'fixme'}
                     test นี้ไม่ได้เปิดหน้าเว็บ — {selected.reason || 'ถูกข้าม'}
                   {:else if running}
                     รอหน้าเว็บแรก...
@@ -308,6 +314,8 @@
                     <pre class="lr-error-msg">{selected.error.message}</pre>
                     {#if selected.error.snippet}<pre class="lr-snippet">{selected.error.snippet}</pre>{/if}
                   </div>
+                {:else if selected.reason && selected.status === 'not_ready'}
+                  <div class="lr-nodata">◇ ยังไม่มี Test Data จริง: {selected.reason}</div>
                 {:else if selected.reason && (selected.status === 'skipped' || selected.status === 'fixme')}
                   <div class="lr-skip">⤼ {selected.reason}</div>
                 {/if}
@@ -353,6 +361,10 @@
   .chip.ok { background: rgba(34, 197, 94, 0.15); color: #4ade80; }
   .chip.bad { background: rgba(239, 68, 68, 0.15); color: #f87171; }
   .chip.warn { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
+  .chip.nodata { background: rgba(129, 140, 248, 0.15); color: #a5b4fc; }
+  .lr-item.nodata .lr-ico { color: #a5b4fc; }
+  .lr-badge.nodata { color: #a5b4fc; }
+  .lr-nodata { background: rgba(129, 140, 248, 0.1); color: #c7d2fe; border-radius: 8px; padding: 7px 10px; font-size: 12.5px; margin-bottom: 8px; }
   .lr-actions { display: flex; gap: 8px; }
   .lr-btn { background: rgba(99, 102, 241, 0.18); color: #e0e7ff; border: 1px solid rgba(99, 102, 241, 0.45); border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; }
   .lr-btn:disabled { opacity: 0.45; cursor: not-allowed; }

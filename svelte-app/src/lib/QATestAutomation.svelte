@@ -8,6 +8,7 @@
   import ProjectSelection from './ProjectSelection.svelte';
   import QAAgentBadge from './QAAgentBadge.svelte';
   import LiveRunModal from './LiveRunModal.svelte';
+  import TestDataPrepPanel from './TestDataPrepPanel.svelte';
   import { QA_AGENT_BY_VIEW } from './qaAgentsCatalog.js';
 
   const qaAgent = QA_AGENT_BY_VIEW.qa_automate;
@@ -40,6 +41,18 @@
   let isLoadingTestCases = false;
   let tcSearchText = '';
   let tcTypeFilter = 'ALL';
+  // Test Data readiness (Phase 3) and "run only ready cases" (Phase 5)
+  let readiness = null;
+  let readinessFilter = 'ALL';
+  let showDataPrep = false;
+  let onlyReady = true;
+  let readinessBusyId = '';
+  const READY_META = {
+    ready: { icon: '🟢', label: 'พร้อมรัน' },
+    needs_data: { icon: '🟡', label: 'ต้องหาข้อมูลจริง' },
+    needs_file: { icon: '🟠', label: 'ต้องเตรียมไฟล์' },
+    needs_account: { icon: '🔴', label: 'ต้องมีบัญชี/สิทธิ์อื่น' }
+  };
   let showAddTcModal = false;
   let newTcForm = {
     tc_id: 'TC-CUSTOM-01',
@@ -366,6 +379,7 @@
         const data = await res.json();
         if (data.success) {
           projectTestCases = data.test_cases || [];
+          loadReadiness(projectId);
           if (forceRefresh) {
             toast(`ดึงและสกัด Test Case จากระบบสำเร็จ ${projectTestCases.length} รายการ`, 'success');
             loadEcosystemStatus(projectId);
@@ -378,6 +392,64 @@
       isLoadingTestCases = false;
     }
   }
+
+  async function loadReadiness(projectId) {
+    const pid = projectId || $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid) return;
+    try {
+      const res = await fetch(`/api/agent/test-data/readiness?project_id=${encodeURIComponent(pid)}`);
+      if (res.ok) readiness = await res.json();
+    } catch (e) {
+      console.warn('Failed to load test data readiness', e);
+    }
+  }
+
+  async function setCaseReadiness(tc, status) {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid) return;
+    readinessBusyId = tc.tc_id;
+    try {
+      const res = await fetch('/api/agent/test-data/readiness', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: pid, tc_ids: [tc.tc_id], status })
+      });
+      const data = await res.json();
+      if (!res.ok) { toast(data.error || 'บันทึกสถานะไม่สำเร็จ', 'error'); return; }
+      await loadReadiness(pid);
+      toast(status === 'ready' ? `${tc.tc_id}: ยืนยันว่า Test Data ใช้รันได้แล้ว` : `${tc.tc_id}: เปลี่ยนสถานะแล้ว`, 'success');
+    } catch {
+      toast('เชื่อมต่อ backend ไม่ได้', 'error');
+    } finally {
+      readinessBusyId = '';
+    }
+  }
+
+  async function applyRealData(tc) {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    readinessBusyId = tc.tc_id;
+    try {
+      const res = await fetch('/api/agent/test-data/apply', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: pid, tc_ids: [tc.tc_id] })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.applied?.length) { toast(data.error || 'ใช้ข้อมูลไม่สำเร็จ', 'error'); return; }
+      await onDataPrepChanged({ detail: { testCasesChanged: true } });
+      toast(`${tc.tc_id}: ใช้ข้อมูลจริงแล้ว`, 'success');
+    } catch {
+      toast('เชื่อมต่อ backend ไม่ได้', 'error');
+    } finally {
+      readinessBusyId = '';
+    }
+  }
+
+  async function onDataPrepChanged(e) {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (e?.detail?.testCasesChanged) await loadProjectTestCases(pid, false);
+    else await loadReadiness(pid);
+  }
+
+  const readyOf = (tc) => readiness?.cases?.[tc.tc_id] || null;
 
   async function addCustomTestCase() {
     if (!newTcForm.title.trim()) {
@@ -446,6 +518,7 @@
           projectTestCases = data.test_cases;
         }
         toast(isNew ? `บันทึก Test Case ${tc.tc_id} ลงฐานข้อมูลแล้ว` : `บันทึก Test Data ของ ${tc.tc_id} เรียบร้อยแล้ว`, 'success');
+        loadReadiness(pid);
       } else {
         toast(data.error || 'ไม่สามารถบันทึก Test Case ได้', 'error');
       }
@@ -1029,6 +1102,9 @@
     if (tcTypeFilter !== 'ALL' && (tc.type || '').toLowerCase() !== tcTypeFilter.toLowerCase()) {
       return false;
     }
+    if (readinessFilter !== 'ALL' && readiness?.cases?.[tc.tc_id]?.status !== readinessFilter) {
+      return false;
+    }
     if (!tcSearchText.trim()) return true;
     const q = tcSearchText.toLowerCase();
     return (
@@ -1288,6 +1364,7 @@
     failed: { cls: 'bad', text: '✕ ล้มเหลว' },
     skipped: { cls: 'muted', text: '⏭ ถูกข้าม' },
     fixme: { cls: 'muted', text: '⏸ fixme' },
+    not_ready: { cls: 'muted', text: '◇ ยังไม่มี Test Data จริง' },
     not_run: { cls: 'muted', text: '– ยังไม่ได้รัน' },
     unknown: { cls: 'muted', text: '? ไม่ทราบผล' }
   };
@@ -1296,6 +1373,7 @@
     if (!c) return '';
     const parts = [`ผ่าน ${c.passed + (c.flaky || 0)}`, `ล้มเหลว ${c.failed}`, `ถูกข้าม ${c.skipped}`];
     if (c.fixme) parts.push(`fixme ${c.fixme}`);
+    if (c.not_ready) parts.push(`ยังไม่มี Test Data จริง ${c.not_ready}`);
     return `${parts.join(' · ')} จาก ${c.total} test`;
   }
 
@@ -1317,8 +1395,8 @@
     healResult = null;
     healError = null;
     liveRun = allFiles
-      ? { files: [], allFiles: true, title: `ทุกไฟล์ของโปรเจกต์ (${generateResult?.suites?.length || 0} ไฟล์)` }
-      : { files: [file], allFiles: false, title: selectedTestSuite?.file_name || file.split('/').pop() };
+      ? { files: [], allFiles: true, onlyReady, title: `ทุกไฟล์ของโปรเจกต์ (${generateResult?.suites?.length || 0} ไฟล์)` }
+      : { files: [file], allFiles: false, onlyReady, title: selectedTestSuite?.file_name || file.split('/').pop() };
   }
 
   function onLiveRunDone(e) {
@@ -2710,6 +2788,31 @@
                 </div>
               </div>
 
+              {#if readiness && projectTestCases.length}
+                <div class="readiness-bar" aria-label="ความพร้อมของ Test Data">
+                  <span class="readiness-title">ความพร้อมของ Test Data (ข้อที่เลือก):</span>
+                  <button type="button" class="ready-chip" class:active={readinessFilter === 'ALL'} on:click={() => (readinessFilter = 'ALL')}>ทั้งหมด</button>
+                  {#each Object.entries(READY_META) as [key, meta]}
+                    <button type="button" class="ready-chip chip-{key}" class:active={readinessFilter === key}
+                      on:click={() => (readinessFilter = readinessFilter === key ? 'ALL' : key)}>
+                      {meta.icon} {meta.label} <b>{readiness.counts?.[key] || 0}</b>
+                    </button>
+                  {/each}
+                  <button type="button" class="btn-secondary-sm" on:click={() => (showDataPrep = !showDataPrep)}>
+                    {showDataPrep ? 'ซ่อนเครื่องมือเตรียมข้อมูล' : '🔎 หาข้อมูลจริง / 📁 ไฟล์ทดสอบ'}
+                    {#if Object.keys(readiness.suggestions || {}).length}<span class="ready-sugg-dot">{Object.keys(readiness.suggestions).length}</span>{/if}
+                  </button>
+                </div>
+                {#if showDataPrep}
+                  <TestDataPrepPanel
+                    projectId={$selectedProjectStore?.id || $selectedProjectStore?.project_id}
+                    {readiness}
+                    on:changed={onDataPrepChanged}
+                    on:close={() => (showDataPrep = false)}
+                  />
+                {/if}
+              {/if}
+
               {#if isLoadingTestCases}
                 <div class="loading-state">
                   <div class="spinner"></div>
@@ -2745,6 +2848,11 @@
                           <span class="tc-type-badge type-{(tc.type || 'Positive').toLowerCase()}">{tc.type || 'Positive'}</span>
                           <span class="priority-tag prio-{(tc.priority || 'P1').toLowerCase()}">{tc.priority || 'P1'}</span>
                           <span class="tc-src-tag">{tc.source_doc}</span>
+                          {#if readyOf(tc)}
+                            <span class="tc-ready-badge chip-{readyOf(tc).status}" title={readyOf(tc).reason}>
+                              {READY_META[readyOf(tc).status]?.icon} {READY_META[readyOf(tc).status]?.label}
+                            </span>
+                          {/if}
                         </div>
                       </div>
 
@@ -2792,6 +2900,28 @@
                           🗑️ ลบ
                         </button>
                       </div>
+                      {#if readyOf(tc)}
+                        {@const r = readyOf(tc)}
+                        {@const sugg = readiness?.suggestions?.[tc.tc_id]}
+                        <div class="tc-ready-row chip-{r.status}">
+                          <span class="tc-ready-reason">{READY_META[r.status]?.icon} {r.reason}</span>
+                          {#if sugg}
+                            <span class="tc-ready-sugg">💡 ข้อมูลจริงจาก {sugg.menu}: <b>{Object.entries(sugg.values).map(([k, v]) => `${k}: ${v}`).join(', ')}</b></span>
+                            <button type="button" class="btn-secondary-sm" disabled={readinessBusyId === tc.tc_id} on:click={() => applyRealData(tc)}>ใช้ข้อมูลนี้</button>
+                          {/if}
+                          {#if r.status !== 'ready'}
+                            <button type="button" class="btn-secondary-sm" disabled={readinessBusyId === tc.tc_id}
+                              title="ยืนยันว่าค่าใน Test Data ด้านบนมีอยู่จริงในระบบทดสอบ (ถ้าแก้ Test Data ภายหลัง ต้องยืนยันใหม่)"
+                              on:click={() => setCaseReadiness(tc, 'ready')}>✓ ข้อมูลนี้ใช้ได้จริง</button>
+                          {/if}
+                          <select class="tc-ready-select" aria-label="สถานะความพร้อมของ {tc.tc_id}" disabled={readinessBusyId === tc.tc_id}
+                            value={r.source === 'auto' ? 'auto' : r.status}
+                            on:change={(e) => setCaseReadiness(tc, e.currentTarget.value)}>
+                            <option value="auto">อัตโนมัติ ({READY_META[r.auto_status]?.label})</option>
+                            {#each Object.entries(READY_META) as [key, meta]}<option value={key}>{meta.icon} {meta.label}</option>{/each}
+                          </select>
+                        </div>
+                      {/if}
                     </div>
                   {/each}
                 </div>
@@ -3055,7 +3185,7 @@
                   <p>
                     <strong>สร้าง test ได้ {generateResult.total_generated}/{generateResult.total_selected} ข้อ</strong> ใน {generateResult.suites?.length || 0} ไฟล์
                     {#if generateResult.suites?.some(s => s.fixme_count)}
-                      — มี {generateResult.suites.reduce((n, s) => n + (s.fixme_count || 0), 0)} test ที่ AI ทำเครื่องหมาย <code>test.fixme</code> (ต้องเตรียมข้อมูลหรือพึ่งระบบภายนอก รันอัตโนมัติไม่ได้ทั้งหมด)
+                      — มี {generateResult.suites.reduce((n, s) => n + (s.fixme_count || 0), 0)} test ที่ AI ทำเครื่องหมาย <code>test.fixme</code> (พึ่งระบบภายนอกหรือช่วงเวลา รันอัตโนมัติไม่ได้ — ส่วนข้อที่รอข้อมูลจริง ดูสถานะความพร้อมใน Phase 3)
                     {/if}
                   </p>
                   {#if generateResult.locator_source === 'test_case_text'}
@@ -3185,6 +3315,12 @@
                 ▶️ รันสคริปต์ทดสอบ & วัดผลความแม่นยำ (Run & Evaluate)
               {/if}
             </button>
+
+            <label class="only-ready-toggle" title="ข้อที่ Test Data ยังไม่พร้อม (ดูใน Phase 3) จะถูกข้ามพร้อมเหตุผล แทนที่จะรันแล้วล้มเหลวเพราะข้อมูลตัวอย่าง">
+              <input type="checkbox" bind:checked={onlyReady} disabled={isRunningTest} />
+              <span>รันเฉพาะข้อที่ Test Data พร้อม</span>
+              {#if readiness}<span class="only-ready-count">🟢 {readiness.counts?.ready || 0}/{Object.values(readiness.counts || {}).reduce((a, b) => a + b, 0)}</span>{/if}
+            </label>
 
             <button
               type="button"
@@ -3380,6 +3516,7 @@
     projectName={$selectedProjectStore?.project_code || $selectedProjectStore?.name || ''}
     files={liveRun.files}
     allFiles={liveRun.allFiles}
+    onlyReady={liveRun.onlyReady}
     title={liveRun.title}
     on:done={onLiveRunDone}
     on:close={onLiveRunClose}
@@ -3387,6 +3524,24 @@
 {/if}
 
 <style>
+  .readiness-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; font-size: 12.5px; }
+  .readiness-title { color: #94a3b8; margin-right: 4px; }
+  .ready-chip { background: rgba(148, 163, 184, 0.1); border: 1px solid rgba(148, 163, 184, 0.25); color: #cbd5e1; border-radius: 99px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
+  .ready-chip b { margin-left: 2px; }
+  .ready-chip.active { border-color: rgba(99, 102, 241, 0.8); background: rgba(99, 102, 241, 0.22); color: #fff; }
+  .ready-sugg-dot { margin-left: 6px; background: #f59e0b; color: #111827; border-radius: 99px; padding: 0 6px; font-size: 11px; font-weight: 700; }
+  .tc-ready-badge { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(148, 163, 184, 0.15); white-space: nowrap; }
+  .tc-ready-badge.chip-ready { color: #4ade80; } .tc-ready-badge.chip-needs_data { color: #fbbf24; }
+  .tc-ready-badge.chip-needs_file { color: #fb923c; } .tc-ready-badge.chip-needs_account { color: #f87171; }
+  .tc-ready-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; background: rgba(148, 163, 184, 0.07); border-left: 3px solid rgba(148, 163, 184, 0.4); }
+  .tc-ready-row.chip-ready { border-left-color: #22c55e; } .tc-ready-row.chip-needs_data { border-left-color: #f59e0b; }
+  .tc-ready-row.chip-needs_file { border-left-color: #fb923c; } .tc-ready-row.chip-needs_account { border-left-color: #ef4444; }
+  .tc-ready-reason { flex: 1; min-width: 200px; color: #cbd5e1; }
+  .tc-ready-sugg { color: #bbf7d0; }
+  .tc-ready-select { background: #0f172a; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  .only-ready-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #cbd5e1; cursor: pointer; }
+  .only-ready-count { color: #4ade80; font-size: 12px; }
+
   .qa-automate-wrapper {
     width: 100%;
     height: 100%;

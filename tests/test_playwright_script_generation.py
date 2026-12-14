@@ -96,7 +96,7 @@ class TestGeneration(unittest.TestCase):
         self.assertNotIn("flow_alignment_score", res["suites"][0])
         prompt = calls[0]
         self.assertIn("เข้าเมนู", prompt)                     # full steps reach the model
-        self.assertIn("import { login, openApp, BASE_URL } from './spectra_auth';", prompt)
+        self.assertIn("import { login, openApp, BASE_URL, td, tdFile } from './spectra_auth';", prompt)
 
     def test_strategy_codes_do_not_drop_picked_cases(self):
         cases = make_cases("Container List", "69E-CLIS", 2)

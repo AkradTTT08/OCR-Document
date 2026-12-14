@@ -223,6 +223,8 @@ def parse_playwright_json_report(report: dict) -> list:
                     if raw == "skipped" or last.get("status") == "skipped":
                         status = "fixme" if "fixme" in types else "skipped"
                         reason = note
+                        if str(note or "").startswith("[ยังไม่พร้อมรัน]"):   # spectra_auth.ts readiness skip
+                            status, reason = "not_ready", str(note)[len("[ยังไม่พร้อมรัน]"):].strip()
                     elif raw == "unexpected":
                         status = "failed"
                         err = last.get("error") or (last.get("errors") or [{}])[0]
@@ -246,7 +248,7 @@ def parse_playwright_json_report(report: dict) -> list:
 
 def summarize_run_results(results: list, output: str = "") -> dict:
     """Counts per status. Without per-test rows, falls back to the list reporter's summary lines."""
-    counts = {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "fixme": 0, "flaky": 0}
+    counts = {"total": 0, "passed": 0, "failed": 0, "skipped": 0, "fixme": 0, "flaky": 0, "not_ready": 0}
     if results:
         for r in results:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
@@ -309,6 +311,11 @@ def run_playwright_test_detailed(filename: str) -> dict:
         _validate_playwright_test_code(disk_code)
 
         initialize_playwright_env(tests_dir)
+        try:   # fresh test-data.json for td() in the specs
+            from agent_test_data import write_test_data_file
+            write_test_data_file(clean_rel.split("/")[0])
+        except Exception as td_err:
+            logger.info(f"test-data.json not written: {td_err}")
 
         cmd_args = _build_playwright_command(tests_dir, clean_rel)
         if not cmd_args:

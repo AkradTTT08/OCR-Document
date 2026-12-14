@@ -1,0 +1,893 @@
+"""
+Test Data readiness for QA Test Automation.
+
+1. Readiness per Test Case (no AI): ready / needs_data / needs_file / needs_account, worked out
+   from the Test Data text, the case type and the preconditions. A person can confirm or change
+   it; the choice is kept in qa_automation_tc_readiness (keyed by tc_id, so it survives a
+   rebuild of the Test Case list) and holds only while the Test Data text is unchanged.
+2. test-data.json next to the specs: every case's Test Data as key/value pairs. Generated specs
+   read values with td('<TC>', '<key>') from spectra_auth.ts, so data changes need no new script.
+   It also lists the cases that are not ready; with SPECTRA_ONLY_READY=1 those tests skip themselves.
+3. Data probe: logs in with the test account (SPECTRA_TEST_* in the backend .env), opens each
+   menu by the path written in the steps, presses Search and reads the first rows of the result
+   table. Values from one real row are suggested for the cases of that menu that need real data;
+   a person applies them.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+import uuid
+from collections import Counter
+from datetime import datetime
+from typing import Optional
+
+from db_ingestion import get_db_connection
+
+logger = logging.getLogger(__name__)
+
+TEST_DATA_FILE = "test-data.json"
+TEST_FILES_DIR = "test-files"
+NOT_READY_PREFIX = "[ยังไม่พร้อมรัน]"
+
+READINESS = {
+    "ready": {"label": "พร้อมรัน", "icon": "🟢"},
+    "needs_data": {"label": "ต้องหาข้อมูลจริง", "icon": "🟡"},
+    "needs_file": {"label": "ต้องเตรียมไฟล์", "icon": "🟠"},
+    "needs_account": {"label": "ต้องมีบัญชี/สิทธิ์อื่น", "icon": "🔴"},
+}
+
+MAX_TEST_FILE_BYTES = 10 * 1024 * 1024
+MAX_TEST_FILES = 200
+TEST_FILE_EXTS = {".xlsx", ".xls", ".csv", ".txt", ".pdf", ".xml", ".edi", ".json", ".zip", ".doc", ".docx",
+                  ".png", ".jpg", ".jpeg"}
+
+# ------------------------------------------------------------------------------------------
+# Parsing Test Data text
+# ------------------------------------------------------------------------------------------
+
+_KEY_SEP_RE = re.compile(r"^\s*([^:=]{1,40}?)\s*[:=]\s*(.*)$", re.S)
+
+
+def _split_outside_quotes(text: str) -> list:
+    parts, buf, quote = [], [], ""
+    for ch in text:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+            buf.append(ch)
+        elif ch in ",;\n":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _unquote(v: str) -> str:
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+        return v[1:-1].strip()
+    return v
+
+
+def parse_test_data(text) -> dict:
+    """'Vessel: MV-TEST, Voyage: 001' -> {'Vessel': 'MV-TEST', 'Voyage': '001'}.
+    A JSON object is read as it is. A piece without 'key:' joins the previous value
+    ('Ports: THBKK, SGSIN' -> {'Ports': 'THBKK, SGSIN'}). 'N/A' and '-' give {}."""
+    raw = str(text or "").strip()
+    if not raw or raw.upper() in ("N/A", "NA", "-", "NONE", "ไม่มี"):
+        return {}
+    if raw.startswith("{") and raw.endswith("}"):
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                return {str(k).strip(): str(v) for k, v in obj.items() if str(k).strip() and v is not None}
+        except ValueError:
+            pass
+    out, last = {}, None
+    for part in _split_outside_quotes(raw):
+        m = _KEY_SEP_RE.match(part)
+        key = m.group(1).strip() if m else ""
+        if m and key and not key.lower().startswith(("http", "www")) and not re.fullmatch(r"\d+", key):
+            out[key] = _unquote(m.group(2))
+            last = key
+        elif last is not None:
+            out[last] = f"{out[last]}, {_unquote(part)}"
+    return out
+
+
+def format_test_data(data: dict) -> str:
+    def q(v):
+        v = str(v)
+        return f"'{v}'" if ("," in v or ";" in v) and "'" not in v else v
+    return ", ".join(f"{k}: {q(v)}" for k, v in data.items())
+
+
+# ------------------------------------------------------------------------------------------
+# Readiness
+# ------------------------------------------------------------------------------------------
+
+_FILE_RE = re.compile(r"([\w\-.()ก-๙]{1,80}\.(?:xlsx|xls|csv|txt|pdf|xml|edi|json|zip|docx?|png|jpe?g))\b", re.I)
+_FILE_WORD_RE = re.compile(r"(ไฟล์|\bfile\b|upload|อัปโหลด|แนบ)", re.I)
+_ACCOUNT_RE = re.compile(r"(company_\w+|\buser_[a-z0-9]+\b|\w+_user\b|\btoken\b|\brole\s*[:=]|สิทธิ์\s*[:=]|"
+                         r"ผู้ใช้\s*[:=]|\btenant\b|ต่างบริษัท|บริษัทอื่น)", re.I)
+_IDENT_RE = re.compile(r"(\brcn\b|\bref(?:erence)?\b|\bvoyage\b|\bvoy\b|\bvessel\b|booking|\bb/?l\b|container\s*(?:no|number)|"
+                       r"เลขที่|เลขตู้|manifest\s*(?:no|id)|invoice|declaration|ใบขน|job\s*no|\bid\s*[:=]|"
+                       r"ชื่อเรือ|เที่ยวเรือ|call\s*sign|\bimo\b)", re.I)
+_EXISTING_RE = re.compile(r"(มีอยู่(?:แล้ว)?ในระบบ|ที่มีอยู่|มีข้อมูล.{0,30}ในระบบ|existing|already exist|in the system|ที่บันทึกไว้)", re.I)
+_PLACEHOLDER_RE = re.compile(r"(valid[-_ ]|\btest[-_]|xxx|dummy|sample|ตัวอย่าง|\bmock)", re.I)
+
+
+_OPTION_KEY_RE = re.compile(r"(type|ประเภท|status|สถานะ|format|size|mode|โหมด|unit|หน่วย|role|option)", re.I)
+
+
+def _is_ident_key(key: str, value) -> bool:
+    """A key whose value must exist in the system: an identifier (Vessel, RCN, Container No),
+    not an option such as 'RCN Type' or 'Status', or a value that reads like a placeholder."""
+    if _PLACEHOLDER_RE.search(str(value)):
+        return True
+    return bool(_IDENT_RE.search(key)) and not _OPTION_KEY_RE.search(key)
+
+
+def is_negative(tc: dict) -> bool:
+    return "neg" in str(tc.get("type") or "").lower()
+
+
+def referenced_files(tc: dict) -> list:
+    text = str(tc.get("test_data") or "")
+    names = []
+    for m in _FILE_RE.finditer(text):
+        name = os.path.basename(m.group(1).strip().strip("'\""))
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def classify_readiness(tc: dict, files_present: Optional[set] = None) -> dict:
+    """Automatic readiness from the Test Data text (no AI): {status, reason}."""
+    data_text = str(tc.get("test_data") or "").strip()
+    data = parse_test_data(data_text)
+    pre = str(tc.get("preconditions") or "")
+    files = referenced_files(tc)
+    if files or (_FILE_WORD_RE.search(data_text) and not is_negative(tc) and data):
+        if files:
+            missing = [f for f in files if f not in (files_present or set())]
+            if not missing:
+                return {"status": "ready", "reason": "มีไฟล์ทดสอบครบแล้ว"}
+            return {"status": "needs_file", "reason": "ต้องอัปโหลดไฟล์: " + ", ".join(missing)}
+        return {"status": "needs_file", "reason": "ต้องเตรียมไฟล์ทดสอบ (ไม่ได้ระบุชื่อไฟล์)"}
+    if _ACCOUNT_RE.search(data_text):
+        return {"status": "needs_account", "reason": "ต้องใช้บัญชีหรือสิทธิ์อื่นนอกจากบัญชีทดสอบหลัก"}
+    if not data and not _EXISTING_RE.search(pre + " " + data_text):
+        return {"status": "ready", "reason": "ไม่ต้องใช้ข้อมูล"}
+    if is_negative(tc):
+        return {"status": "ready", "reason": "ข้อมูลผิดรูปแบบตามเอกสาร ใช้ค่าเดิมได้"}
+    ident_keys = [k for k in data if _is_ident_key(k, data[k])]
+    if ident_keys or _EXISTING_RE.search(pre + " " + data_text) or (not data and _IDENT_RE.search(data_text)):
+        keys = ", ".join(ident_keys) if ident_keys else "ข้อมูลที่มีอยู่ในระบบ"
+        return {"status": "needs_data", "reason": f"ค่าในเอกสารเป็นค่าตัวอย่าง ต้องใช้ค่าที่มีจริงในระบบ: {keys}"}
+    return {"status": "ready", "reason": "ค่าตัวเลือก/ค่าคงที่ ใช้ค่าในเอกสารได้"}
+
+
+def _same_text(a, b) -> bool:
+    return re.sub(r"\s+", " ", str(a or "")).strip() == re.sub(r"\s+", " ", str(b or "")).strip()
+
+
+def effective_readiness(tc: dict, override: Optional[dict], files_present: Optional[set] = None) -> dict:
+    """The automatic status, unless a person set one for the current Test Data text."""
+    auto = classify_readiness(tc, files_present)
+    out = {"status": auto["status"], "reason": auto["reason"], "auto_status": auto["status"],
+           "source": "auto", "note": "", "updated_by": "", "updated_at": ""}
+    if override and override.get("status") in READINESS and _same_text(override.get("data_snapshot"), tc.get("test_data")):
+        out.update({"status": override["status"], "source": override.get("source") or "manual",
+                    "note": override.get("note") or "", "updated_by": override.get("updated_by") or "",
+                    "updated_at": override.get("updated_at") or ""})
+        if override["status"] == "ready":
+            out["reason"] = "ยืนยันแล้วว่าใช้ข้อมูลนี้รันได้" + (f" ({out['note']})" if out["note"] else "")
+        elif override["status"] != auto["status"]:
+            out["reason"] = f"กำหนดเอง: {READINESS[override['status']]['label']}" + (f" ({out['note']})" if out["note"] else "")
+    return out
+
+
+# ------------------------------------------------------------------------------------------
+# Storage
+# ------------------------------------------------------------------------------------------
+
+def init_test_data_tables():
+    conn = cursor = None
+    try:
+        conn = get_db_connection()
+        if not conn:
+            return
+        conn.autocommit = True
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS qa_automation_tc_readiness (
+                project_id UUID NOT NULL,
+                tc_id VARCHAR(100) NOT NULL,
+                status VARCHAR(20) NOT NULL,
+                data_snapshot TEXT,
+                note TEXT,
+                source VARCHAR(20) DEFAULT 'manual',
+                updated_by VARCHAR(255),
+                updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (project_id, tc_id)
+            );
+            CREATE TABLE IF NOT EXISTS qa_automation_data_probes (
+                project_id UUID NOT NULL,
+                menu VARCHAR(255) NOT NULL,
+                menu_path JSONB DEFAULT '[]',
+                url TEXT,
+                columns JSONB DEFAULT '[]',
+                rows JSONB DEFAULT '[]',
+                error TEXT,
+                screenshot VARCHAR(255),
+                probed_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (project_id, menu)
+            );
+        """)
+    except Exception as e:
+        logger.warning(f"Could not create test data tables: {e}")
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+try:
+    init_test_data_tables()
+except Exception:
+    pass
+
+
+def _canonical(project_id: str) -> str:
+    return str(uuid.UUID(str(project_id).strip()))
+
+
+def load_overrides(project_id: str) -> dict:
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""SELECT tc_id, status, data_snapshot, note, source, updated_by, updated_at
+                       FROM qa_automation_tc_readiness WHERE project_id = %s::uuid""", (_canonical(project_id),))
+        return {r[0]: {"status": r[1], "data_snapshot": r[2], "note": r[3], "source": r[4], "updated_by": r[5],
+                       "updated_at": r[6].isoformat() if r[6] else ""} for r in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def set_readiness(project_id: str, tc_ids: list, status: str, note: str = "", updated_by: str = "",
+                  source: str = "manual", cases: Optional[list] = None) -> int:
+    """status 'auto' removes the person's choice. Otherwise it is saved with the current
+    Test Data text, and holds until that text changes."""
+    pid = _canonical(project_id)
+    if status != "auto" and status not in READINESS:
+        raise ValueError("สถานะไม่ถูกต้อง")
+    if cases is None:
+        cases = load_test_cases(pid)
+    by_id = {str(tc.get("tc_id")): tc for tc in cases}
+    ids = [str(t) for t in tc_ids if str(t) in by_id]
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        for tc_id in ids:
+            if status == "auto":
+                cur.execute("DELETE FROM qa_automation_tc_readiness WHERE project_id = %s::uuid AND tc_id = %s", (pid, tc_id))
+            else:
+                cur.execute("""
+                    INSERT INTO qa_automation_tc_readiness (project_id, tc_id, status, data_snapshot, note, source, updated_by, updated_at)
+                    VALUES (%s::uuid, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+                    ON CONFLICT (project_id, tc_id) DO UPDATE SET status = EXCLUDED.status,
+                        data_snapshot = EXCLUDED.data_snapshot, note = EXCLUDED.note, source = EXCLUDED.source,
+                        updated_by = EXCLUDED.updated_by, updated_at = CURRENT_TIMESTAMP
+                """, (pid, tc_id, status, str(by_id[tc_id].get("test_data") or ""), str(note or "")[:500],
+                      source, str(updated_by or "")[:255]))
+        conn.commit()
+    finally:
+        conn.close()
+    return len(ids)
+
+
+def load_test_cases(project_id: str) -> list:
+    from agent_playwright_automation import get_or_extract_project_test_cases
+    ok, res = get_or_extract_project_test_cases(_canonical(project_id), force_refresh=False)
+    return res.get("test_cases", []) if ok and isinstance(res, dict) else []
+
+
+# ------------------------------------------------------------------------------------------
+# Project folder: test-data.json and test-files/
+# ------------------------------------------------------------------------------------------
+
+def project_tests_dir(project_id: str) -> str:
+    from agent_5_test_runner import PLAYWRIGHT_TESTS_DIR
+    base = os.path.realpath(PLAYWRIGHT_TESTS_DIR)
+    path = os.path.realpath(os.path.join(base, _canonical(project_id)))
+    if os.path.commonpath([base, path]) != base or path == base:
+        raise ValueError("Invalid project test directory")
+    return path
+
+
+def _files_dir(project_id: str) -> str:
+    return os.path.join(project_tests_dir(project_id), TEST_FILES_DIR)
+
+
+def safe_test_file_name(name: str) -> str:
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip()
+    base = re.sub(r"[^\w\-.() ก-๙]", "_", base).strip(" .")
+    if not base or len(base) > 120:
+        raise ValueError("ชื่อไฟล์ไม่ถูกต้อง")
+    if os.path.splitext(base)[1].lower() not in TEST_FILE_EXTS:
+        raise ValueError("รองรับเฉพาะไฟล์ " + ", ".join(sorted(TEST_FILE_EXTS)))
+    return base
+
+
+def list_test_files(project_id: str) -> list:
+    d = _files_dir(project_id)
+    if not os.path.isdir(d):
+        return []
+    out = []
+    for name in sorted(os.listdir(d)):
+        p = os.path.join(d, name)
+        if os.path.isfile(p) and not os.path.islink(p):
+            out.append({"name": name, "size": os.path.getsize(p)})
+    return out
+
+
+def save_test_file(project_id: str, name: str, data: bytes) -> str:
+    fname = safe_test_file_name(name)
+    if len(data) > MAX_TEST_FILE_BYTES:
+        raise ValueError("ไฟล์ใหญ่เกิน 10 MB")
+    d = _files_dir(project_id)
+    os.makedirs(d, exist_ok=True)
+    if len(os.listdir(d)) >= MAX_TEST_FILES and not os.path.exists(os.path.join(d, fname)):
+        raise ValueError(f"มีไฟล์ทดสอบครบ {MAX_TEST_FILES} ไฟล์แล้ว")
+    with open(os.path.join(d, fname), "wb") as fh:
+        fh.write(data)
+    return fname
+
+
+def delete_test_file(project_id: str, name: str) -> bool:
+    fname = safe_test_file_name(name)
+    p = os.path.join(_files_dir(project_id), fname)
+    if os.path.isfile(p):
+        os.remove(p)
+        return True
+    return False
+
+
+def readiness_for_project(project_id: str, cases: Optional[list] = None) -> dict:
+    pid = _canonical(project_id)
+    cases = cases if cases is not None else load_test_cases(pid)
+    overrides = load_overrides(pid)
+    files = {f["name"] for f in list_test_files(pid)}
+    out, counts = {}, Counter()
+    for tc in cases:
+        tc_id = str(tc.get("tc_id") or "")
+        if not tc_id:
+            continue
+        r = effective_readiness(tc, overrides.get(tc_id), files)
+        r["files"] = referenced_files(tc)
+        out[tc_id] = r
+        if tc.get("selected", True):
+            counts[r["status"]] += 1
+    return {"cases": out, "counts": {k: counts.get(k, 0) for k in READINESS}}
+
+
+def write_test_data_file(project_id: str, cases: Optional[list] = None) -> str:
+    """Write <project>/test-data.json from the current Test Data, and make sure spectra_auth.ts
+    has td()/tdFile() and the readiness check. Returns the file path."""
+    pid = _canonical(project_id)
+    cases = cases if cases is not None else load_test_cases(pid)
+    d = project_tests_dir(pid)
+    os.makedirs(d, exist_ok=True)
+    from agent_playwright_automation import ensure_live_auth_helper
+    ensure_live_auth_helper(d)
+    ready = readiness_for_project(pid, cases)["cases"]
+    payload = {
+        "_comment": "Test Data ของแต่ละ Test Case สร้างจาก Spectra QA (Phase 3). สคริปต์อ่านค่าด้วย td('<TC>', '<key>')",
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "cases": {str(tc["tc_id"]): parse_test_data(tc.get("test_data")) for tc in cases if tc.get("tc_id")},
+        "not_ready": {tc_id: f"{READINESS[r['status']]['label']} — {r['reason']}"
+                      for tc_id, r in ready.items() if r["status"] != "ready"},
+    }
+    path = os.path.join(d, TEST_DATA_FILE)
+    try:   # unchanged data: keep the file (and its time) as it is
+        with open(path, encoding="utf-8") as fh:
+            old = json.load(fh)
+        if old.get("cases") == payload["cases"] and old.get("not_ready") == payload["not_ready"]:
+            return path
+    except (OSError, ValueError):
+        pass
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    return path
+
+
+# ------------------------------------------------------------------------------------------
+# Data probe: read real rows from each menu of the system under test
+# ------------------------------------------------------------------------------------------
+
+_MENU_IN_STEP_RE = re.compile(r"เมนู\s*[:：]?\s*(.+)$|(?:go to|navigate to|open)\s+(?:the\s+)?menu\s+(.+)$", re.I)
+PROBE_ROWS = 25
+PROBE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "uploads", "cache", "data_probes")
+_PROBE_JOBS: dict = {}
+_PROBE_LOCK = threading.Lock()
+_JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def menu_path_for(cases: list) -> list:
+    """Most common menu path in the steps, e.g. ['E-manifest', 'Sea Manifest', 'Inbound', 'Container List']."""
+    paths = Counter()
+    for tc in cases:
+        for step in tc.get("test_steps") or []:
+            m = _MENU_IN_STEP_RE.search(re.sub(r"^\s*\d+[.)]\s*", "", str(step)))
+            if not m:
+                continue
+            raw = (m.group(1) or m.group(2) or "").strip().strip("'\"“”")
+            raw = re.split(r"\s+(?:แล้ว|และ|จากนั้น|เพื่อ|then|and)\s+", raw)[0]
+            parts = [p.strip().strip("'\"“”") for p in re.split(r"\s*(?:>|→|»)\s*", raw) if p.strip()]
+            if parts and all(len(p) <= 60 for p in parts):
+                paths[tuple(parts)] += 1
+            break
+    if not paths:
+        return []
+    # The screen most steps end on, reached by the longest path written for it
+    # ("Container List" and "E-manifest > Sea Manifest > Inbound > Container List" -> the latter)
+    ends = Counter()
+    for path, n in paths.items():
+        ends[_menu_key(path[-1])] += n
+    target = ends.most_common(1)[0][0]
+    best = max((p for p in paths if _menu_key(p[-1]) == target), key=lambda p: (len(p), paths[p]))
+    return list(best)
+
+
+def _menu_key(label: str) -> str:
+    return re.sub(r"\s*\(.*?\)\s*$", "", str(label)).strip().lower()
+
+
+def probe_menus(project_id: str, cases: Optional[list] = None) -> list:
+    """Menus that have cases needing real data, with their path and counts."""
+    pid = _canonical(project_id)
+    cases = cases if cases is not None else load_test_cases(pid)
+    ready = readiness_for_project(pid, cases)["cases"]
+    from agent_playwright_automation import _case_menu
+    menus = {}
+    for tc in cases:
+        if not tc.get("selected", True):
+            continue
+        m = menus.setdefault(_case_menu(tc), {"cases": [], "needs_data": 0})
+        m["cases"].append(tc)
+        if ready.get(str(tc.get("tc_id")), {}).get("status") == "needs_data":
+            m["needs_data"] += 1
+    pools = load_probe_pools(pid)
+    out = []
+    for name, m in menus.items():
+        pool = pools.get(name) or {}
+        out.append({"menu": name, "path": menu_path_for(m["cases"]), "cases": len(m["cases"]),
+                    "needs_data": m["needs_data"], "probed_at": pool.get("probed_at", ""),
+                    "rows_found": len(pool.get("rows") or []), "error": pool.get("error") or ""})
+    return out
+
+
+def load_probe_pools(project_id: str) -> dict:
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""SELECT menu, menu_path, url, columns, rows, error, screenshot, probed_at
+                       FROM qa_automation_data_probes WHERE project_id = %s::uuid""", (_canonical(project_id),))
+        return {r[0]: {"menu": r[0], "path": r[1] or [], "url": r[2] or "", "columns": r[3] or [], "rows": r[4] or [],
+                       "error": r[5] or "", "screenshot": r[6] or "",
+                       "probed_at": r[7].isoformat() if r[7] else ""} for r in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def _save_pool(project_id: str, menu: str, pool: dict) -> None:
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            INSERT INTO qa_automation_data_probes (project_id, menu, menu_path, url, columns, rows, error, screenshot, probed_at)
+            VALUES (%s::uuid, %s, %s::jsonb, %s, %s::jsonb, %s::jsonb, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (project_id, menu) DO UPDATE SET menu_path = EXCLUDED.menu_path, url = EXCLUDED.url,
+                columns = EXCLUDED.columns, rows = EXCLUDED.rows, error = EXCLUDED.error,
+                screenshot = EXCLUDED.screenshot, probed_at = CURRENT_TIMESTAMP
+        """, (_canonical(project_id), menu[:255], json.dumps(pool.get("path") or [], ensure_ascii=False),
+              pool.get("url") or "", json.dumps(pool.get("columns") or [], ensure_ascii=False),
+              json.dumps(pool.get("rows") or [], ensure_ascii=False), pool.get("error") or "", pool.get("screenshot") or ""))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+_READ_TABLES_JS = r"""() => {
+  const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const txt = el => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const out = [];
+  for (const t of document.querySelectorAll('table')) {
+    if (!vis(t)) continue;
+    let headers = [...t.querySelectorAll('thead tr:last-child th, thead tr:last-child td')].map(txt);
+    let rows = [...t.querySelectorAll('tbody tr')].filter(vis).map(r => [...r.querySelectorAll('td, th')].map(txt));
+    if (!headers.length && rows.length) headers = rows.shift();
+    out.push({ headers, rows: rows.slice(0, 40) });
+  }
+  for (const g of document.querySelectorAll('[role=grid], [role=treegrid], [role=table]')) {
+    if (g.tagName === 'TABLE' || !vis(g)) continue;
+    const headers = [...g.querySelectorAll('[role=columnheader]')].map(txt);
+    const rows = [...g.querySelectorAll('[role=row]')]
+      .map(r => [...r.querySelectorAll('[role=gridcell], [role=cell]')].map(txt)).filter(r => r.length);
+    out.push({ headers, rows: rows.slice(0, 40) });
+  }
+  return out;
+}"""
+
+
+def pick_table(tables: list) -> dict:
+    """The table with the most non-empty data rows, as {columns, rows: [{column: value}]}."""
+    best, best_score = None, 0
+    for t in tables or []:
+        headers = [h or f"คอลัมน์ {i + 1}" for i, h in enumerate(t.get("headers") or [])][:40]
+        rows = [r for r in (t.get("rows") or []) if any(str(c).strip() for c in r)]
+        if not headers or not rows:
+            continue
+        score = len(rows) * 10 + len(headers)
+        if score > best_score:
+            best, best_score = (headers, rows), score
+    if not best:
+        return {"columns": [], "rows": []}
+    headers, rows = best
+    out = []
+    for r in rows[:PROBE_ROWS]:
+        # Grids often have a leading checkbox/action cell: align from the right when longer
+        cells = r[-len(headers):] if len(r) > len(headers) else r
+        out.append({headers[i]: str(cells[i]).strip() for i in range(min(len(headers), len(cells)))})
+    return {"columns": headers, "rows": out}
+
+
+def _click_label(page, label: str) -> bool:
+    import re as _re
+    candidates = [
+        page.get_by_role("link", name=label, exact=True),
+        page.get_by_role("menuitem", name=label, exact=True),
+        page.get_by_role("button", name=label, exact=True),
+        page.get_by_role("tab", name=label, exact=True),
+        page.get_by_role("treeitem", name=label, exact=True),
+        page.get_by_text(label, exact=True),
+        page.get_by_text(_re.compile(r"^\s*" + _re.escape(label) + r"\s*$", _re.I)),
+    ]
+    short = _re.sub(r"\s*\(.*?\)\s*$", "", label).strip()
+    if short and short != label:
+        candidates.append(page.get_by_text(short, exact=True))
+    for loc in candidates:
+        try:
+            for i in range(min(loc.count(), 6)):
+                el = loc.nth(i)
+                if el.is_visible():
+                    el.click(timeout=5000)
+                    page.wait_for_timeout(700)
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+class LoginError(RuntimeError):
+    """The test account could not sign in: no menu can be probed."""
+
+
+def _login(page, base_url: str, user: str, password: str) -> None:
+    page.goto(base_url, wait_until="domcontentloaded", timeout=45000)
+    pw = page.locator('input[type="password"]').first
+    try:
+        pw.wait_for(state="visible", timeout=8000)
+    except Exception:
+        return   # already signed in, or no login page
+    page.locator('input[type="email"], input[type="text"], input[name*="user" i], input[id*="user" i]').first.fill(user)
+    pw.fill(password)
+    submit = page.locator('button[type="submit"], input[type="submit"]').first
+    if submit.count():
+        submit.click()
+    else:
+        pw.press("Enter")
+    try:
+        pw.wait_for(state="hidden", timeout=20000)
+    except Exception:
+        raise LoginError("ล็อกอินด้วยบัญชีทดสอบไม่สำเร็จ ตรวจ SPECTRA_TEST_USERNAME / SPECTRA_TEST_PASSWORD")
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:
+        pass
+
+
+def probe_one_menu(page, base_url: str, path: list, user: str, password: str) -> dict:
+    """Open a menu by its path from the start page (logging in again if the login form is
+    back), press Search, and read the result table."""
+    import re as _re
+    _login(page, base_url, user, password)
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:
+        pass
+    clicked = []
+    for i, label in enumerate(path):
+        if _click_label(page, label):
+            clicked.append(label)
+        elif i == len(path) - 1:
+            raise RuntimeError(f"หาเมนู '{label}' ไม่เจอ (คลิกได้: {' > '.join(clicked) or 'ไม่มี'})")
+    try:
+        page.wait_for_load_state("networkidle", timeout=8000)
+    except Exception:
+        pass
+    search = page.get_by_role("button", name=_re.compile(r"^\s*(ค้นหา|search|ค้นหาข้อมูล)\s*$", _re.I))
+    try:
+        if search.count() and search.first.is_visible():
+            search.first.click(timeout=5000)
+            page.wait_for_load_state("networkidle", timeout=10000)
+    except Exception:
+        pass
+    try:
+        page.wait_for_function("() => document.querySelectorAll('tbody tr td, [role=gridcell], [role=cell]').length > 0",
+                               timeout=10000)
+    except Exception:
+        pass
+    table = pick_table(page.evaluate(_READ_TABLES_JS))
+    return {"url": page.url, "clicked": clicked, **table}
+
+
+def _probe_creds(project_id: str):
+    user = os.environ.get("SPECTRA_TEST_USERNAME", "").strip()
+    password = os.environ.get("SPECTRA_TEST_PASSWORD", "")
+    base = os.environ.get("SPECTRA_TEST_BASE_URL", "").strip()
+    if not base:
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SELECT default_base_url FROM projects WHERE project_id = %s::uuid", (_canonical(project_id),))
+            row = cur.fetchone()
+            conn.close()
+            base = (row[0] or "").strip() if row else ""
+        except Exception:
+            base = ""
+    return base, user, password
+
+
+def probe_credentials_status(project_id: str) -> dict:
+    base, user, password = _probe_creds(project_id)
+    return {"base_url": base, "has_credentials": bool(user and password), "has_base_url": bool(base)}
+
+
+def _slug(s: str) -> str:
+    return (re.sub(r"[^A-Za-z0-9]+", "_", s).strip("_").lower() or "menu")[:50]
+
+
+def _run_probe(job: dict, base_url: str, user: str, password: str, menus: list) -> None:
+    from playwright.sync_api import sync_playwright
+    from agent_playwright_automation import install_playwright_ssrf_guard
+    shot_dir = os.path.join(PROBE_DIR, job["project_id"])
+    os.makedirs(shot_dir, exist_ok=True)
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                context = browser.new_context(viewport={"width": 1440, "height": 900}, ignore_https_errors=True)
+                page = context.new_page()
+                install_playwright_ssrf_guard(page)
+                job["phase"] = "login"
+                for m in job["menus"]:
+                    if job.get("stop"):
+                        m["status"] = "stopped"
+                        continue
+                    m["status"] = "running"
+                    job["phase"] = m["menu"]
+                    pool = {"path": m["path"], "url": "", "columns": [], "rows": [], "error": "", "screenshot": ""}
+                    try:
+                        if not m["path"]:
+                            raise RuntimeError("ไม่พบเส้นทางเมนูในขั้นตอนของ Test Case (เช่น 'ไปที่เมนู A > B')")
+                        res = probe_one_menu(page, base_url, m["path"], user, password)
+                        pool.update({"url": res["url"], "columns": res["columns"], "rows": res["rows"]})
+                        m["clicked"] = res["clicked"]
+                        if not res["rows"]:
+                            pool["error"] = "เปิดเมนูได้ แต่ไม่พบตารางผลลัพธ์ที่มีข้อมูล"
+                    except LoginError:
+                        raise
+                    except Exception as e:
+                        pool["error"] = str(e).split("\n")[0][:300]
+                    try:
+                        name = f"{_slug(m['menu'])}.png"
+                        page.screenshot(path=os.path.join(shot_dir, name), full_page=False)
+                        pool["screenshot"] = name
+                    except Exception:
+                        pass
+                    _save_pool(job["project_id"], m["menu"], pool)
+                    m.update({"status": "error" if pool["error"] and not pool["rows"] else "done",
+                              "rows_found": len(pool["rows"]), "error": pool["error"], "screenshot": pool["screenshot"]})
+            finally:
+                browser.close()
+        job["status"] = "stopped" if job.get("stop") else "done"
+    except Exception as e:
+        logger.warning(f"Data probe failed: {e}")
+        job["status"] = "error"
+        job["error"] = str(e).split("\n")[0][:300]
+        for m in job["menus"]:
+            if m["status"] in ("pending", "running"):
+                m["status"] = "error"
+                m["error"] = m.get("error") or job["error"]
+    job["finished_at"] = datetime.now().isoformat(timespec="seconds")
+    job["phase"] = ""
+
+
+def start_probe(project_id: str, menu_names: list, started_by: str = "") -> dict:
+    pid = _canonical(project_id)
+    base, user, password = _probe_creds(pid)
+    if not (user and password):
+        raise ValueError("ตั้งค่า SPECTRA_TEST_USERNAME และ SPECTRA_TEST_PASSWORD (บัญชีทดสอบ) ใน backend/.env แล้วรีสตาร์ท backend ก่อน")
+    if not base:
+        raise ValueError("ยังไม่มี URL ของระบบทดสอบ ตั้ง SPECTRA_TEST_BASE_URL หรือ Target Site ของโปรเจกต์ก่อน")
+    from agent_playwright_automation import validate_navigation_url
+    base = validate_navigation_url(base)
+    known = {m["menu"]: m for m in probe_menus(pid)}
+    chosen = [known[n] for n in menu_names if n in known] or [m for m in known.values() if m["needs_data"]]
+    if not chosen:
+        raise ValueError("ไม่มีเมนูที่ต้องหาข้อมูล")
+    with _PROBE_LOCK:
+        for j in _PROBE_JOBS.values():
+            if j["status"] == "running":
+                raise RuntimeError(j["job_id"])
+        job = {"job_id": uuid.uuid4().hex, "project_id": pid, "status": "running", "phase": "start",
+               "started_at": datetime.now().isoformat(timespec="seconds"), "finished_at": "", "error": "",
+               "started_by": started_by,
+               "menus": [{"menu": m["menu"], "path": m["path"], "status": "pending", "rows_found": 0, "error": "",
+                          "clicked": [], "screenshot": ""} for m in chosen]}
+        _PROBE_JOBS[job["job_id"]] = job
+        for old in sorted(_PROBE_JOBS.values(), key=lambda j: j["started_at"])[:-10]:
+            _PROBE_JOBS.pop(old["job_id"], None)
+    threading.Thread(target=_run_probe, args=(job, base, user, password, chosen), daemon=True).start()
+    return job
+
+
+def get_probe(job_id: str, project_id: str) -> Optional[dict]:
+    if not _JOB_ID_RE.match(str(job_id or "")):
+        return None
+    try:
+        pid = _canonical(project_id)
+    except Exception:
+        return None
+    job = _PROBE_JOBS.get(job_id)
+    return job if job and job["project_id"] == pid else None
+
+
+def probe_screenshot_path(project_id: str, menu: str) -> Optional[str]:
+    pool = load_probe_pools(project_id).get(menu)
+    if not pool or not pool.get("screenshot"):
+        return None
+    d = os.path.realpath(os.path.join(PROBE_DIR, _canonical(project_id)))
+    p = os.path.realpath(os.path.join(d, os.path.basename(pool["screenshot"])))
+    if os.path.commonpath([d, p]) != d or not os.path.isfile(p):
+        return None
+    return p
+
+
+# ------------------------------------------------------------------------------------------
+# Suggestions from probed rows
+# ------------------------------------------------------------------------------------------
+
+def _norm(s) -> str:
+    return re.sub(r"[^a-z0-9ก-๙]", "", str(s).lower())
+
+
+_SYNONYMS = [
+    {"vessel", "vesselname", "ชื่อเรือ", "shipname", "เรือ"},
+    {"voyage", "voyageno", "voy", "voyno", "เที่ยวเรือ"},
+    {"container", "containerno", "containernumber", "เลขตู้", "ตู้"},
+    {"rcn", "refno", "referenceno", "ref", "reference", "เลขที่อ้างอิง"},
+    {"bl", "blno", "billoflading", "hbl", "mbl"},
+    {"booking", "bookingno"},
+    {"callsign", "callsignno"},
+    {"port", "portcode", "ท่าเรือ"},
+    {"eta", "estimatedarrival", "arrivaldate", "วันที่เรือเข้า"},
+]
+
+
+def match_column(key: str, columns: list) -> Optional[str]:
+    nk = _norm(key)
+    if not nk:
+        return None
+    best, best_score = None, 0
+    syn = next((g for g in _SYNONYMS if nk in g), set())
+    for col in columns:
+        nc = _norm(col)
+        if not nc:
+            continue
+        if nc == nk:
+            score = 3
+        elif nc in syn:
+            score = 2
+        elif len(nk) >= 3 and len(nc) >= 3 and (nk in nc or nc in nk):
+            score = 1
+        else:
+            score = 0
+        if score > best_score:
+            best, best_score = col, score
+    return best
+
+
+def suggestions_for_project(project_id: str, cases: Optional[list] = None) -> dict:
+    """{tc_id: {menu, row, values: {key: real value}, old: {key: document value}}} for cases that
+    need real data and have a probed menu with matching columns. Values come from one row."""
+    pid = _canonical(project_id)
+    cases = cases if cases is not None else load_test_cases(pid)
+    ready = readiness_for_project(pid, cases)["cases"]
+    pools = load_probe_pools(pid)
+    from agent_playwright_automation import _case_menu
+    out = {}
+    for tc in cases:
+        tc_id = str(tc.get("tc_id") or "")
+        if ready.get(tc_id, {}).get("status") != "needs_data":
+            continue
+        data = parse_test_data(tc.get("test_data"))
+        keys = [k for k in data if _is_ident_key(k, data[k])]
+        if not keys:
+            continue
+        # The case's own menu first; cross-menu cases (E2E, common) may find their data elsewhere
+        own = _case_menu(tc)
+        best = None
+        for pool in sorted(pools.values(), key=lambda p: p["menu"] != own):
+            if not pool.get("rows"):
+                continue
+            wanted = {k: match_column(k, pool["columns"]) for k in keys}
+            wanted = {k: c for k, c in wanted.items() if c}
+            if not wanted or (best and len(wanted) <= len(best[1])):
+                continue
+            row_idx = next((i for i, r in enumerate(pool["rows"])
+                            if all(str(r.get(c) or "").strip() for c in wanted.values())), None)
+            if row_idx is not None:
+                best = (pool, wanted, row_idx)
+            if best and len(best[1]) == len(keys):
+                break
+        if not best:
+            continue
+        pool, wanted, row_idx = best
+        row = pool["rows"][row_idx]
+        out[tc_id] = {"menu": pool["menu"], "row": row_idx + 1,
+                      "values": {k: str(row[c]).strip() for k, c in wanted.items()},
+                      "columns": wanted, "old": {k: data[k] for k in wanted},
+                      "missing": [k for k in keys if k not in wanted]}
+    return out
+
+
+def apply_suggestions(project_id: str, tc_ids: list, updated_by: str = "") -> list:
+    """Put the suggested real values into each case's Test Data and mark it ready."""
+    from agent_playwright_automation import update_project_test_case
+    pid = _canonical(project_id)
+    cases = load_test_cases(pid)
+    sugg = suggestions_for_project(pid, cases)
+    applied = []
+    for tc in cases:
+        tc_id = str(tc.get("tc_id") or "")
+        if tc_id not in tc_ids or tc_id not in sugg:
+            continue
+        s = sugg[tc_id]
+        data = parse_test_data(tc.get("test_data"))
+        data.update(s["values"])
+        new_text = format_test_data(data)
+        ok, _ = update_project_test_case(pid, tc.get("id") or tc_id, {"test_data": new_text})
+        if not ok:
+            continue
+        tc["test_data"] = new_text
+        old = ", ".join(f"{k}={v}" for k, v in s["old"].items())
+        set_readiness(pid, [tc_id], "ready", note=f"ข้อมูลจริงจากเมนู {s['menu']} แถว {s['row']} (เดิม {old})",
+                      updated_by=updated_by, source="probe", cases=cases)
+        applied.append({"tc_id": tc_id, "test_data": new_text})
+    return applied

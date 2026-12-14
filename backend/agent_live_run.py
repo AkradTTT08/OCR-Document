@@ -79,10 +79,33 @@ const path = require('path');
 const ANSI = /\x1b\[[0-9;]*m/g;
 const TC_RE = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*?-\d+[A-Za-z]?)\s*:/;
 const MAX_STEPS = 80;
+const NOT_READY = '[ยังไม่พร้อมรัน]';
 
 function clean(s, n) { return String(s || '').replace(ANSI, '').slice(0, n || 4000); }
 function rel(file) { try { return path.relative(process.cwd(), file).split(path.sep).join('/'); } catch { return String(file || ''); } }
 function loc(l) { return l ? { file: rel(l.file), line: l.line, column: l.column } : null; }
+
+// An error thrown inside spectra_auth.ts (td(), login) is reported at the spec line that called it.
+const FRAME_RE = /\(?((?:[A-Za-z]:)?[^():\s]+\.spec\.ts):(\d+):(\d+)\)?/;
+function specFrame(err) {
+  if (!err || !err.location || !/spectra_auth\.ts$/.test(String(err.location.file))) return null;
+  for (const line of String(err.stack || '').split('\n')) {
+    const m = FRAME_RE.exec(line);
+    if (m) return { file: m[1], line: Number(m[2]), column: Number(m[3]) };
+  }
+  return null;
+}
+function snippetAt(l) {
+  try {
+    const lines = fs.readFileSync(l.file, 'utf-8').split(/\r?\n/);
+    const out = [];
+    for (let i = Math.max(1, l.line - 2); i <= Math.min(lines.length, l.line + 2); i++) {
+      out.push(`${i === l.line ? '>' : ' '} ${String(i).padStart(3)} | ${lines[i - 1]}`);
+      if (i === l.line) out.push(`      | ${' '.repeat(Math.max(0, l.column - 1))}^`);
+    }
+    return out.join('\n');
+  } catch { return ''; }
+}
 
 class SpectraLiveReporter {
   constructor() {
@@ -165,16 +188,20 @@ class SpectraLiveReporter {
     const ann = (test.annotations || []).concat(result.annotations || []);
     const types = ann.map(a => String(a.type || '').toLowerCase());
     let status = result.status;
-    if (status === 'skipped') status = types.includes('fixme') ? 'fixme' : 'skipped';
-    else if (status === 'timedOut' || status === 'interrupted') status = 'failed';
+    const note = ann.find(a => ['skip', 'fixme'].includes(String(a.type || '').toLowerCase()) && a.description);
+    if (status === 'skipped') {
+      status = types.includes('fixme') ? 'fixme' : 'skipped';
+      // Skipped by spectra_auth.ts because its Test Data is not ready yet
+      if (note && String(note.description).startsWith(NOT_READY)) status = 'not_ready';
+    } else if (status === 'timedOut' || status === 'interrupted') status = 'failed';
     row.status = status;
     row.duration_ms = result.duration;
-    const note = ann.find(a => ['skip', 'fixme'].includes(String(a.type || '').toLowerCase()) && a.description);
-    if (note) row.reason = clean(note.description, 500);
+    if (note) row.reason = clean(String(note.description).replace(NOT_READY, '').trim(), 500);
     const err = (result.errors || [])[0] || result.error;
     if (err) {
-      row.error = { message: clean(err.message, 4000), location: loc(err.location),
-                    snippet: clean(err.snippet, 3000), timed_out: result.status === 'timedOut' };
+      const caller = specFrame(err);
+      row.error = { message: clean(err.message, 4000), location: loc(caller || err.location),
+                    snippet: caller ? snippetAt(caller) : clean(err.snippet, 3000), timed_out: result.status === 'timedOut' };
       row.reason = clean(err.message, 300).split('\n').find(x => x.trim()) || 'ล้มเหลว';
       const failed = row.steps.filter(s => s.status === 'failed').pop();
       if (failed) row.error.step = failed.n;
@@ -350,9 +377,10 @@ def _run_job(job: dict, cmd: list, tests_dir: str, env: dict, timeout_s: int) ->
 
 
 def start_live_run(project_id: str, files: list, test_cases: Optional[list] = None,
-                   started_by: str = "") -> dict:
+                   started_by: str = "", only_ready: bool = False) -> dict:
     """Start a background run of the given spec files (paths relative to the tests folder,
-    all inside the project's folder). Returns the job (or raises ValueError with a Thai message)."""
+    all inside the project's folder). Returns the job (or raises ValueError with a Thai message).
+    only_ready: tests whose Test Data is not ready skip themselves (status not_ready)."""
     if os.environ.get("SPECTRA_ENABLE_PLAYWRIGHT_RUNNER", "true").strip().lower() in ("0", "false", "no", "off"):
         raise ValueError("การรัน Playwright ถูกปิดโดยนโยบายของเซิร์ฟเวอร์ (SPECTRA_ENABLE_PLAYWRIGHT_RUNNER=false)")
     canonical_pid = str(uuid.UUID(str(project_id).strip()))
@@ -384,6 +412,11 @@ def start_live_run(project_id: str, files: list, test_cases: Optional[list] = No
 
         from agent_playwright_automation import ensure_live_auth_helper
         ensure_live_auth_helper(os.path.join(tests_dir, canonical_pid))
+        try:   # fresh test-data.json (Test Data and readiness from Phase 3)
+            from agent_test_data import write_test_data_file
+            write_test_data_file(canonical_pid, test_cases if test_cases else None)
+        except Exception as td_err:
+            logger.warning("Could not write test-data.json: %s", td_err)
         _write_support_files(tests_dir)
 
         job_id = uuid.uuid4().hex
@@ -397,12 +430,14 @@ def start_live_run(project_id: str, files: list, test_cases: Optional[list] = No
                     "expected_result", "business_rule") if tc.get(k)}
         job = {"job_id": job_id, "project_id": canonical_pid, "files": clean_files, "status": "running",
                "run_dir": run_dir, "started_at": datetime.now().isoformat(timespec="seconds"),
-               "started_by": started_by, "test_cases": tc_map}
+               "started_by": started_by, "test_cases": tc_map, "only_ready": bool(only_ready)}
         _JOBS[job_id] = job
         _ACTIVE["job_id"] = job_id
 
     env = _build_sanitized_subprocess_env()
     env["SPECTRA_LIVE_DIR"] = run_dir
+    if only_ready:
+        env["SPECTRA_ONLY_READY"] = "1"
     cmd = cli + ["test", f"--config={LIVE_CONFIG_FILE}"] + clean_files
     # Up to 8 tests per file, each with Playwright's own 45 s limit; never more than 3 hours
     timeout_s = min(3 * 60 * 60, 120 + 300 * len(clean_files))
@@ -470,6 +505,7 @@ def image_path(job: dict, name: str) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 STATUS_TH = {"passed": "ผ่าน", "failed": "ล้มเหลว", "skipped": "ถูกข้าม", "fixme": "fixme (ไม่ได้รัน)",
+             "not_ready": "ยังไม่มี Test Data จริง",
              "flaky": "ผ่านหลังรันซ้ำ", "running": "กำลังรัน", "pending": "รอรัน", "timedOut": "หมดเวลา",
              "interrupted": "ถูกหยุด"}
 VERDICT_TH = {"passed": "ผ่านจริงทุก test", "partial": "ผ่านบางส่วน (บาง test ถูกข้าม)",
@@ -582,9 +618,10 @@ def build_report_html(job: dict, project_name: str = "") -> str:
  .mono, code, pre {{ font-family: Consolas, 'Cascadia Code', monospace; font-size: 12.5px; }}
  .pill {{ display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e2e8f0; }}
  .pill.passed, .pill.flaky {{ background: #dcfce7; color: #166534; }} .pill.failed {{ background: #fee2e2; color: #991b1b; }}
+ .pill.not_ready {{ background: #e0e7ff; color: #3730a3; }}
  .pill.skipped, .pill.fixme {{ background: #fef3c7; color: #92400e; }}
  .test {{ background: #fff; border: 1px solid #e2e8f0; border-left: 5px solid #94a3b8; border-radius: 10px; padding: 14px 16px; margin: 12px 0; page-break-inside: avoid; }}
- .test.passed {{ border-left-color: #22c55e; }} .test.failed {{ border-left-color: #ef4444; }} .test.skipped, .test.fixme {{ border-left-color: #f59e0b; }}
+ .test.passed {{ border-left-color: #22c55e; }} .test.failed {{ border-left-color: #ef4444; }} .test.skipped, .test.fixme {{ border-left-color: #f59e0b; }} .test.not_ready {{ border-left-color: #6366f1; }}
  .tc {{ background: #f8fafc; border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13.5px; }}
  .err {{ background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13.5px; }}
  .err pre {{ white-space: pre-wrap; margin: 6px 0 0; }} .snippet {{ background: #1e293b; color: #e2e8f0; padding: 8px; border-radius: 6px; }}
@@ -603,6 +640,7 @@ def build_report_html(job: dict, project_name: str = "") -> str:
  <div class="card">ผ่าน<b>{counts.get('passed', 0)}</b></div>
  <div class="card">ล้มเหลว<b>{counts.get('failed', 0)}</b></div>
  <div class="card">ถูกข้าม<b>{counts.get('skipped', 0) + counts.get('fixme', 0)}</b></div>
+ <div class="card">ยังไม่มี Test Data จริง<b>{counts.get('not_ready', 0)}</b></div>
 </div>
 {f"<p class='err'>{e(st.get('note') or '')}</p>" if st.get('note') else ''}
 <h2>สรุปรายข้อ</h2>

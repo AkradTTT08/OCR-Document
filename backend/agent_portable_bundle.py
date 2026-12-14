@@ -121,11 +121,14 @@ def full_bundle_status() -> dict:
 
 
 def list_project_specs(project_dir: str) -> list:
-    """(archive_name, real_path) for every .ts file directly under the project folder."""
+    """(archive_name, real_path) for every .ts file of the project folder, plus its Test Data
+    (test-data.json, read by td() in the specs) and files to upload (test-files/)."""
     out = []
     for root, _, files in os.walk(project_dir):
+        rel_root = os.path.relpath(root, project_dir).replace("\\", "/")
         for name in sorted(files):
-            if not name.endswith(".ts"):
+            is_data = (rel_root == "." and name == "test-data.json") or rel_root == "test-files"
+            if not name.endswith(".ts") and not is_data:
                 continue
             path = os.path.join(root, name)
             if os.path.islink(path):
@@ -178,6 +181,8 @@ def _env_file(base_url: str) -> str:
         f"SPECTRA_TEST_BASE_URL={base_url}\r\n"
         "SPECTRA_TEST_USERNAME=\r\n"
         "SPECTRA_TEST_PASSWORD=\r\n"
+        "# 1 = skip tests whose Test Data is not ready yet (list in tests/<project>/test-data.json)\r\n"
+        "SPECTRA_ONLY_READY=\r\n"
     )
 
 
@@ -324,6 +329,10 @@ def _readme(flavour: str, base_url: str, spec_count: int, pw_version: str) -> st
         "รันบางไฟล์: run-tests.bat tests\\container_list_001_008.spec.ts\r\n"
         "รันเฉพาะ Test Case: run-tests.bat -g \"69E-CLIS-001\"\r\n"
         "\r\n"
+        "Test Data: สคริปต์อ่านค่าจาก tests\\<โปรเจกต์>\\test-data.json (แก้ค่าได้โดยไม่ต้องแก้สคริปต์)\r\n"
+        "ไฟล์ที่ใช้อัปโหลดอยู่ใน tests\\<โปรเจกต์>\\test-files\\\r\n"
+        "รันเฉพาะข้อที่ Test Data พร้อม: ใส่ SPECTRA_ONLY_READY=1 ในไฟล์ .env\r\n"
+        "\r\n"
         "ความปลอดภัย: ใช้บัญชีทดสอบเท่านั้น และอย่าส่งต่อไฟล์ .env ที่ใส่รหัสผ่านแล้ว\r\n"
     )
 
@@ -402,6 +411,9 @@ def build_bundle(project_dir: str, project_id: str, flavour: str = "full",
         try:
             with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
                 for arc, real in specs:
+                    if not arc.endswith(".ts"):   # test-data.json, test-files/*
+                        zf.write(real, f"{folder}/tests/{arc}")
+                        continue
                     with open(real, encoding="utf-8") as fh:
                         code = fh.read()
                     if arc.endswith("spectra_auth.ts"):
@@ -411,7 +423,7 @@ def build_bundle(project_dir: str, project_id: str, flavour: str = "full",
                 zf.writestr(f"{folder}/package.json", _package_json(pw_version))
                 zf.writestr(f"{folder}/.env", _env_file(base_url))
                 zf.writestr(f"{folder}/.env.example", _env_file(base_url))
-                zf.writestr(f"{folder}/README.txt", "﻿" + _readme(flavour, base_url, len(specs), pw_version))
+                zf.writestr(f"{folder}/README.txt", "﻿" + _readme(flavour, base_url, sum(1 for a, _ in specs if a.endswith('.spec.ts')), pw_version))
 
                 if flavour == "full":
                     zf.writestr(f"{folder}/run-tests.bat", _crlf(_BAT_FULL))

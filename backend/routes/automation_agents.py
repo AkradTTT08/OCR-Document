@@ -760,7 +760,8 @@ def start_live_run_route():
         test_cases = []
     from agent_live_run import job_status, start_live_run
     try:
-        job = start_live_run(project_id, files, test_cases)
+        job = start_live_run(project_id, files, test_cases, started_by=_request_username(),
+                             only_ready=bool(data.get('only_ready')))
     except RuntimeError as busy:
         return jsonify({'error': 'มีการรันอื่นกำลังทำงานอยู่ รอให้เสร็จหรือกดหยุดก่อน',
                         'running_job_id': str(busy)}), 409
@@ -830,6 +831,163 @@ def live_run_report(job_id):
     resp = Response(body, mimetype='text/html; charset=utf-8')
     resp.headers['Content-Disposition'] = f'attachment; filename="playwright-report-{stamp or job["job_id"][:8]}.html"'
     return resp
+
+
+# ------------------------------------------------------------------------------------------
+# Test Data readiness (Phase 3): status per case, files to upload, data probe, suggestions
+# ------------------------------------------------------------------------------------------
+
+def _request_username():
+    payload = get_request_user_payload() or {}
+    return str(payload.get('user') or payload.get('username') or payload.get('sub') or '')
+
+
+def _td_project_id():
+    data = request.get_json(silent=True) if request.is_json else None
+    pid = request.args.get('project_id') or (data.get('project_id') if isinstance(data, dict) else '') or ''
+    return str(uuid.UUID(str(pid).strip()))
+
+
+@bp.route('/api/agent/test-data/readiness', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def test_data_readiness():
+    """Readiness of every Test Case, files on hand, menus to probe and probe suggestions."""
+    import agent_test_data as td
+    pid = _td_project_id()
+    try:
+        cases = td.load_test_cases(pid)
+        result = td.readiness_for_project(pid, cases)
+        return jsonify({
+            'success': True,
+            **result,
+            'labels': td.READINESS,
+            'files': td.list_test_files(pid),
+            'menus': td.probe_menus(pid, cases),
+            'suggestions': td.suggestions_for_project(pid, cases),
+            'probe': td.probe_credentials_status(pid),
+        })
+    except Exception as e:
+        logger.error(f"Test data readiness failed: {e}", exc_info=True)
+        return jsonify({'error': 'อ่านสถานะ Test Data ไม่สำเร็จ'}), 500
+
+
+@bp.route('/api/agent/test-data/readiness', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def set_test_data_readiness():
+    """{project_id, tc_ids: [...], status: ready|needs_data|needs_file|needs_account|auto, note}"""
+    import agent_test_data as td
+    data, err = _get_json_dict()
+    if err:
+        return err
+    tc_ids = data.get('tc_ids') if isinstance(data.get('tc_ids'), list) else []
+    try:
+        n = td.set_readiness(_td_project_id(), [str(t) for t in tc_ids][:1000], str(data.get('status') or ''),
+                             note=str(data.get('note') or ''), updated_by=_request_username())
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    return jsonify({'success': True, 'updated': n})
+
+
+@bp.route('/api/agent/test-data/files', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def upload_test_data_file():
+    """multipart: file (?project_id=). Saved to <project>/test-files/ for tdFile() in the specs."""
+    import agent_test_data as td
+    f = request.files.get('file')
+    if not f or not f.filename:
+        return jsonify({'error': 'ไม่พบไฟล์'}), 400
+    data = f.read(td.MAX_TEST_FILE_BYTES + 1)
+    try:
+        name = td.save_test_file(_td_project_id(), f.filename, data)
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    return jsonify({'success': True, 'name': name})
+
+
+@bp.route('/api/agent/test-data/files/<path:name>', methods=['DELETE'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def delete_test_data_file(name):
+    import agent_test_data as td
+    try:
+        removed = td.delete_test_file(_td_project_id(), name)
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    return jsonify({'success': True, 'removed': removed})
+
+
+@bp.route('/api/agent/test-data/probe', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def start_test_data_probe():
+    """{project_id, menus: [...]} log in with the test account and read real rows per menu."""
+    import agent_test_data as td
+    data, err = _get_json_dict()
+    if err:
+        return err
+    menus = [str(m) for m in (data.get('menus') if isinstance(data.get('menus'), list) else [])][:50]
+    try:
+        job = td.start_probe(_td_project_id(), menus, started_by=_request_username())
+    except RuntimeError as busy:
+        return jsonify({'error': 'มีการค้นหาข้อมูลอีกรอบกำลังทำงานอยู่', 'running_job_id': str(busy)}), 409
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    return jsonify(job), 202
+
+
+@bp.route('/api/agent/test-data/probe/<job_id>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def test_data_probe_status(job_id):
+    import agent_test_data as td
+    job = td.get_probe(job_id, request.args.get('project_id', ''))
+    if not job:
+        return jsonify({'error': 'ไม่พบการค้นหาข้อมูลนี้'}), 404
+    return jsonify(job)
+
+
+@bp.route('/api/agent/test-data/probe-shot', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def test_data_probe_shot():
+    """Screenshot of a menu as the probe saw it (?project_id=&menu=)."""
+    import agent_test_data as td
+    path = td.probe_screenshot_path(_td_project_id(), request.args.get('menu', ''))
+    if not path:
+        return jsonify({'error': 'ไม่พบภาพหน้าจอ'}), 404
+    resp = send_file(path, mimetype='image/png')
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@bp.route('/api/agent/test-data/pools', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def test_data_pools():
+    """Rows the probe read, per menu."""
+    import agent_test_data as td
+    return jsonify({'success': True, 'pools': td.load_probe_pools(_td_project_id())})
+
+
+@bp.route('/api/agent/test-data/apply', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def apply_test_data_suggestions():
+    """{project_id, tc_ids: [...]} put the suggested real values into Test Data and mark ready."""
+    import agent_test_data as td
+    data, err = _get_json_dict()
+    if err:
+        return err
+    tc_ids = {str(t) for t in (data.get('tc_ids') if isinstance(data.get('tc_ids'), list) else [])}
+    try:
+        applied = td.apply_suggestions(_td_project_id(), tc_ids, updated_by=_request_username())
+    except Exception as e:
+        logger.error(f"Apply test data suggestions failed: {e}", exc_info=True)
+        return jsonify({'error': 'ใช้ข้อมูลที่แนะนำไม่สำเร็จ'}), 500
+    return jsonify({'success': True, 'applied': applied})
 
 
 @bp.route('/api/agent/project-scripts/<project_id>', methods=['GET'])
@@ -1144,6 +1302,11 @@ def download_test_scripts(project_id):
             return jsonify({'error': 'No test scripts found for this project.'}), 404
 
         package = (request.args.get('package') or '').strip().lower()
+        try:   # include the current Test Data (test-data.json) in the download
+            from agent_test_data import write_test_data_file
+            write_test_data_file(canonical_pid)
+        except Exception as td_err:
+            logger.info(f"test-data.json not written: {td_err}")
         if package in ('full', 'lite'):
             from agent_portable_bundle import BundleError, build_bundle
             try:
