@@ -79,7 +79,11 @@
         // Deep violet-white back-rim strip -> separates silhouette & creates internal dispersion highlights
         { size: [8.0, 0.55], pos: [-0.8, 2.8, -6.4], rot: [-0.32, 0.15, -0.14], color: 0xd8b4fe, intensity: 7.5 },
         // Subtle low sapphire fill strip -> illuminates lower tapered gem facets
-        { size: [6.5, 0.40], pos: [3.2, -3.6, 3.8], rot: [-0.82, -0.45, 0], color: 0x818cf8, intensity: 3.2 }
+        { size: [6.5, 0.40], pos: [3.2, -3.6, 3.8], rot: [-0.82, -0.45, 0], color: 0x818cf8, intensity: 3.2 },
+        // Large dim soft boxes -> smooth tonal gradients inside each facet (real gems are never flat-filled)
+        { size: [7.0, 7.0], pos: [-4.6, 2.6, 5.4], rot: [0, 0.7, 0], color: 0xa5b4fc, intensity: 2.2 },
+        { size: [6.0, 6.0], pos: [5.2, -0.6, -4.8], rot: [0, -2.4, 0], color: 0x8b5cf6, intensity: 1.8 },
+        { size: [5.0, 3.0], pos: [0.0, -5.5, 0.5], rot: [Math.PI / 2, 0, 0], color: 0x0ea5e9, intensity: 0.7 }
       ];
 
       for (const s of lightStrips) {
@@ -385,40 +389,43 @@
       shadowMesh.position.set(0.0, floorY + 0.002, 0.0);
       stageGroup.add(shadowMesh);
 
-      // 3B. OUTER CRYSTAL SHELL (High-IOR Gem Physical Transmission + Dispersion!)
+      // 3B. OUTER CRYSTAL SHELL — physically based quartz-like glass.
+      //     DoubleSide lets three.js render the back facets into the transmission
+      //     buffer, so you see real refracted inner facets instead of a flat fill.
       const outerCrystalMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color("#ffffff"),
+        color: new THREE.Color("#f5f3ff"),
         transmission: 1.0,
-        ior: 2.1,
-        thickness: 2.5,
-        roughness: 0.01,
+        ior: 1.58,
+        thickness: 0.9,
+        roughness: 0.025,
         metalness: 0.0,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.0,
-        dispersion: 0.35,
-        attenuationColor: new THREE.Color("#6366f1"),
-        attenuationDistance: 1.8,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.02,
+        dispersion: 0.8,
+        iridescence: 0.22,
+        iridescenceIOR: 1.35,
+        iridescenceThicknessRange: [180, 520],
+        attenuationColor: new THREE.Color("#ddd6fe"),
+        attenuationDistance: 5.0,
         specularIntensity: 1.0,
         specularColor: new THREE.Color("#ffffff"),
-        envMapIntensity: isHero ? 2.2 : 1.2,
+        envMapIntensity: isHero ? 3.2 : 1.5,
+        side: THREE.DoubleSide,
         flatShading: true
       });
       const outerCrystalMesh = new THREE.Mesh(crystalGeo, outerCrystalMat);
       outerCrystalMesh.renderOrder = 2;
       crystalSpinGroup.add(outerCrystalMesh);
 
-      // 3C. INNER CORE (Scale 0.85 — BackSide Additive Internal Reflection for deep quartz illusion!)
-      //     depthTest: false so it renders cleanly inside the depth-writing transmissive outer shell
+      // 3C. INTERNAL FACET REFLECTIONS — mirror-like back faces seen through the
+      //     front, giving the bright/dark checker of light a real cut stone shows.
       const innerCoreMat = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color("#a5b4fc"),
-        emissive: new THREE.Color("#3b82f6"),
-        emissiveIntensity: isHero ? 0.32 : 0.14,
-        transparent: true,
-        opacity: isHero ? 0.18 : 0.10,
+        color: new THREE.Color("#c7d2fe"),
+        metalness: 0.92,
         roughness: 0.05,
-        metalness: 0.08,
-        clearcoat: 1.0,
-        envMapIntensity: 2.0,
+        transparent: true,
+        opacity: isHero ? 0.42 : 0.2,
+        envMapIntensity: isHero ? 2.6 : 1.3,
         side: THREE.BackSide,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
@@ -426,9 +433,65 @@
         flatShading: true
       });
       const innerCoreMesh = new THREE.Mesh(crystalGeo, innerCoreMat);
-      innerCoreMesh.scale.setScalar(0.85);
-      innerCoreMesh.renderOrder = 4;
+      innerCoreMesh.scale.setScalar(0.985);
+      innerCoreMesh.renderOrder = 3;
       crystalSpinGroup.add(innerCoreMesh);
+
+      // 3C-2. FACET GLINT SHELL — per-facet brightness variation, Fresnel rim,
+      //     thin-film rainbow at grazing angles and a slowly travelling specular
+      //     glint. Replaces the old wireframe look with light living on the faces.
+      const facetGlintMat = new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        uniforms: {
+          uTime: { value: 0 },
+          uStrength: { value: isHero ? 1.0 : 0.45 }
+        },
+        vertexShader: `
+          varying vec3 vViewPos;
+          varying vec3 vObjPos;
+          void main() {
+            vObjPos = position;
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vViewPos = mv.xyz;
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          varying vec3 vViewPos;
+          varying vec3 vObjPos;
+          uniform float uTime;
+          uniform float uStrength;
+          void main() {
+            vec3 n = normalize(cross(dFdx(vViewPos), dFdy(vViewPos)));
+            vec3 v = normalize(-vViewPos);
+            if (dot(n, v) < 0.0) n = -n;
+            float ndv = clamp(dot(n, v), 0.0, 1.0);
+            float fres = pow(1.0 - ndv, 3.0);
+
+            // Stable per-facet random value (object-space flat normal) -> each cut face differs
+            vec3 on = normalize(cross(dFdx(vObjPos), dFdy(vObjPos)));
+            float h = fract(sin(dot(floor(on * 6.0 + 0.5), vec3(12.9898, 78.233, 45.164))) * 43758.5453);
+
+            // Slowly travelling key glint
+            vec3 L = normalize(vec3(sin(uTime * 0.33) * 0.7 - 0.35, 0.62, 0.72));
+            float spec = pow(max(dot(n, normalize(L + v)), 0.0), 110.0);
+
+            // Thin-film / dispersion rainbow only at grazing angles
+            vec3 rainbow = 0.5 + 0.5 * cos(6.28318 * (fres * 1.3 + h * 0.7 + vec3(0.0, 0.33, 0.67)));
+
+            vec3 col = rainbow * fres * 0.6
+                     + vec3(1.0, 0.98, 1.0) * spec * 1.8
+                     + vec3(0.55, 0.62, 1.0) * h * h * 0.07;
+            gl_FragColor = vec4(col * uStrength, 1.0);
+          }
+        `
+      });
+      const facetGlintMesh = new THREE.Mesh(crystalGeo, facetGlintMat);
+      facetGlintMesh.scale.setScalar(1.003);
+      facetGlintMesh.renderOrder = 6;
+      crystalSpinGroup.add(facetGlintMesh);
 
       // 3D. INTERNAL QUARTZ CLEAVAGE FRACTURES / CRYSTAL VEILS (Subtle micro-planes inside core!)
       //     Catches soft violet/cyan internal specular glints as the crystal turns slowly
@@ -449,7 +512,7 @@
           uniforms: {
             uColA: { value: new THREE.Vector3(...fc.cA) },
             uColB: { value: new THREE.Vector3(...fc.cB) },
-            uIntensity: { value: isHero ? 0.16 : 0.07 }
+            uIntensity: { value: isHero ? 0.10 : 0.05 }
           },
           vertexShader: `
             varying vec2 vUv;
@@ -491,12 +554,12 @@
       }
       crystalSpinGroup.add(fractureGroup);
 
-      // 3E. RAZOR-SHARP FACET EDGES (EdgesGeometry threshold 15 deg, icy white-blue additive)
+      // 3E. Faint edge catch-light (real crystal edges only glint, they are not outlined)
       const edgesGeo = new THREE.EdgesGeometry(crystalGeo, 15);
       const edgesMat = new THREE.LineBasicMaterial({
-        color: 0xe0f2fe,
+        color: 0xdbeafe,
         transparent: true,
-        opacity: isHero ? 0.45 : 0.22,
+        opacity: isHero ? 0.12 : 0.06,
         blending: THREE.AdditiveBlending,
         depthWrite: false
       });
@@ -504,20 +567,6 @@
       edgesMesh.scale.setScalar(1.002);
       edgesMesh.renderOrder = 7;
       crystalSpinGroup.add(edgesMesh);
-
-      // Subtle inner core structural edge glint (enhances double-refraction crystal illusion cleanly)
-      const innerEdgesMat = new THREE.LineBasicMaterial({
-        color: 0x818cf8,
-        transparent: true,
-        opacity: isHero ? 0.09 : 0.04,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        depthTest: false
-      });
-      const innerEdgesMesh = new THREE.LineSegments(edgesGeo, innerEdgesMat);
-      innerEdgesMesh.scale.setScalar(0.85);
-      innerEdgesMesh.renderOrder = 5;
-      crystalSpinGroup.add(innerEdgesMesh);
 
       // Tight-radius Studio Rim PointLights (ignite crystal facet sparkles without illuminating the dark floor)
       const keySpot = new THREE.PointLight(0xffffff, isHero ? 3.2 : 1.4, 3.6, 2.2);
@@ -819,6 +868,7 @@
 
       function renderOnce(elapsedSec) {
         spectrumMat.uniforms.uTime.value = elapsedSec;
+        facetGlintMat.uniforms.uTime.value = elapsedSec;
         camera.position.set(
           baseCamPos.x + camX * 0.28,
           baseCamPos.y - camY * 0.14,
