@@ -1,0 +1,20 @@
+# Keep the build context small and free of secrets and machine-local files.
+.git
+.env
+.env.*
+!.env.example
+.venv
+venv
+**/__pycache__
+**/*.pyc
+**/node_modules
+uploads
+reports
+svelte-app
+backend/playwright_tests/.spectra_*
+backend/playwright_tests/test-results
+backend/playwright_tests/spectra-live.config.ts
+backend/playwright_tests/spectra_live_reporter.js
+backend/playwright_tests/*/test-files
+backend/playwright_tests/*/test-data.json
+backend/playwright_tests/*/test-results

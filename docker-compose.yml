@@ -53,14 +53,16 @@ services:
     container_name: spectra_backend
     restart: unless-stopped
     environment:
-      - DB_HOST=qa_agent_db
-      - DB_PORT=5432
+      # Database: the qa_agent_db container by default; set APP_DB_HOST/APP_DB_PORT in .env
+      # to use a database outside this compose (e.g. APP_DB_HOST=203.151.56.27, APP_DB_PORT=8123).
+      - DB_HOST=${APP_DB_HOST:-qa_agent_db}
+      - DB_PORT=${APP_DB_PORT:-5432}
       - DB_NAME=${DB_NAME:-qa_agent_db}
       - OCR_DB_NAME=${DB_NAME:-qa_agent_db}
       - DB_USER=${DB_USER:-qa_admin}
       - DB_PASS=${DB_PASS:-qa_password}
-      - AUTH_DB_HOST=spectra_auth_db
-      - AUTH_DB_PORT=5432
+      - AUTH_DB_HOST=${APP_AUTH_DB_HOST:-spectra_auth_db}
+      - AUTH_DB_PORT=${APP_AUTH_DB_PORT:-5432}
       - AUTH_DB_NAME=${AUTH_DB_NAME:-postgres}
       - AUTH_DB_USER=${AUTH_DB_USER:-postgres}
       - AUTH_DB_PASS=${AUTH_DB_PASS:-postgres}
@@ -104,6 +106,8 @@ services:
     volumes:
       - backend_uploads:/app/uploads
       - backend_reports:/app/reports
+      # Playwright scripts, test data and run results made on the server (kept across rebuilds)
+      - playwright_tests:/app/backend/playwright_tests
     depends_on:
       qa_agent_db:
         condition: service_healthy
@@ -136,14 +140,16 @@ services:
     restart: unless-stopped
     command: ["python", "mcp_server.py", "--sse"]
     environment:
-      - DB_HOST=qa_agent_db
-      - DB_PORT=5432
+      # Database: the qa_agent_db container by default; set APP_DB_HOST/APP_DB_PORT in .env
+      # to use a database outside this compose (e.g. APP_DB_HOST=203.151.56.27, APP_DB_PORT=8123).
+      - DB_HOST=${APP_DB_HOST:-qa_agent_db}
+      - DB_PORT=${APP_DB_PORT:-5432}
       - DB_NAME=${DB_NAME:-qa_agent_db}
       - OCR_DB_NAME=${DB_NAME:-qa_agent_db}
       - DB_USER=${DB_USER:-qa_admin}
       - DB_PASS=${DB_PASS:-qa_password}
-      - AUTH_DB_HOST=spectra_auth_db
-      - AUTH_DB_PORT=5432
+      - AUTH_DB_HOST=${APP_AUTH_DB_HOST:-spectra_auth_db}
+      - AUTH_DB_PORT=${APP_AUTH_DB_PORT:-5432}
       - AUTH_DB_NAME=${AUTH_DB_NAME:-postgres}
       - AUTH_DB_USER=${AUTH_DB_USER:-postgres}
       - AUTH_DB_PASS=${AUTH_DB_PASS:-postgres}
@@ -182,6 +188,8 @@ services:
     volumes:
       - backend_uploads:/app/uploads
       - backend_reports:/app/reports
+      # Playwright scripts, test data and run results made on the server (kept across rebuilds)
+      - playwright_tests:/app/backend/playwright_tests
     healthcheck:
       test: ["CMD-SHELL", "curl -sf http://localhost:8000/health > /dev/null || exit 1"]
       interval: 30s
@@ -235,3 +243,5 @@ volumes:
     name: spectra_backend_uploads
   backend_reports:
     name: spectra_backend_reports
+  playwright_tests:
+    name: spectra_playwright_tests
