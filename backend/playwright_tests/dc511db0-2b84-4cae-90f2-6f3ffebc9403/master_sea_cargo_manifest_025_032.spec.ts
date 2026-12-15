@@ -3,7 +3,7 @@ import { login, td } from './spectra_auth';
 import {
   openList, rows, rowOf, rowAction, goStep, createDraft, addBLWith, uniqueBL, saveMgt, isoContainer,
   findRow, modal, settle, firstRcn,
-  alertBox, expectClisContainerLocked,
+  alertBox, expectClisContainerLocked, containerRow,
 } from './mman_helpers';
 import { markKnownDefect } from './known_defects';
 
@@ -30,8 +30,7 @@ test.describe('Master Sea Cargo Manifest', () => {
     const [cont] = await addBLWith(page, { no, weight: '900' }, { clis: 1 });
     await saveMgt(page);
     await goStep(page, 'ตู้สินค้าใน B/L');
-    const row = rowOf(page, cont);
-    await expect(row).toBeVisible();
+    const row = await containerRow(page, cont);              // the step lists every CLIS container of the RCN, paged
     await expect(row).toContainText(/\d - (General|Dangerous|ของสด)/);     // Cargo Type
     await expect(row).toContainText(/IMO/);                                // IMO / UN column
     await expect(row).toContainText(no);
@@ -91,6 +90,10 @@ test.describe('Master Sea Cargo Manifest', () => {
     await rowAction(page, rowOf(page, no), 'แก้ไข B/L');
     await modal(page).getByRole('tab', { name: /ตู้สินค้า/ }).click();
     await modal(page).getByRole('button', { name: 'ดึงจาก CLIS' }).click();
+    // ตู้สินค้ากลาง is paged (all CLIS containers of the RCN): search it for the container
+    const central = modal(page).locator('[aria-label="ค้นหา ตู้สินค้ากลาง"]');
+    await modal(page).getByRole('textbox', { name: 'ค้นหา ตู้สินค้ากลาง' }).fill(cont);
+    await central.getByRole('button', { name: 'ค้นหา', exact: true }).click();
     await expect(modal(page).getByRole('button', { name: new RegExp(`^${cont}`) })).toBeVisible({ timeout: 20000 });
   });
 
@@ -102,7 +105,7 @@ test.describe('Master Sea Cargo Manifest', () => {
     const [cont] = await addBLWith(page, { no: uniqueBL('P'), weight: '600' }, { clis: 1 });
     await saveMgt(page);
     await goStep(page, 'ตู้สินค้าใน B/L');
-    test.info().annotations.push({ type: 'evidence', description: await expectClisContainerLocked(page, rowOf(page, cont)) });
+    test.info().annotations.push({ type: 'evidence', description: await expectClisContainerLocked(page, await containerRow(page, cont)) });
   });
 
   // @tc_id 69E-MMAN-029 @req_code FR-MM-06

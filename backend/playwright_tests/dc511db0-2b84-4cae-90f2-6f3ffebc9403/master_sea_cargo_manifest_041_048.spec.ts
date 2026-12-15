@@ -64,10 +64,19 @@ test.describe('Master Sea Cargo Manifest', () => {
       const sel = dlg.locator('.ant-select');
       await pickOption(page, sel.nth(0).locator('input'), conts[0]);
       await pickOption(page, sel.nth(1).locator('input'), conts[1]);
+      // the list may order the two containers the other way: From must come before To
+      if ((await dlg.innerText()).includes('จุดเริ่มต้องอยู่ก่อนจุดจบ')) {
+        await pickOption(page, sel.nth(0).locator('input'), conts[1]);
+        await pickOption(page, sel.nth(1).locator('input'), conts[0]);
+      }
     }
     await expect(dlg).toContainText('2 รายการ');
     for (const c of conts) await expect(dlg).toContainText(c);
-    const size = td('69E-MMAN-041', 'Container Size');
+    // the Test Data names the size in trade terms (40HC); the system lists ISO 6346 size-type codes
+    const ISO: Record<string, string> = { '20GP': '22G1', '40GP': '42G1', '40HC': '45G1', '45HC': 'L5G1' };
+    const given = td('69E-MMAN-041', 'Container Size');
+    const size = ISO[given.toUpperCase()] || given;
+    test.info().annotations.push({ type: 'evidence', description: `Container Size ${given} = รหัส ISO ${size}` });
     await batchField(page, 'Container Size', size);
     await btn(dlg, 'Set Data').click();
     await expect(dlg).toBeHidden({ timeout: 10000 });

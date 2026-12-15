@@ -55,6 +55,9 @@ test.describe('Master Sea Cargo Manifest', () => {
     await saveMgt(page);
     await expect(rowOf(page, no)).toContainText(/1 ตู้/);
     await batchDeleteBL(page, [no]);
+    const left = await rowOf(page, no).count();
+    const said = (await page.locator('.alert-overlay:visible, .ant-message-notice, .ant-notification-notice').allInnerTexts()).join(' | ');
+    test.info().annotations.push({ type: 'evidence', description: `หลัง Batch Delete: B/L ${left ? 'ยังอยู่' : 'ถูกลบไปแล้ว ทั้งที่มีตู้ผูกอยู่'} · ข้อความ: ${said || '-'}` });
     // the B/L with a container must stay, with a warning about the linked container
     await expect(page.locator('.alert-overlay:visible, .ant-message-notice, .ant-notification-notice').first()).toContainText(/ตู้|container/i, { timeout: 15000 });
     await expect(rowOf(page, no)).toBeVisible();

@@ -54,11 +54,15 @@ test.describe('Master Sea Cargo Manifest', () => {
 
   // @tc_id 69E-MMAN-013 @req_code FR-MM-03
   test('69E-MMAN-013: ตรวจสอบความถูกต้องของการ์ดสรุปยอดรวม', async ({ page }) => {
-    await openList(page);
-    await rowAction(page, await findRow(page, td('69E-MMAN-013', 'Reference No')), 'View');
+    // our own draft with two B/L (the shared manifest of the Test Data was emptied by other testers)
+    await login(page);
+    await createDraft(page, '23691203100000015');
     await goStep(page, 'รายการ B/L');
+    await addBL(page, { no: uniqueBL('T'), weight: '1200' });
+    await addBL(page, { no: uniqueBL('T'), weight: '345.5' });
+    await saveMgt(page);
     const cards = await blCards(page);
-    const blRows = rows(page);
+    const blRows = rows(page).filter({ visible: true });
     await expect(blRows.first()).toBeVisible();
     expect(await blRows.count()).toBe(cards.totalBL);
     let weight = 0, pkg = 0, meas = 0;
@@ -69,7 +73,7 @@ test.describe('Master Sea Cargo Manifest', () => {
     }
     expect(weight).toBeCloseTo(cards.grossWeight, 3);
     expect(pkg).toBeCloseTo(cards.totalPackage, 3);
-    expect(meas).toBeCloseTo(cards.measurement, 3);
+    expect(meas).toBeCloseTo(Number.isNaN(cards.measurement) ? 0 : cards.measurement, 3);   // the card shows "-" when no B/L has a measurement
   });
 
   // @tc_id 69E-MMAN-014 @req_code FR-MM-03

@@ -32,6 +32,17 @@ async function countdownRows(page: Page) {
     .map(r => ({ ...r, expected: Math.max(0, Math.round((r.at!.getTime() + 48 * 3600_000 - now) / 60000)) }));   // stops at 0 after 48 h
 }
 
+/** No row is inside its 48-hour window (ATA already passed, within the last 48 h; an ATA in the future does not count): the countdown cannot be seen today → BLOCKED. */
+async function skipWhenNoWindow(page: Page, shown: number) {
+  if (shown > 0) return;
+  const cells = await cellTexts(page, 'ETA/ATA');
+  const now = Date.now();
+  const inWindow = cells.map(eta).filter(r => r.kind === 'ATA' && r.at && now >= r.at.getTime() && now - r.at.getTime() < 48 * 3600_000);
+  const shownIn = inWindow.length ? cells.filter(c => { const r = eta(c); return r.kind === 'ATA' && r.at && now >= r.at.getTime() && now - r.at.getTime() < 48 * 3600_000; }) : cells.slice(0, 3);
+  test.info().annotations.push({ type: 'evidence', description: inWindow.length ? `${inWindow.length} แถวที่ ATA อยู่ในช่วง 48 ชม. แต่ไม่แสดงตัวนับ: ${shownIn.slice(0, 6).join(' | ')}` : `ตัวอย่าง ETA/ATA: ${shownIn.join(' | ')}` });
+  test.skip(inWindow.length === 0, `BLOCKED: วันนี้ไม่มีเอกสาร CLIS ที่ ATA อยู่ในช่วง 48 ชม. (ตรวจ ${cells.length} แถว) — ไม่มีรายการให้ดูตัวนับถอยหลัง`);
+}
+
 test.describe('Container List — สถานะ เมนู และตัวนับถอยหลัง', () => {
   test.beforeEach(() => test.setTimeout(180_000));
 
@@ -95,6 +106,7 @@ test.describe('Container List — สถานะ เมนู และตั�
   test('69E-CLIS-012: ตรวจสอบตัวนับถอยหลัง 48 ชม. เมื่อมีการแก้ไขเวลา ETA/ATD ย้อนหลัง', async ({ page }) => {
     await openClis(page);
     const cd = await countdownRows(page);
+    await skipWhenNoWindow(page, cd.length);
     expect(cd.length, 'ต้องมีรายการที่แสดงตัวนับถอยหลัง 48 ชม.').toBeGreaterThan(0);
     for (const r of cd) expect(Math.abs(r.left! - r.expected), `ตัวนับของแถว ${r.i + 1} ต้องเท่ากับ ATA + 48 ชม. − เวลาปัจจุบัน (${r.c})`).toBeLessThanOrEqual(3);
     test.skip(true, 'BLOCKED บางส่วน: ตัวนับคำนวณจาก ATA ปัจจุบันถูกต้อง แต่ ETA/ATA ของ CLIS มาจาก VSED ที่ Accept ของผู้ทดสอบคนอื่น (แก้ย้อนหลังเองไม่ได้)');
@@ -122,6 +134,7 @@ test.describe('Container List — สถานะ เมนู และตั�
   test('69E-CLIS-014: ตรวจสอบการทำงานของตัวนับถอยหลัง 48 ชม. เมื่อสถานะเป็น Original Accept', async ({ page }) => {
     await openClis(page);
     const cd = await countdownRows(page);
+    await skipWhenNoWindow(page, cd.length);
     expect(cd.length, 'ต้องมีรายการ ATA ที่แสดงตัวนับถอยหลัง 48 ชม.').toBeGreaterThan(0);
     for (const r of cd) {
       expect(r.kind, 'ตัวนับเริ่มเมื่อมี ATA (เรือเข้าแล้ว)').toBe('ATA');
@@ -135,6 +148,7 @@ test.describe('Container List — สถานะ เมนู และตั�
     test.setTimeout(240_000);
     await openClis(page);
     const first = (await countdownRows(page)).filter(r => r.expected > 2);    // still counting
+    await skipWhenNoWindow(page, first.length);
     await page.waitForTimeout(65_000);
     await page.reload();
     await settle(page, 2500);

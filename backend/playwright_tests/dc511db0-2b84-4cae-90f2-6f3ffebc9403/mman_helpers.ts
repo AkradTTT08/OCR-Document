@@ -10,7 +10,8 @@ export function listUrl(dir: Dir = 'inbound'): string {
 }
 
 export const rows = (page: Page) => page.locator('tbody tr.ant-table-row');
-export const rowOf = (page: Page, text: string | RegExp) => rows(page).filter({ hasText: text }).first();
+// visible rows only: hidden tables (another step, a closed picker) may hold the same text
+export const rowOf = (page: Page, text: string | RegExp) => rows(page).filter({ hasText: text, visible: true }).first();
 export const alertBox = (page: Page) => page.locator('.alert-overlay:visible');
 export const openMenu = (page: Page) => page.locator('.ant-dropdown:not(.ant-dropdown-hidden) .ant-dropdown-menu');
 export const modal = (page: Page) => page.locator('.ant-modal-content:visible, .ant-drawer-content:visible').last();
@@ -272,6 +273,21 @@ export async function pullFromClis(page: Page, n = 1): Promise<string[]> {
   await m.locator('button').filter({ hasText: new RegExp(`^\\s*${n}\\s*$`) }).first().click();
   await expect(m.getByRole('tab', { name: new RegExp(`ตู้สินค้า\\s*${n}`) })).toBeVisible({ timeout: 10000 });
   return picked;
+}
+
+/** Step ตู้สินค้าใน B/L lists every CLIS container of the RCN, 10 a page: page through it to the container's row. */
+export async function containerRow(page: Page, no: string, maxPages = 30): Promise<Locator> {
+  const row = rowOf(page, no);
+  await expect(rows(page).filter({ visible: true }).first()).toBeVisible({ timeout: 30000 });
+  for (let i = 0; i < maxPages; i++) {
+    if (await row.isVisible()) return row;
+    const next = page.locator('.ant-pagination:visible .ant-pagination-next').last();
+    if (!(await next.count()) || (await next.getAttribute('class'))?.includes('disabled')) break;
+    await next.click();
+    await settle(page, 800);
+  }
+  await expect(row, `ไม่พบตู้ ${no} ในขั้นตู้สินค้าใน B/L`).toBeVisible();
+  return row;
 }
 
 /** In the B/L dialog's ตู้สินค้า tab: add a container by hand. */
