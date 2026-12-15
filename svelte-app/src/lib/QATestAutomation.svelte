@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy, createEventDispatcher } from 'svelte';
+  import { onMount, onDestroy, createEventDispatcher, tick } from 'svelte';
   import { slide } from 'svelte/transition';
   import { toast, customConfirm } from './toastStore.js';
   import { downloadWithAuth } from './authDownload.js';
@@ -1686,6 +1686,15 @@
       : { files: [file], allFiles: false, onlyReady, title: selectedTestSuite?.file_name || file.split('/').pop() };
   }
 
+  // Run history → "run this Test Case again": a new run window with only that test
+  async function rerunTestCase(d, fromRunWindow = false) {
+    if (isRunningTest && !fromRunWindow) { toast('มีการรันกำลังทำงานอยู่ — รอให้จบหรือพักก่อน', 'warning'); return; }
+    showRunHistory = false;
+    if (fromRunWindow) { liveRun = null; await tick(); }
+    isRunningTest = true;
+    liveRun = { files: d.files, allFiles: false, onlyReady: false, tcIds: d.tcIds, title: d.title };
+  }
+
   function onLiveRunDone(e) {
     const d = e.detail || {};
     runTestResults = Array.isArray(d.results) ? d.results : null;
@@ -1695,7 +1704,7 @@
     runTestOutput = d.output || '';
     isRunningTest = false;
     // The scorecard below is for one file; a run of every file is summarised in the modal and its report
-    if (liveRun && !liveRun.allFiles) runStandaloneAccuracyEvaluation();
+    if (liveRun && !liveRun.allFiles && !liveRun.tcIds) runStandaloneAccuracyEvaluation();
   }
 
   function onLiveRunClose() {
@@ -4032,6 +4041,7 @@
     tcIds={liveRun.tcIds || null}
     title={liveRun.title}
     resumeJobId={liveRun.resumeJobId || null}
+    on:rerun={(e) => rerunTestCase(e.detail, true)}
     on:done={onLiveRunDone}
     on:paused={() => { isRunningTest = false; loadPausedRun(pausedPid); }}
     on:resumed={() => { isRunningTest = true; pausedRun = null; }}
@@ -4049,6 +4059,7 @@
     projectId={$selectedProjectStore?.id || $selectedProjectStore?.project_id}
     projectName={$selectedProjectStore?.project_code || $selectedProjectStore?.name || ''}
     on:close={() => (showRunHistory = false)}
+    on:rerun={(e) => rerunTestCase(e.detail)}
     on:resume={(e) => {
       if (isRunningTest) { toast('มีการรันกำลังทำงานอยู่ — รอให้จบหรือพักก่อน', 'warning'); return; }
       showRunHistory = false;

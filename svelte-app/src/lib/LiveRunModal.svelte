@@ -157,6 +157,9 @@
     const ctl = new AbortController();
     streamCtl = ctl;
     let got = false;
+    // the server sends at least a keep-alive every 10 s: nothing for 30 s means the connection is gone
+    let lastByte = Date.now();
+    const watchdog = setInterval(() => { if (Date.now() - lastByte > 30000) ctl.abort(); }, 5000);
     try {
       const res = await fetch(`/api/agent/live-run/${jobId}/stream?${q()}`, { signal: ctl.signal });
       if (!res.ok || !res.body) throw new Error('no stream');
@@ -165,6 +168,7 @@
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
+        lastByte = Date.now();
         const joined = new Uint8Array(buf.length + value.length);
         joined.set(buf);
         joined.set(value, buf.length);
@@ -181,6 +185,7 @@
         }
       }
     } catch { /* closed or not available: polling takes over */ }
+    clearInterval(watchdog);
     if (!got && !ctl.signal.aborted) streamFailures += 1;
     if (streamCtl === ctl) streamCtl = null;
     streamOk = false;
@@ -192,11 +197,16 @@
     streamOk = false;
   }
 
+  // Light polls: finished tests come without their steps (a whole-project run is several MB in full);
+  // the running test and the one on screen come in full. A poll that hangs is given up after 15 s.
   async function poll() {
     if (!jobId || polling) return;
     polling = true;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
     try {
-      const res = await fetch(`/api/agent/live-run/${jobId}?${q()}`);
+      const detail = selectedIdx !== null && selectedIdx !== undefined ? `&detail=${selectedIdx}` : '';
+      const res = await fetch(`/api/agent/live-run/${jobId}?${q()}&light=1${detail}`, { signal: ctl.signal });
       if (res.ok) {
         job = await res.json();
         if (running) {
@@ -209,8 +219,11 @@
         clearInterval(pollTimer);
       }
     } catch { /* try again next tick */ }
+    clearTimeout(timer);
     polling = false;
   }
+  // a finished test picked from the list: fetch its steps (also after the run has ended)
+  $: if (selected && !selected.steps?.length && selected.steps_n) poll();
 
   let showSummary = false;
   let showHistory = false;
@@ -461,6 +474,11 @@
 {/if}
 {#if showHistory}
   <RunHistoryModal {projectId} {projectName} openJobId={jobId} on:close={() => (showHistory = false)}
+    on:rerun={(e) => {
+      if (running) { toast('รอบนี้ยังรันอยู่ — รอให้จบหรือพักก่อน แล้วค่อยรันซ้ำ', 'warning'); return; }
+      showHistory = false;
+      dispatch('rerun', e.detail);   // the parent opens a new run window for it
+    }}
     on:resume={(e) => {
       if (running) { toast('รอบนี้ยังรันอยู่ — พักหรือรอให้จบก่อน แล้วค่อยรันต่อรอบอื่น', 'warning'); return; }
       showHistory = false;

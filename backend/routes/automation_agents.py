@@ -843,7 +843,9 @@ def live_run_status(job_id):
     if err:
         return err
     from agent_live_run import job_status
-    return jsonify(job_status(job))
+    light = request.args.get('light') == '1'
+    detail = {int(x) for x in str(request.args.get('detail') or '').split(',')[:20] if x.strip().isdigit()}
+    return jsonify(job_status(job, light=light, detail=detail))
 
 
 @bp.route('/api/agent/live-run/<job_id>/stop', methods=['POST'])
@@ -996,6 +998,25 @@ def live_run_history_detail(job_id):
     if not run:
         return jsonify({'error': 'ไม่พบประวัติการรันนี้'}), 404
     return jsonify(run)
+
+
+@bp.route('/api/agent/live-run/history/<job_id>/media/<name>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_history_media(job_id, name):
+    """Screenshot or video of a failed test, kept with the run history."""
+    from agent_run_history import get_media
+    try:
+        media = get_media(request.args.get('project_id', ''), job_id, name)
+    except Exception as e:
+        logger.error(f"Run evidence failed: {e}", exc_info=True)
+        return jsonify({'error': 'โหลดหลักฐานไม่สำเร็จ'}), 500
+    if not media:
+        return jsonify({'error': 'ไม่พบไฟล์หลักฐานนี้'}), 404
+    resp = Response(media[1], mimetype=media[0])
+    resp.headers['Cache-Control'] = 'private, max-age=86400'
+    resp.headers['Content-Disposition'] = f'inline; filename="{name}"'
+    return resp
 
 
 @bp.route('/api/agent/live-run/<job_id>/testcase-excel', methods=['GET'])

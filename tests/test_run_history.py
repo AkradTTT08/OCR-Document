@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+import unittest.mock
 
 BACKEND = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend")
 if BACKEND not in sys.path:
@@ -35,6 +36,64 @@ class RunHistoryTests(unittest.TestCase):
 
     def test_get_run_rejects_bad_ids(self):
         self.assertIsNone(h.get_run("00000000-0000-0000-0000-000000000000", "../x"))
+
+
+class RunEvidenceTests(unittest.TestCase):
+    """Screenshot and video of failed tests kept with the history (no database used)."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.tmp, "img"))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _file(self, name, size):
+        with open(os.path.join(self.tmp, "img", name), "wb") as fh:
+            fh.write(b"x" * size)
+
+    def test_compact_keeps_evidence_of_failures_only(self):
+        failed = h.compact_test({"tc_id": "A-1", "status": "failed", "screenshot": "t0_final.png", "video": "t0_video.webm"})
+        passed = h.compact_test({"tc_id": "A-2", "status": "passed", "screenshot": "t1_final.png"})
+        self.assertEqual((failed["screenshot"], failed["video"]), ("t0_final.png", "t0_video.webm"))
+        self.assertNotIn("screenshot", passed)
+
+    def test_media_files_screenshots_first_and_within_caps(self):
+        self._file("t0_final.png", 10)
+        self._file("t0_video.webm", 50)
+        self._file("t1_final.png", 10)
+        tests = [{"status": "failed", "screenshot": "t0_final.png", "video": "t0_video.webm"},
+                 {"status": "failed", "screenshot": "t1_final.png", "video": "missing.webm"},
+                 {"status": "passed", "screenshot": "t2_final.png"},
+                 {"status": "failed", "screenshot": "../../etc/passwd"}]
+        names = [n for n, _ in h._media_files(self.tmp, tests)]
+        self.assertEqual(names, ["t0_final.png", "t1_final.png", "t0_video.webm"])
+        with unittest.mock.patch.object(h, "MEDIA_MAX_RUN", 30):
+            self.assertEqual([n for n, _ in h._media_files(self.tmp, tests)], ["t0_final.png", "t1_final.png"])
+        with unittest.mock.patch.object(h, "MEDIA_MAX_FILE", 20):
+            self.assertNotIn("t0_video.webm", [n for n, _ in h._media_files(self.tmp, tests)])
+
+    def test_save_media_stores_and_keeps_newest_runs_only(self):
+        self._file("t0_final.png", 10)
+        conn = unittest.mock.MagicMock()
+        cur = conn.cursor.return_value
+        job = {"job_id": "a" * 32, "project_id": "00000000-0000-4000-8000-000000000001", "run_dir": self.tmp}
+        with unittest.mock.patch.object(h, "ensure_media_table"), \
+             unittest.mock.patch.object(h, "get_db_connection", return_value=conn):
+            h.save_media(job, [{"status": "failed", "screenshot": "t0_final.png"}])
+        sql = [c.args[0] for c in cur.execute.call_args_list]
+        self.assertIn("INSERT INTO qa_live_run_media", sql[0])
+        self.assertEqual(cur.execute.call_args_list[0].args[1][2:5], ("t0_final.png", "image/png", 10))
+        self.assertIn("DELETE FROM qa_live_run_media", sql[1])
+        self.assertEqual(cur.execute.call_args_list[1].args[1][2], h.MEDIA_KEEP_RUNS)
+
+    def test_get_media_rejects_bad_names(self):
+        pid = "00000000-0000-0000-0000-000000000000"
+        self.assertIsNone(h.get_media(pid, "a" * 32, "../x.png"))
+        self.assertIsNone(h.get_media(pid, "a" * 32, "t0.exe"))
+        self.assertIsNone(h.get_media(pid, "nothex", "t0_final.png"))
 
 
 if __name__ == "__main__":

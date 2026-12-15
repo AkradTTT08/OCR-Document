@@ -133,3 +133,26 @@ class AuthHelperLiveViewTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LightStatusTests(unittest.TestCase):
+    """The run window polls a light state: finished tests without their steps."""
+
+    def test_light_keeps_steps_of_running_and_detail_tests_only(self):
+        big = [{"n": i, "title": "Click " + "x" * 200, "status": "passed"} for i in range(40)]
+        tests = [{"idx": i, "tc_id": f"T-{i}", "title": f"T-{i}: t", "status": "passed", "steps": list(big)} for i in range(50)]
+        tests[10]["status"] = "running"
+        state = {"tests": tests, "total": 50, "current": 10}
+        job = {"job_id": "a" * 32, "project_id": "p", "status": "running", "run_dir": tempfile.gettempdir(),
+               "test_cases": {"T-3": {"title": "Case 3", "steps": ["s"] * 20}}}
+        with mock.patch.object(live, "read_state", side_effect=lambda j: json.loads(json.dumps(state))):
+            full = live.job_status(job)
+            light = live.job_status(job, light=True, detail={3})
+        lt = light["state"]["tests"]
+        self.assertEqual(len(lt[10]["steps"]), 40)            # running
+        self.assertEqual(len(lt[3]["steps"]), 40)             # on screen
+        self.assertEqual(lt[3]["test_case"]["steps"], ["s"] * 20)
+        self.assertEqual((lt[0]["steps"], lt[0]["steps_n"]), ([], 40))
+        self.assertIsNone(lt[0]["test_case"])
+        self.assertIn("cause", lt[0])
+        self.assertLess(len(json.dumps(light)), len(json.dumps(full)) / 10)

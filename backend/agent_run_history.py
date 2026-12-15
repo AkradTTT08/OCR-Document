@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 from collections import Counter
 from typing import Optional
+
+import psycopg2
 
 from db_ingestion import get_db_connection
 
@@ -88,6 +91,8 @@ def compact_test(t: dict) -> dict:
         "notes": [{"type": n.get("type", ""), "text": _clip(n.get("text"), 600)} for n in (t.get("notes") or [])][:6],
         "error": {"message": _clip(err.get("message"), 2000), "timed_out": bool(err.get("timed_out"))} if err else None,
         "steps": keep,
+        # evidence of a failure (kept in qa_live_run_media by save_run)
+        **({"screenshot": t.get("screenshot") or "", "video": t.get("video") or ""} if t.get("status") == "failed" else {}),
     }
 
 
@@ -138,6 +143,129 @@ def save_run(job: dict, state: dict) -> None:
             conn.close()
     except Exception as e:
         logger.error(f"Could not save run history for {job.get('job_id')}: {e}", exc_info=True)
+        return
+    save_media(job, tests)
+
+
+# ---------------------------------------------------------------------------
+# Screenshot and video of each failed test (evidence of the bug)
+# ---------------------------------------------------------------------------
+
+MEDIA_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}\.(?:jpg|jpeg|png|webm)$")
+MEDIA_MAX_FILE = 25 * 1024 * 1024          # one video
+MEDIA_MAX_RUN = 400 * 1024 * 1024          # all evidence of one run
+MEDIA_KEEP_RUNS = 30                       # newest runs of a project that keep their evidence
+_MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webm": "video/webm"}
+_MEDIA_READY = False
+
+
+def ensure_media_table() -> None:
+    global _MEDIA_READY
+    if _MEDIA_READY:
+        return
+    conn = get_db_connection()
+    try:
+        with conn:
+            cur = conn.cursor()
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS qa_live_run_media (
+                    job_id TEXT NOT NULL,
+                    project_id UUID NOT NULL,
+                    name TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    size INTEGER NOT NULL,
+                    data BYTEA NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (job_id, name)
+                )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_live_run_media_project ON qa_live_run_media (project_id)")
+        _MEDIA_READY = True
+    finally:
+        conn.close()
+
+
+def _media_files(run_dir: str, tests: list) -> list:
+    """(name, path) of the screenshots first, then the videos, of the failed tests, within the size caps."""
+    img_dir = os.path.join(run_dir or "", "img")
+    names = [t.get(k) for k in ("screenshot", "video") for t in tests if t.get("status") == "failed" and t.get(k)]
+    out, total = [], 0
+    for name in dict.fromkeys(names):
+        if not MEDIA_NAME_RE.match(str(name)):
+            continue
+        path = os.path.join(img_dir, name)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        if size > MEDIA_MAX_FILE or total + size > MEDIA_MAX_RUN:
+            continue
+        out.append((name, path))
+        total += size
+    return out
+
+
+def save_media(job: dict, tests: list) -> None:
+    """Keep the failure screenshots and videos of a finished run; drop those of runs beyond the newest
+    MEDIA_KEEP_RUNS of the project. Never raises."""
+    try:
+        files = _media_files(job.get("run_dir"), tests)
+        ensure_media_table()
+        conn = get_db_connection()
+        try:
+            with conn:
+                cur = conn.cursor()
+                for name, path in files:
+                    with open(path, "rb") as fh:
+                        data = fh.read()
+                    mime = _MEDIA_TYPES.get(os.path.splitext(name)[1].lower(), "application/octet-stream")
+                    cur.execute("""
+                        INSERT INTO qa_live_run_media (job_id, project_id, name, mime, size, data)
+                        VALUES (%s, %s::uuid, %s, %s, %s, %s)
+                        ON CONFLICT (job_id, name) DO UPDATE SET data = EXCLUDED.data, size = EXCLUDED.size
+                    """, (job["job_id"], job["project_id"], name, mime, len(data), psycopg2.Binary(data)))
+                cur.execute("""
+                    DELETE FROM qa_live_run_media m WHERE m.project_id = %s::uuid AND m.job_id NOT IN (
+                        SELECT job_id FROM qa_live_run_history WHERE project_id = %s::uuid
+                        ORDER BY started_at DESC NULLS LAST LIMIT %s)
+                """, (job["project_id"], job["project_id"], MEDIA_KEEP_RUNS))
+        finally:
+            conn.close()
+        if files:
+            logger.info("Kept %d failure screenshot/video file(s) of run %s", len(files), job.get("job_id"))
+    except Exception as e:
+        logger.error(f"Could not keep the failure evidence of run {job.get('job_id')}: {e}", exc_info=True)
+
+
+def get_media(project_id: str, job_id: str, name: str):
+    """(mime, bytes) of a kept screenshot/video, or None."""
+    if not re.fullmatch(r"[0-9a-f]{32}", str(job_id or "")) or not MEDIA_NAME_RE.match(str(name or "")):
+        return None
+    ensure_media_table()
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT mime, data FROM qa_live_run_media WHERE project_id = %s::uuid AND job_id = %s AND name = %s",
+                    (project_id, job_id, name))
+        row = cur.fetchone()
+        return (row[0], bytes(row[1])) if row else None
+    finally:
+        conn.close()
+
+
+def media_names(project_id: str, job_id: str) -> set:
+    try:
+        ensure_media_table()
+        conn = get_db_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM qa_live_run_media WHERE project_id = %s::uuid AND job_id = %s", (project_id, job_id))
+            return {r[0] for r in cur.fetchall()}
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.warning("Run evidence list failed: %s", e)
+        return set()
 
 
 _COLS = ("job_id", "project_id", "started_by", "started_at", "finished_at", "status", "verdict", "note",
@@ -196,6 +324,11 @@ def get_run(project_id: str, job_id: str) -> Optional[dict]:
         out = _row(cols, row)
         if out.get("tests"):
             out["tc_counts"] = tc_counts(out["tests"])
+            kept = media_names(out["project_id"], job_id)
+            for t in out["tests"]:   # only evidence that was kept (older runs have none)
+                for k in ("screenshot", "video"):
+                    if t.get(k) and t[k] not in kept:
+                        t[k] = ""
         return out
     finally:
         conn.close()

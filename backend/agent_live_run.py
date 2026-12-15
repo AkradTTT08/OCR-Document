@@ -69,7 +69,8 @@ export default defineConfig({
   outputDir: liveDir + '/test-results',
   reporter: [['list'], ['./spectra_live_reporter.js']],
   // a click on something that never appears fails after 30 s, not at the end of the test's timeout
-  use: { ...(base.use || {}), screenshot: 'on', trace: 'off', video: 'off', actionTimeout: 30_000 },
+  // a video of every failed test is kept with the run history (evidence of the bug)
+  use: { ...(base.use || {}), screenshot: 'on', trace: 'off', video: 'retain-on-failure', actionTimeout: 30_000 },
 });
 """
 
@@ -240,6 +241,14 @@ class SpectraLiveReporter {
       } catch { /* keep the last step frame */ }
     }
     if (!row.screenshot) row.screenshot = this.snap(`${PREFIX}t${row.idx}_final.jpg`);
+    const vid = (result.attachments || []).filter(a => a.name === 'video' && a.path).pop();
+    if (vid && result.status !== 'passed' && result.status !== 'skipped') {
+      try {
+        const name = `${PREFIX}t${row.idx}_video${path.extname(vid.path) || '.webm'}`;
+        fs.copyFileSync(vid.path, path.join(this.dir, 'img', name));
+        row.video = name;
+      } catch { /* no video */ }
+    }
     // Skipped from the run window (its worker was stopped): not a result of the test
     if (userSkip && userSkip.id === test.id) {
       row.status = 'skipped';
@@ -752,14 +761,25 @@ def stop_job(job: dict) -> None:
         job["stop_requested"] = True
 
 
-def job_status(job: dict) -> dict:
-    """What the modal polls: the job, the reporter state and the Test Case behind each test."""
+def job_status(job: dict, light: bool = False, detail: Optional[set] = None) -> dict:
+    """What the modal polls: the job, the reporter state and the Test Case behind each test.
+
+    light: the steps and Test Case of a test are sent only for a running test and the tests in
+    `detail` (indexes); the others get steps_n and the Test Case title. A whole-project run
+    (400 tests) is several MB in full, too much to send every 0.7 s."""
     state = read_state(job)
     tcs = job.get("test_cases") or {}
+    detail = detail or set()
     from agent_failure_cause import classify
-    for t in state.get("tests") or []:
-        t["test_case"] = tcs.get(t.get("tc_id") or "")
+    for i, t in enumerate(state.get("tests") or []):
         t["cause"] = classify(t)   # whose fault: system under test, script, environment or data
+        tc = tcs.get(t.get("tc_id") or "")
+        if light and t.get("status") != "running" and i not in detail:
+            t["steps_n"] = len(t.get("steps") or [])
+            t["steps"] = []
+            t["test_case"] = {"title": tc.get("title")} if isinstance(tc, dict) and tc.get("title") else None
+        else:
+            t["test_case"] = tc
     frame = os.path.join(job["run_dir"], "frame.jpg")
     try:
         frame_version = int(os.path.getmtime(frame) * 1000)

@@ -104,5 +104,5 @@ ENTRYPOINT ["docker-entrypoint.sh"]
 
 # One worker: the state of running Playwright runs and data probes is kept in the process,
 # so a second worker would answer "run not found". Threads handle concurrent requests.
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "8", "--timeout", "180", "app:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "16", "--timeout", "180", "app:app"]
 

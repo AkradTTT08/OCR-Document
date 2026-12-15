@@ -26,6 +26,34 @@
   function resume(r) {
     dispatch('resume', { jobId: r.job_id, files: r.files || [] });
   }
+  // run one Test Case again (the parent opens the run window)
+  function rerun(t) {
+    dispatch('rerun', { files: [t.file], tcIds: [t.tc_id], title: `รันซ้ำ ${t.tc_id}` });
+  }
+
+  // screenshot / video of a failed test, kept with the run history
+  let media = null;            // { kind, url, label }
+  let mediaLoading = '';
+  async function openMedia(t, kind) {
+    const name = kind === 'video' ? t.video : t.screenshot;
+    if (!name || !detail) return;
+    mediaLoading = `${t.tc_id}-${kind}`;
+    try {
+      const res = await fetch(`/api/agent/live-run/history/${detail.job_id}/media/${encodeURIComponent(name)}?${q()}`);
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+      closeMedia();
+      media = { kind, url: URL.createObjectURL(await res.blob()), name,
+        label: `${t.tc_id} — ${kind === 'video' ? 'วิดีโอขณะทดสอบ' : 'หน้าจอตอนที่ล้มเหลว'}` };
+    } catch (e) {
+      toast(`เปิดหลักฐานไม่สำเร็จ: ${e.message}`, 'error');
+    } finally {
+      mediaLoading = '';
+    }
+  }
+  function closeMedia() {
+    if (media?.url) URL.revokeObjectURL(media.url);
+    media = null;
+  }
   const fmtDate = (iso) => iso ? new Date(iso).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '-';
   const fmtDur = (a, b) => {
     if (!a || !b) return '-';
@@ -96,7 +124,7 @@
       || (filter === 'not_ready' && t.status === 'not_ready')
       || (filter === 'blocked' && !['passed', 'flaky', 'failed', 'not_ready'].includes(t.status)));
 
-  function onKey(e) { if (e.key === 'Escape') { if (detail) detail = null; else dispatch('close'); } }
+  function onKey(e) { if (e.key === 'Escape') { if (media) closeMedia(); else if (detail) detail = null; else dispatch('close'); } }
   onMount(() => { load(); });
 </script>
 
@@ -168,7 +196,15 @@
               <tr>
                 <td><b>{t.tc_id || '-'}</b><div class="rh-title">{t.title.replace(/^[A-Z0-9]+-[A-Z0-9]+-\d+:?\s*/, '')}</div></td>
                 <td><span class="rh-pill {st[1]}">{st[0]}</span>
-                  {#if t.cause && t.status === 'failed'}<div class="rh-who {t.cause.who}"><QAIcon name={CAUSE_ICON[t.cause.who] || 'help'} size={12} /> {t.cause.label}</div>{/if}</td>
+                  {#if t.cause && t.status === 'failed'}<div class="rh-who {t.cause.who}"><QAIcon name={CAUSE_ICON[t.cause.who] || 'help'} size={12} /> {t.cause.label}</div>{/if}
+                  {#if t.screenshot || t.video}
+                    <div class="rh-evidence">
+                      {#if t.screenshot}<button type="button" class="rh-ev" on:click={() => openMedia(t, 'image')}
+                        disabled={!!mediaLoading} title="หน้าจอตอนที่ล้มเหลว">{mediaLoading === `${t.tc_id}-image` ? '…' : '📷'} รูป</button>{/if}
+                      {#if t.video}<button type="button" class="rh-ev" on:click={() => openMedia(t, 'video')}
+                        disabled={!!mediaLoading} title="วิดีโอขณะทดสอบจนล้มเหลว">{mediaLoading === `${t.tc_id}-video` ? '…' : '🎬'} วิดีโอ</button>{/if}
+                    </div>
+                  {/if}</td>
                 <td class="rh-why">
                   {#if t.status === 'failed'}
                     {(t.notes || []).find(n => n.type === 'fail')?.text?.replace(/^(KNOWN DEFECT|NEEDS CONFIRMATION):\s*/, '') || (t.error?.message || '').split('\n')[0]}
@@ -178,7 +214,9 @@
                     {(t.reason || '').replace(/^BLOCKED:\s*/, '')}
                   {/if}
                 </td>
-                <td class="rh-file" title={t.file}>{short(t.file)}</td>
+                <td class="rh-file" title={t.file}>{short(t.file)}
+                  {#if t.tc_id && t.file}<div><button type="button" class="rh-rerun" on:click={() => rerun(t)}
+                    title="รันเฉพาะ {t.tc_id} อีกครั้งเพื่อดูผลล่าสุด">↻ รันข้อนี้อีกครั้ง</button></div>{/if}</td>
               </tr>
             {/each}
           </tbody>
@@ -224,12 +262,27 @@
         </div>
       {/if}
     </div>
+    {#if media}
+      <div class="rh-media" role="dialog" aria-modal="true" aria-label={media.label}>
+        <div class="rh-media-head">
+          <b>{media.label}</b>
+          <a class="rh-link" href={media.url} download={media.name}>ดาวน์โหลด</a>
+          <button type="button" class="rh-media-close" on:click={closeMedia} aria-label="ปิด">✕</button>
+        </div>
+        {#if media.kind === 'video'}
+          <!-- svelte-ignore a11y-media-has-caption -->
+          <video src={media.url} controls autoplay></video>
+        {:else}
+          <img src={media.url} alt={media.label} />
+        {/if}
+      </div>
+    {/if}
   </div>
 </div>
 
 <style>
   .rh-backdrop { position: fixed; inset: 0; z-index: calc(var(--z-modal, 10000) + 10); background: rgba(5, 5, 5, 0.78); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 24px; }
-  .rh-modal { width: min(1100px, 100%); max-height: 88vh; display: flex; flex-direction: column; background: #0a0b12; color: var(--text-main, #f8fafc); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: var(--radius-lg, 20px); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
+  .rh-modal { position: relative; width: min(1100px, 100%); max-height: 88vh; display: flex; flex-direction: column; background: #0a0b12; color: var(--text-main, #f8fafc); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: var(--radius-lg, 20px); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
   .rh-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
   .rh-title-head { display: inline-flex; align-items: center; gap: 7px; }
   .rh-sub { color: var(--text-muted, #94a3b8); font-size: 12.5px; }
@@ -275,5 +328,15 @@
   .rh-link { background: none; border: 1px solid rgba(74, 222, 128, 0.35); color: #bbf7d0; border-radius: var(--radius-sm, 8px); padding: 3px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
   @media (max-width: 760px) { .rh-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .rh-resume { margin-left: 8px; background: #4f46e5; border: 1px solid #6366f1; color: #fff; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+  .rh-evidence { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+  .rh-ev { background: rgba(148, 163, 184, 0.12); border: 1px solid rgba(148, 163, 184, 0.3); color: #e2e8f0; border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  .rh-ev:hover:not(:disabled) { background: rgba(99, 102, 241, 0.2); }
+  .rh-rerun { margin-top: 6px; background: none; border: 1px solid rgba(99, 102, 241, 0.5); color: #c7d2fe; border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  .rh-rerun:hover { background: rgba(99, 102, 241, 0.2); }
+  .rh-media { position: absolute; inset: 0; background: rgba(2, 6, 23, 0.94); border-radius: inherit; display: flex; flex-direction: column; padding: 14px; gap: 10px; z-index: 5; }
+  .rh-media-head { display: flex; align-items: center; gap: 12px; }
+  .rh-media-head b { flex: 1; }
+  .rh-media-close { background: none; border: 1px solid rgba(148, 163, 184, 0.4); color: #e2e8f0; border-radius: 6px; padding: 2px 9px; cursor: pointer; }
+  .rh-media img, .rh-media video { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #000; border-radius: 8px; }
   .rh-resume.sm { margin: 0 6px 0 0; padding: 2px 8px; }
 </style>
