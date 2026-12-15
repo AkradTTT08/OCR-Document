@@ -30,7 +30,10 @@
   $: if (readiness && chosenMenus === null) chosenMenus = new Set(menus.filter(m => m.needs_data > 0).map(m => m.menu));
   $: suggestions = readiness?.suggestions || {};
   $: suggIds = Object.keys(suggestions);
-  $: if (readiness && (pickedSugg === null || [...pickedSugg].some(id => !suggestions[id]))) pickedSugg = new Set(suggIds);
+  // A suggestion with no new value and a value still missing cannot be applied: it is shown, not offered
+  $: usableIds = suggIds.filter(id => suggestions[id]?.actionable !== false);
+  $: blockedCount = suggIds.length - usableIds.length;
+  $: if (readiness && (pickedSugg === null || [...pickedSugg].some(id => !usableIds.includes(id)))) pickedSugg = new Set(usableIds);
   $: probing = probeJob?.status === 'running';
   $: creds = readiness?.probe || {};
   $: files = readiness?.files || [];
@@ -449,7 +452,7 @@
       {#if probeJob?.status === 'error'}<span class="tdp-bad">✕ {probeJob.error}</span>{/if}
     </div>
 
-    <h5 class="tdp-sub"><QAIcon name="lightbulb" size={14} /> ข้อมูลจริงที่แนะนำ ({suggIds.length} ข้อ)</h5>
+    <h5 class="tdp-sub"><QAIcon name="lightbulb" size={14} /> ข้อมูลจริงที่แนะนำ ({usableIds.length} ข้อ){#if blockedCount}<span class="tdp-dim"> · อีก {blockedCount} ข้อต้องใส่ข้อมูลเอง</span>{/if}</h5>
     {#if !suggIds.length}
       <p class="tdp-dim">ยังไม่มีคำแนะนำ — ค้นหาข้อมูลจริงก่อน หรือแก้ Test Data ของข้อที่ <span class="tdp-dot-warn" aria-label="ต้องหาข้อมูลจริง"></span> เองแล้วกด "✓ ข้อมูลนี้ใช้ได้จริง" ที่การ์ด</p>
     {:else}
@@ -459,13 +462,20 @@
           <tbody>
             {#each suggIds as id (id)}
               {@const s = suggestions[id]}
-              <tr>
-                <td><input type="checkbox" checked={pickedSugg?.has(id)} on:change={() => toggleSugg(id)} aria-label="ใช้ข้อมูลกับ {id}" /></td>
+              {@const blocked = s.actionable === false}
+              <tr class:tdp-blocked={blocked}>
+                <td><input type="checkbox" checked={!blocked && pickedSugg?.has(id)} disabled={blocked} on:change={() => toggleSugg(id)}
+                  aria-label="ใช้ข้อมูลกับ {id}" title={blocked ? 'ไม่มีค่าใหม่ให้ใส่ — ใส่ข้อมูลเองที่การ์ด' : ''} /></td>
                 <td><b>{id}</b></td>
-                <td class="tdp-old">{Object.entries(s.old).map(([k, v]) => `${k}: ${v}`).join(', ')}</td>
+                <td class:tdp-old={!blocked} class:tdp-dim={blocked}>{Object.entries(s.old).map(([k, v]) => `${k}: ${v}`).join(', ')}</td>
                 <td class="tdp-new">
-                  {Object.entries(s.values).map(([k, v]) => `${k}: ${v}`).join(', ')}
-                  {#if s.missing?.length}<div class="tdp-dim">ยังขาด: {s.missing.join(', ')}</div>{/if}
+                  {#if blocked}
+                    <div class="tdp-warn-text">ไม่มีค่าใหม่ให้ใส่ — ค่าที่พบตรงกับในเอกสารอยู่แล้ว</div>
+                  {:else}
+                    {Object.entries(s.values).map(([k, v]) => `${k}: ${v}`).join(', ')}
+                  {/if}
+                  {#if s.missing?.length}<div class="tdp-dim">ยังขาด: {s.missing.join(', ')}{#if s.missing_note} — {s.missing_note}{/if}</div>{/if}
+                  {#if blocked}<div class="tdp-dim">ใส่ค่าที่มีอยู่จริงในระบบเองใน Test Data ของการ์ดข้อนี้ แล้วกด "✓ ข้อมูลนี้ใช้ได้จริง"</div>{/if}
                 </td>
                 <td class="tdp-dim">{s.menu} แถว {s.row}{#if s.rules}<div class="tdp-rulecount">ตามกฎ: {s.rules}</div>{/if}</td>
               </tr>
@@ -640,6 +650,8 @@
   .tdp-sub { margin: 18px 0 8px; font-size: 13.5px; color: var(--text-main, #f8fafc); display: flex; align-items: center; gap: 6px; }
   .tdp-sugg { max-height: 320px; overflow: auto; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-md, 12px); }
   .tdp-old { color: var(--text-muted, #94a3b8); text-decoration: line-through; }
+  .tdp-blocked td { opacity: 0.85; }
+  .tdp-warn-text { color: #fcd34d; font-size: 12.5px; }
   .tdp-new { color: #bbf7d0; }
   .tdp-files { list-style: none; padding: 0; margin: 0; font-size: 12.5px; }
   .tdp-files li { display: flex; align-items: center; gap: 8px; padding: 4px 0; color: #fbbf24; flex-wrap: wrap; }

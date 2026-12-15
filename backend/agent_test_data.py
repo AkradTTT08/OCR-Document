@@ -1196,11 +1196,16 @@ def suggestions_for_project(project_id: str, cases: Optional[list] = None) -> di
         note = ""
         if any(k in variants for k in missing):
             note = "ข้อมูลที่สำรวจจากเมนูนี้มีค่าเดียว ไม่มีค่าอื่นให้ใช้เป็น " + ", ".join(k for k in missing if k in variants)
+        elif missing:
+            note = f"ไม่พบคอลัมน์ของ {', '.join(missing)} ในข้อมูลที่สำรวจจากเมนู {pool['menu']}"
+        changes = any(data.get(k, "") != v for k, v in values.items())
         out[tc_id] = {"menu": pool["menu"], "row": cands[0]["row"], "candidates": cands,
                       "values": values, "columns": {**wanted, **{k: c for k, c in variants.items() if k in values}},
                       "old": {k: data.get(k, "") for k in values},
                       "missing": missing, "missing_note": note,
-                      "changes": any(data.get(k, "") != v for k, v in values.items()),
+                      "changes": changes,
+                      # apply_suggestions only acts when there is a new value, or nothing is missing
+                      "actionable": bool(changes or not missing),
                       "rules": describe_rules(pool.get("rules") or [])}
     return out
 
