@@ -142,6 +142,17 @@
   }
   let isRunningTest = false;
   $: suiteTotalTc = new Set((generateResult?.suites || []).flatMap(s => s.covered_test_cases || [])).size;
+  // Phase 5 "run the selected Test Cases": the cases ticked in Phase 3 that have a test in a script
+  $: selectedRun = (() => {
+    const picked = new Set((selectedTestCasesList || []).map(tc => tc.tc_id));
+    const ids = new Set();
+    const files = [];
+    for (const s of generateResult?.suites || []) {
+      const hit = (s.covered_test_cases || []).filter(id => picked.has(id));
+      if (hit.length && s.saved_path) { files.push(s.saved_path); hit.forEach(id => ids.add(id)); }
+    }
+    return { files, tcIds: [...ids], picked: picked.size };
+  })();
   let liveRun = null;
   // a Phase 5 run paused part way: offered as "resume" (the backend keeps it, even across restarts)
   let pausedRun = null;
@@ -1627,14 +1638,18 @@
   }
 
   // Phase 5 Run: opens the live run modal (page view, steps per test, error location, report)
-  async function startTestExecution(allFiles = false) {
+  async function startTestExecution(allFiles = false, onlySelected = false) {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
     const file = selectedTestSuite?.saved_path;
-    if (!pid || (!allFiles && !file)) {
+    if (onlySelected && !selectedRun.tcIds.length) {
+      toast('ยังไม่มี Test Case ที่เลือกใน Phase 3 ที่มีสคริปต์แล้ว', 'warning');
+      return;
+    }
+    if (!pid || (!allFiles && !onlySelected && !file)) {
       toast('เลือกไฟล์สคริปต์ใน Phase 4 ก่อนรัน', 'warning');
       return;
     }
-    const dirtySuites = allFiles
+    const dirtySuites = allFiles || onlySelected
       ? (generateResult?.suites || []).filter(isSuiteItemDirty)
       : (isSuiteDirty ? [selectedTestSuite] : []);
     if (dirtySuites.length > 0) {
@@ -1663,7 +1678,10 @@
     runTestError = null;
     healResult = null;
     healError = null;
-    liveRun = allFiles
+    liveRun = onlySelected
+      ? { files: selectedRun.files, allFiles: false, onlyReady, tcIds: selectedRun.tcIds,
+          title: `Test Case ที่เลือก (${selectedRun.tcIds.length} ข้อ · ${selectedRun.files.length} ไฟล์)` }
+      : allFiles
       ? { files: [], allFiles: true, onlyReady, title: `ทุกไฟล์ของโปรเจกต์ (${generateResult?.suites?.length || 0} ไฟล์)` }
       : { files: [file], allFiles: false, onlyReady, title: selectedTestSuite?.file_name || file.split('/').pop() };
   }
@@ -3797,6 +3815,17 @@
               <QAIcon name="play" size={13} /> รันทุกไฟล์ ({generateResult?.suites?.length || 0} ไฟล์ · {suiteTotalTc || 0} Test Case)
             </button>
 
+            <button
+              type="button"
+              class="btn-secondary-sm"
+              on:click={() => startTestExecution(false, true)}
+              disabled={isRunningTest || !selectedRun.tcIds.length}
+              title={`รันเฉพาะ Test Case ที่ติ๊กเลือกไว้ใน Phase 3 (${selectedRun.picked} ข้อ) ที่มีสคริปต์แล้ว`
+                + (selectedRun.picked > selectedRun.tcIds.length ? ` — อีก ${selectedRun.picked - selectedRun.tcIds.length} ข้อยังไม่มีสคริปต์` : '')}
+            >
+              <QAIcon name="play" size={13} /> รันเฉพาะข้อที่เลือก ({selectedRun.files.length} ไฟล์ · {selectedRun.tcIds.length} Test Case)
+            </button>
+
             {#if pausedRun}
               <button type="button" class="btn-secondary-sm btn-resume-run" on:click={resumePausedRun} disabled={isRunningTest}
                 title="รอบที่พักไว้ {pausedRun.paused_at ? new Date(pausedRun.paused_at).toLocaleString('th-TH') : ''}: รันแล้ว {pausedRun.done} test — รันข้อที่เหลือต่อ ผลรวมเป็นรอบเดียวกัน">
@@ -4000,6 +4029,7 @@
     files={liveRun.files}
     allFiles={liveRun.allFiles}
     onlyReady={liveRun.onlyReady}
+    tcIds={liveRun.tcIds || null}
     title={liveRun.title}
     resumeJobId={liveRun.resumeJobId || null}
     on:done={onLiveRunDone}

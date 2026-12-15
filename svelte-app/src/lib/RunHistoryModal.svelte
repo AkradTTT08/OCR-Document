@@ -93,7 +93,8 @@
   $: detailTests = (detail?.tests || []).filter(t => filter === 'all'
       || (filter === 'passed' && ['passed', 'flaky'].includes(t.status))
       || (filter === 'failed' && t.status === 'failed')
-      || (filter === 'blocked' && !['passed', 'flaky', 'failed'].includes(t.status)));
+      || (filter === 'not_ready' && t.status === 'not_ready')
+      || (filter === 'blocked' && !['passed', 'flaky', 'failed', 'not_ready'].includes(t.status)));
 
   function onKey(e) { if (e.key === 'Escape') { if (detail) detail = null; else dispatch('close'); } }
   onMount(() => { load(); });
@@ -125,6 +126,7 @@
           <div class="rh-card ok"><span>ผ่าน</span><b>{c.passed || 0}</b></div>
           <div class="rh-card bad"><span>ไม่ผ่าน</span><b>{c.failed || 0}</b></div>
           <div class="rh-card warn"><span>Blocked / ข้าม</span><b>{c.blocked || 0}</b></div>
+          <div class="rh-card nodata"><span>Test Data ไม่พร้อม</span><b>{c.not_ready || 0}</b></div>
           <div class="rh-card"><span>Test Case ทั้งหมด</span><b>{c.total || 0}</b></div>
           <div class="rh-card"><span>% ผ่าน (ข้อที่ทดสอบได้)</span><b>{pct(c) ?? '-'}{pct(c) !== null ? '%' : ''}</b></div>
         </div>
@@ -153,7 +155,7 @@
           </button>
         </div>
         <div class="rh-filters">
-          {#each [['all', 'ทั้งหมด'], ['passed', 'ผ่าน'], ['failed', 'ไม่ผ่าน'], ['blocked', 'Blocked / ข้าม']] as [k, label]}
+          {#each [['all', 'ทั้งหมด'], ['passed', 'ผ่าน'], ['failed', 'ไม่ผ่าน'], ['blocked', 'Blocked / ข้าม'], ['not_ready', 'Test Data ไม่พร้อม']] as [k, label]}
             <button type="button" class:active={filter === k} on:click={() => (filter = k)}>{label}</button>
           {/each}
         </div>
@@ -187,7 +189,7 @@
       {:else}
         <div class="rh-table-wrap">
         <table class="rh-table rh-runs">
-          <thead><tr><th>วันเวลา</th><th>ไฟล์</th><th>ผ่าน</th><th>ไม่ผ่าน</th><th>Blocked</th><th>% ผ่าน</th><th>ใช้เวลา</th><th></th></tr></thead>
+          <thead><tr><th>วันเวลา</th><th>ไฟล์</th><th>ผ่าน</th><th>ไม่ผ่าน</th><th>Blocked</th><th title="ข้ามเพราะ Test Data ยังไม่พร้อม">Data ไม่พร้อม</th><th>% ผ่าน</th><th>ใช้เวลา</th><th></th></tr></thead>
           <tbody>
             {#each runs as r}
               {@const c = r.tc_counts || {}}
@@ -208,6 +210,7 @@
                 <td class="num ok">{c.passed || 0}</td>
                 <td class="num bad">{c.failed || 0}</td>
                 <td class="num warn">{c.blocked || 0}</td>
+                <td class="num nodata">{c.not_ready || 0}</td>
                 <td class="num">{pct(c) ?? '-'}{pct(c) !== null ? '%' : ''}</td>
                 <td>{fmtDur(r.started_at, r.finished_at)}</td>
                 <td>{#if r.status === 'paused'}<button type="button" class="rh-resume sm" on:click|stopPropagation={() => resume(r)}
@@ -235,11 +238,11 @@
   .rh-body { overflow: auto; padding: 14px 18px 18px; }
   .rh-empty { padding: 40px; text-align: center; color: var(--text-muted, #94a3b8); }
   .rh-error { color: #fca5a5; }
-  .rh-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .rh-summary { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
   .rh-card { background: #12141c; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-md, 12px); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
   .rh-card span { font-size: 12px; color: var(--text-muted, #94a3b8); }
   .rh-card b { font-size: 22px; font-family: var(--font-en, 'Outfit', sans-serif); font-variant-numeric: tabular-nums; }
-  .rh-card.ok b { color: #4ade80; } .rh-card.bad b { color: #f87171; } .rh-card.warn b { color: #fbbf24; }
+  .rh-card.ok b { color: #4ade80; } .rh-card.bad b { color: #f87171; } .rh-card.warn b { color: #fbbf24; } .rh-card.nodata b { color: #a5b4fc; }
   .rh-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 12.5px; color: #cbd5e1; margin-bottom: 10px; }
   .rh-meta-item { display: inline-flex; align-items: center; gap: 5px; }
   .rh-delta { color: #a5b4fc; }
@@ -260,7 +263,7 @@
   .rh-why { max-width: 460px; color: #cbd5e1; font-size: 12.5px; overflow-wrap: anywhere; }
   .rh-file { color: var(--text-muted, #94a3b8); font-size: 12px; overflow-wrap: anywhere; max-width: 200px; }
   .num { text-align: center; font-weight: 700; font-family: var(--font-en, 'Outfit', sans-serif); font-variant-numeric: tabular-nums; }
-  .num.ok { color: #4ade80; } .num.bad { color: #f87171; } .num.warn { color: #fbbf24; }
+  .num.ok { color: #4ade80; } .num.bad { color: #f87171; } .num.warn { color: #fbbf24; } .num.nodata { color: #a5b4fc; }
   .rh-pill { display: inline-block; padding: 2px 8px; border-radius: 20px; font-size: 12px; font-weight: 600; font-family: var(--font-en, 'Outfit', sans-serif); white-space: nowrap; }
   .rh-pill.ok { background: rgba(34, 197, 94, 0.18); color: #86efac; }
   .rh-pill.bad { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }

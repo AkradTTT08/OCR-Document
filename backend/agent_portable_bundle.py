@@ -11,6 +11,10 @@ Two flavours, both built from the project's generated ``*.spec.ts`` files:
   ``run-tests.sh``). Needs Node.js; the first run installs Playwright and
   Chromium automatically.
 
+On a Linux/macOS backend (e.g. the Docker image) the full package uses a Windows
+``node.exe`` (SPECTRA_BUNDLE_NODE_EXE) and a folder holding the Windows Chromium
+headless shell (SPECTRA_BUNDLE_BROWSERS_PATH); Dockerfile.backend downloads both.
+
 Credentials are never packaged. ``.env`` holds the target URL and empty
 ``SPECTRA_TEST_USERNAME`` / ``SPECTRA_TEST_PASSWORD`` for the tester to fill in.
 """
@@ -92,15 +96,29 @@ def _browsers_root() -> str:
     return os.path.expanduser("~/.cache/ms-playwright")
 
 
+def _windows_parts_dir(name: str) -> str:
+    """A Windows part kept for the package on a non-Windows backend ('' when not set up)."""
+    path = (os.environ.get(name) or "").strip()
+    return path if path and os.path.exists(path) else ""
+
+
 def find_headless_shell_dir() -> Optional[str]:
+    """The Windows Chromium headless shell of this @playwright/test version."""
     rev = _headless_shell_revision()
     if not rev:
         return None
-    path = os.path.join(_browsers_root(), f"chromium_headless_shell-{rev}")
+    root = _browsers_root() if os.name == "nt" else _windows_parts_dir("SPECTRA_BUNDLE_BROWSERS_PATH")
+    if not root:
+        return None
+    path = os.path.join(root, f"chromium_headless_shell-{rev}")
     return path if os.path.isdir(path) else None
 
 
 def find_node_executable() -> Optional[str]:
+    """A Windows node.exe: this server's own on Windows, else SPECTRA_BUNDLE_NODE_EXE."""
+    if os.name != "nt":
+        path = _windows_parts_dir("SPECTRA_BUNDLE_NODE_EXE")
+        return path if path and os.path.isfile(path) else None
     path = shutil.which("node")
     return os.path.realpath(path) if path else None
 
@@ -111,14 +129,14 @@ def full_bundle_status() -> dict:
     shell = find_headless_shell_dir()
     has_modules = os.path.isfile(os.path.join(NODE_MODULES_DIR, "@playwright", "test", "cli.js"))
     reasons = []
-    if os.name != "nt":
-        reasons.append("ชุดพร้อมรันสร้างได้เฉพาะเมื่อ backend รันบน Windows")
     if not node:
-        reasons.append("ไม่พบ Node.js บนเครื่อง backend")
+        reasons.append("ไม่พบ Node.js บนเครื่อง backend" if os.name == "nt" else
+                       "ไม่พบ node.exe สำหรับ Windows บน Server (SPECTRA_BUNDLE_NODE_EXE) — build image ใหม่")
     if not has_modules:
         reasons.append("ยังไม่ได้ติดตั้ง @playwright/test ใน backend/playwright_tests")
     if not shell:
-        reasons.append("ยังไม่ได้ติดตั้ง Chromium headless shell ของ Playwright บนเครื่อง backend")
+        reasons.append("ยังไม่ได้ติดตั้ง Chromium headless shell ของ Playwright บนเครื่อง backend" if os.name == "nt" else
+                       "ไม่พบ Chromium สำหรับ Windows บน Server (SPECTRA_BUNDLE_BROWSERS_PATH) — build image ใหม่")
     return {"available": not reasons, "reasons": reasons}
 
 

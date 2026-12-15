@@ -31,7 +31,7 @@ class RunHistoryTests(unittest.TestCase):
         tests = [{"tc_id": "A", "status": "passed"}, {"tc_id": "B", "status": "failed"},
                  {"tc_id": "C", "status": "skipped"}, {"tc_id": "D", "status": "not_ready"},
                  {"tc_id": "A", "status": "passed"}]
-        self.assertEqual(h.tc_counts(tests), {"passed": 1, "failed": 1, "blocked": 2, "total": 4})
+        self.assertEqual(h.tc_counts(tests), {"passed": 1, "failed": 1, "blocked": 1, "not_ready": 1, "total": 4})
 
     def test_get_run_rejects_bad_ids(self):
         self.assertIsNone(h.get_run("00000000-0000-0000-0000-000000000000", "../x"))

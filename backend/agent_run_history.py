@@ -92,7 +92,7 @@ def compact_test(t: dict) -> dict:
 
 
 def tc_counts(tests: list) -> dict:
-    """Pass / Fail / Blocked per Test Case ID (a Test Case counts once, by its last test)."""
+    """Pass / Fail / Blocked / Test Data not ready per Test Case ID (a Test Case counts once, by its last test)."""
     last = {}
     for t in tests:
         if t.get("tc_id"):
@@ -105,6 +105,8 @@ def tc_counts(tests: list) -> dict:
             c["failed"] += 1
         elif st in ("running", "pending"):
             c["not_run"] += 1
+        elif st == "not_ready":
+            c["not_ready"] += 1
         else:
             c["blocked"] += 1
     c["total"] = len(last)
@@ -151,14 +153,29 @@ def _row(cols, row) -> dict:
     return out
 
 
+# Test Cases whose Test Data was not ready, for runs saved before tc_counts counted them apart from Blocked.
+_NOT_READY_SQL = ("(SELECT count(DISTINCT e->>'tc_id') FROM jsonb_array_elements(COALESCE(tests, '[]'::jsonb)) e "
+                  "WHERE e->>'status' = 'not_ready' AND COALESCE(e->>'tc_id', '') <> '')")
+
+
+def _split_not_ready(out: dict, not_ready: int) -> dict:
+    """Older rows counted not-ready Test Cases as Blocked: move them to their own count (read only)."""
+    c = dict(out.get("tc_counts") or {})
+    if "not_ready" not in c and not_ready:
+        c["not_ready"] = int(not_ready)
+        c["blocked"] = max(0, int(c.get("blocked") or 0) - int(not_ready))
+        out["tc_counts"] = c
+    return out
+
+
 def list_runs(project_id: str, limit: int = MAX_RUNS_LISTED) -> list:
     ensure_table()
     conn = get_db_connection()
     try:
         cur = conn.cursor()
-        cur.execute(f"SELECT {', '.join(_COLS)} FROM qa_live_run_history WHERE project_id = %s::uuid "
+        cur.execute(f"SELECT {', '.join(_COLS)}, {_NOT_READY_SQL} FROM qa_live_run_history WHERE project_id = %s::uuid "
                     f"ORDER BY started_at DESC NULLS LAST LIMIT %s", (project_id, max(1, min(int(limit), 500))))
-        return [_row(_COLS, r) for r in cur.fetchall()]
+        return [_split_not_ready(_row(_COLS, r[:-1]), r[-1]) for r in cur.fetchall()]
     finally:
         conn.close()
 
@@ -174,7 +191,12 @@ def get_run(project_id: str, job_id: str) -> Optional[dict]:
         cur.execute(f"SELECT {', '.join(cols)} FROM qa_live_run_history WHERE project_id = %s::uuid AND job_id = %s",
                     (project_id, job_id))
         row = cur.fetchone()
-        return _row(cols, row) if row else None
+        if not row:
+            return None
+        out = _row(cols, row)
+        if out.get("tests"):
+            out["tc_counts"] = tc_counts(out["tests"])
+        return out
     finally:
         conn.close()
 

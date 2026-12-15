@@ -816,8 +816,9 @@ def start_live_run_route():
         test_cases = []
     from agent_live_run import job_status, start_live_run
     try:
+        tc_ids = [str(t) for t in data.get('tc_ids')][:2000] if isinstance(data.get('tc_ids'), list) else None
         job = start_live_run(project_id, files, test_cases, started_by=_request_username(),
-                             only_ready=bool(data.get('only_ready')))
+                             only_ready=bool(data.get('only_ready')), tc_ids=tc_ids)
     except RuntimeError as busy:
         return jsonify({'error': 'มีการรันอื่นกำลังทำงานอยู่ รอให้เสร็จหรือกดหยุดก่อน',
                         'running_job_id': str(busy)}), 409

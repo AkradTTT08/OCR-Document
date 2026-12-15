@@ -14,6 +14,7 @@
   export let files = [];          // saved paths, e.g. "<project>/container_list_001_008.spec.ts"
   export let allFiles = false;    // run every spec of the project
   export let onlyReady = false;   // tests whose Test Data is not ready skip themselves
+  export let tcIds = null;        // run only these Test Cases of the files (null = every test)
   export let title = '';
   export let resumeJobId = null;  // continue a paused run (its next part) instead of starting a new one
 
@@ -261,7 +262,8 @@
         : await fetch('/api/agent/live-run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ project_id: projectId, files, all_files: allFiles, only_ready: onlyReady })
+          body: JSON.stringify({ project_id: projectId, files, all_files: allFiles, only_ready: onlyReady,
+            ...(Array.isArray(tcIds) ? { tc_ids: tcIds } : {}) })
         });
       const data = await res.json();
       if (res.status === 409 && data.running_job_id) {

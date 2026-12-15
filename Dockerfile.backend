@@ -56,6 +56,20 @@ COPY --from=playwright_node /usr/local/bin/node /usr/local/bin/node
 COPY --from=playwright_node /opt/pw/node_modules /opt/pw/node_modules
 RUN node /opt/pw/node_modules/@playwright/test/cli.js install --with-deps chromium
 
+# Windows parts of the "ready-to-run (Windows)" download package: node.exe of the same Node version and
+# the Windows Chromium headless shell of this Playwright version. A failed download only disables that package.
+RUN NODE_V="$(node -v)" \
+    && mkdir -p /opt/pw/win \
+    && (curl -fsSL "https://nodejs.org/dist/${NODE_V}/node-${NODE_V}-win-x64.zip" -o /tmp/node-win.zip \
+        && unzip -j -q /tmp/node-win.zip "node-${NODE_V}-win-x64/node.exe" -d /opt/pw/win \
+        || echo "WARNING: Windows node.exe not downloaded") \
+    && rm -f /tmp/node-win.zip \
+    && (PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=win64 PLAYWRIGHT_BROWSERS_PATH=/opt/pw/win-browsers \
+        node /opt/pw/node_modules/@playwright/test/cli.js install --only-shell chromium \
+        || echo "WARNING: Windows Chromium headless shell not downloaded")
+ENV SPECTRA_BUNDLE_NODE_EXE=/opt/pw/win/node.exe \
+    SPECTRA_BUNDLE_BROWSERS_PATH=/opt/pw/win-browsers
+
 # Pre-download sentence-transformer model ตอน build เพื่อไม่ต้อง download ตอน run
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')"
 
