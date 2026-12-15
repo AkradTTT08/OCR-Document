@@ -2745,6 +2745,19 @@ Write ONE Playwright spec file for the menu "{menu}" of a web system at {target_
    test by itself until its Test Data is confirmed.
 8. A comment above each test: // @tc_id ... @req_code ...
 9. No other imports, no fs / child_process / process control, no eval.
+10. Re-runnable, always: a good automated test passes or fails the same way on every run, run alone or with the
+   rest, in any order, on any day. So each test:
+   - creates the records it changes (e.g. its own Draft) instead of editing a shared record; where the system
+     needs a unique value, append a run suffix to the Test Data value: `${{td('<Test Case ID>', '<key>')}}-${{Date.now()}}`;
+   - never depends on another test, on data a previous run left behind, or on the order of rows; find its own row
+     by the unique value it created (search, filter or page through the list), never by position such as nth(0);
+   - never relies on today's date or the current time being a certain value: compute dates relative to now;
+   - waits with web-first assertions (await expect(locator).toBeVisible() / toHaveText()), never page.waitForTimeout;
+   - removes or cancels only the records it created itself, never other users' records.
+11. A failure must show whether the system or the script is wrong: give every expect a message naming the
+   expected system behaviour (expect(x, 'ระบบต้องแสดงข้อความ ...')), and assert what the system shows rather than
+   what the script did. Never loosen an assertion, add a catch or make it optional to make a test pass: a system
+   that behaves differently from the Expected Result must fail the test, because it is a defect to report.
 
 Return only the complete file in one ```typescript code block.
 """

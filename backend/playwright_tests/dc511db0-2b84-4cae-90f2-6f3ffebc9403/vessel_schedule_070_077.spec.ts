@@ -1,7 +1,7 @@
 import { test, expect, Page } from '@playwright/test';
 import { sendData, skipIfHubDown } from './mman_helpers';
 import {
-  createVsedDraft, downloadXml, xmlProblems, openVsed, rows, vsedUrl, gotoRetry, openOwnDraft, openRowTimeline, settle, login, search,
+  createVsedDraft, downloadXml, xmlProblems, openVsed, rows, vsedUrl, gotoRetry, openOwnDraft, openRowTimeline, settle, login, search, stamp,
 } from './vsed_helpers';
 import { markKnownDefect } from './known_defects';
 
@@ -51,11 +51,14 @@ test.describe('Vessel Schedule — XML และการส่งข้อม�
 
   // @tc_id 69E-VSED-073 @req_code FR-VS-11
   test('69E-VSED-073: ทดสอบความถูกต้องของโครงสร้างไฟล์ XML ตามรูปแบบ FF ของ VSED', async ({ page }) => {
-    const d = await createVsedDraft(page, { name: 'SPECTRA QA XML', callsign: 'SQAXML' });
+    // unique per run: the system rightly refuses a second vessel with the same Call sign / name / ETA date
+    const s = stamp();
+    const name = `SPECTRA QA XML ${s}`, callsign = `SQX${s}`;
+    const d = await createVsedDraft(page, { name, callsign });
     const { xml } = await downloadXml(page, 'page');
     expect(await xmlProblems(page, xml)).toBe('');
     // the values saved on the screen are in the file
-    for (const v of ['SPECTRA QA XML', 'SQAXML', d.voyage, 'THLCH', 'SGSIN', 'THBKK', 'LCBA0', d.ref]) {
+    for (const v of [name, callsign, d.voyage, 'THLCH', 'SGSIN', 'THBKK', 'LCBA0', d.ref]) {
       expect(xml, `XML ต้องมีค่า ${v}`).toContain(v);
     }
     // header first, then the vessel/voyage data

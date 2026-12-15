@@ -122,12 +122,14 @@ def full_bundle_status() -> dict:
 
 def list_project_specs(project_dir: str) -> list:
     """(archive_name, real_path) for every .ts file of the project folder, plus its Test Data
-    (test-data.json, read by td() in the specs) and files to upload (test-files/)."""
+    (test-data.json, read by td() in the specs), files to upload (test-files/) and the recipes
+    those files were made from (test-file-recipes.json: the specs read it to give every run's
+    import file new keys, so the package can be run again and again)."""
     out = []
     for root, _, files in os.walk(project_dir):
         rel_root = os.path.relpath(root, project_dir).replace("\\", "/")
         for name in sorted(files):
-            is_data = (rel_root == "." and name == "test-data.json") or rel_root == "test-files"
+            is_data = (rel_root == "." and name in ("test-data.json", "test-file-recipes.json")) or rel_root == "test-files"
             if not name.endswith(".ts") and not is_data:
                 continue
             path = os.path.join(root, name)
@@ -150,6 +152,10 @@ PLAYWRIGHT_CONFIG = """import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: './tests',
   timeout: 45_000,
+  // one test at a time, like the Spectra QA run; faster: run-tests.bat --workers=3
+  workers: 1,
+  fullyParallel: false,
+  retries: 0,
   reporter: [['list'], ['html', { open: 'never', outputFolder: 'report' }]],
   outputDir: 'test-results',
   use: {
@@ -284,7 +290,13 @@ fi
 if [ ! -f .env ]; then
   echo "[!] .env not found. Copy .env.example to .env and fill in the test account."; exit 1
 fi
-set -a; . ./.env; set +a
+# read KEY=VALUE lines as plain text (Windows line endings, $, ! or quotes in a password are kept as is)
+while IFS= read -r line || [ -n "$line" ]; do
+  line="${line%$'\\r'}"
+  case "$line" in ''|'#'*) continue ;; esac
+  key="${line%%=*}"; value="${line#*=}"
+  case "$key" in SPECTRA_*) export "$key=$value" ;; esac
+done < .env
 if [ -z "$SPECTRA_TEST_USERNAME" ] || [ -z "$SPECTRA_TEST_PASSWORD" ]; then
   echo "[!] Fill SPECTRA_TEST_USERNAME and SPECTRA_TEST_PASSWORD in .env (test account only)."; exit 1
 fi
@@ -328,9 +340,12 @@ def _readme(flavour: str, base_url: str, spec_count: int, pw_version: str) -> st
         "\r\n" + how + "\r\n"
         "รันบางไฟล์: run-tests.bat tests\\container_list_001_008.spec.ts\r\n"
         "รันเฉพาะ Test Case: run-tests.bat -g \"69E-CLIS-001\"\r\n"
+        "รันทีละ 1 test เหมือนใน Spectra QA (ผลเท่ากัน) ถ้าต้องการให้เร็วขึ้น: run-tests.bat --workers=3\r\n"
+        "  (ระบบทดสอบที่ช้าอาจทำให้บาง test หมดเวลาเมื่อรันพร้อมกันหลายตัว)\r\n"
         "\r\n"
-        "Test Data: สคริปต์อ่านค่าจาก tests\\<โปรเจกต์>\\test-data.json (แก้ค่าได้โดยไม่ต้องแก้สคริปต์)\r\n"
-        "ไฟล์ที่ใช้อัปโหลดอยู่ใน tests\\<โปรเจกต์>\\test-files\\\r\n"
+        "Test Data: สคริปต์อ่านค่าจาก tests\\test-data.json (แก้ค่าได้โดยไม่ต้องแก้สคริปต์)\r\n"
+        "ไฟล์ที่ใช้อัปโหลดอยู่ใน tests\\test-files\\ — ทุกครั้งที่รัน สคริปต์จะเปลี่ยนเลขตู้/เลขอ้างอิงในไฟล์นำเข้าให้ใหม่\r\n"
+        "  ตาม tests\\test-file-recipes.json จึงรันซ้ำได้โดยไม่ชนข้อมูลเดิม\r\n"
         "รันเฉพาะข้อที่ Test Data พร้อม: ใส่ SPECTRA_ONLY_READY=1 ในไฟล์ .env\r\n"
         "\r\n"
         "ความปลอดภัย: ใช้บัญชีทดสอบเท่านั้น และอย่าส่งต่อไฟล์ .env ที่ใส่รหัสผ่านแล้ว\r\n"
@@ -365,7 +380,7 @@ def _add_tree(zf: zipfile.ZipFile, src_dir: str, arc_prefix: str, compress: bool
 
 def _cache_key(flavour: str, specs: list, base_url: str, folder: str) -> str:
     h = hashlib.sha256()
-    h.update(f"v1|{flavour}|{base_url}|{folder}|{playwright_version()}|{_headless_shell_revision()}".encode())
+    h.update(f"v2|{flavour}|{base_url}|{folder}|{playwright_version()}|{_headless_shell_revision()}".encode())
     for arc, real in specs:
         st = os.stat(real)
         h.update(f"|{arc}|{st.st_size}|{st.st_mtime_ns}".encode())

@@ -182,6 +182,11 @@ class HelperAndRunnerTests(unittest.TestCase):
         self.assertIn('"test_data_keys"', prompt)
         self.assertIn("td('<Test Case ID>', '<key>')", prompt)
         self.assertIn("import { login, openApp, BASE_URL, td, tdFile } from './spectra_auth';", prompt)
+        # good automation is re-runnable, and a failure says whether the system or the script is wrong
+        self.assertIn("Re-runnable, always", prompt)
+        self.assertIn("${td('<Test Case ID>', '<key>')}-${Date.now()}", prompt)
+        self.assertIn("never page.waitForTimeout", prompt)
+        self.assertIn("Never loosen an assertion", prompt)
 
     def test_not_ready_counts_and_json_report(self):
         report = {"suites": [{"specs": [{"title": "C-16: x", "tests": [{"status": "skipped", "annotations": [

@@ -177,6 +177,19 @@
 
   function goLive() { followLive = true; clearView(); }
 
+  // keep the newest step in view inside its own card while following the run (the screen stays put)
+  function keepVisible(node, on) {
+    const show = (v) => {
+      const box = v && node.closest('.lr-steps-card');
+      if (!box) return;
+      const n = node.getBoundingClientRect(), b = box.getBoundingClientRect();
+      if (n.bottom > b.bottom) box.scrollTop += n.bottom - b.bottom + 4;
+      else if (n.top < b.top) box.scrollTop -= b.top - n.top + 4;
+    };
+    show(on);
+    return { update: show };
+  }
+
   function close() {
     if (running && !window.confirm('การรันยังไม่จบ ต้องการหยุดการรันและปิดหน้าต่างนี้หรือไม่?')) return;
     if (running) stopRun();
@@ -299,7 +312,7 @@
                 <div class="lr-file">📄 {selected.file}:{selected.line}</div>
               </div>
 
-              <div class="lr-card">
+              <div class="lr-card lr-steps-card">
                 <div class="lr-card-title">
                   🧭 ขั้นตอนใน Script
                   <span class="lr-badge {st(selected.status).cls}">{st(selected.status).icon} {st(selected.status).label}</span>
@@ -321,8 +334,9 @@
                 {/if}
                 {#if selected.steps?.length}
                   <ol class="lr-steps">
-                    {#each selected.steps as s (s.n)}
-                      <li class={s.status} class:picked={s.n === selectedStep}>
+                    {#each selected.steps as s, i (s.n)}
+                      <li class={s.status} class:picked={s.n === selectedStep}
+                          use:keepVisible={running && followLive && i === selected.steps.length - 1}>
                         <button type="button" on:click={() => pickStep(s)} disabled={!s.image} title={s.image ? 'ดูหน้าจอหลังขั้นตอนนี้' : ''}>
                           <span class="lr-step-ico">{s.status === 'failed' ? '✕' : (s.status === 'running' ? '◌' : '✓')}</span>
                           {#if s.hook}<span class="lr-hook">{s.hook.replace(' hook', '')}</span>{/if}
@@ -385,18 +399,19 @@
   .lr-tc { font-size: 11.5px; font-weight: 700; color: #a5b4fc; }
   .lr-item-title { font-size: 12.5px; color: #e2e8f0; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .lr-dur { font-size: 11px; color: #64748b; white-space: nowrap; }
-  .lr-main { overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-  .lr-screen { border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px; overflow: hidden; background: #020617; }
+  /* the screen stays in place; long Test Case / step lists scroll inside their own card */
+  .lr-main { overflow: hidden; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
+  .lr-screen { flex: none; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px; overflow: hidden; background: #020617; }
   .lr-screen-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12.5px; color: #cbd5e1; border-bottom: 1px solid rgba(148, 163, 184, 0.12); min-height: 30px; }
   .lr-screen-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .lr-live-dot { width: 9px; height: 9px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 8px #ef4444; animation: lr-pulse 1.2s ease-in-out infinite; }
   .lr-link { background: none; border: none; color: #93c5fd; cursor: pointer; font-size: 12.5px; text-decoration: underline; }
-  .lr-screen-view { height: 46vh; display: flex; align-items: center; justify-content: center; }
+  .lr-screen-view { height: 42vh; display: flex; align-items: center; justify-content: center; }
   .lr-screen-view img { max-width: 100%; max-height: 100%; object-fit: contain; }
   .lr-screen-empty { color: #64748b; font-size: 13px; padding: 20px; text-align: center; }
-  .lr-detail { display: grid; grid-template-columns: minmax(260px, 0.9fr) 1.4fr; gap: 12px; }
-  .lr-card { border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px; padding: 10px 12px; background: rgba(15, 23, 42, 0.6); min-width: 0; }
-  .lr-card-title { font-size: 13px; font-weight: 700; color: #f8fafc; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+  .lr-detail { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, 0.9fr) 1.4fr; grid-template-rows: minmax(0, 1fr); gap: 12px; }
+  .lr-card { border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px; padding: 0 12px 10px; background: #0f172a; min-width: 0; min-height: 0; overflow-y: auto; }
+  .lr-card-title { position: sticky; top: 0; z-index: 1; background: #0f172a; padding: 10px 0 6px; font-size: 13px; font-weight: 700; color: #f8fafc; margin-bottom: 0; display: flex; align-items: center; gap: 8px; }
   .lr-badge { font-size: 11.5px; padding: 1px 8px; border-radius: 99px; font-weight: 600; background: rgba(148, 163, 184, 0.18); }
   .lr-badge.ok { color: #4ade80; } .lr-badge.bad { color: #f87171; } .lr-badge.warn { color: #fbbf24; } .lr-badge.run { color: #22d3ee; }
   .lr-tc-head { font-size: 13.5px; color: #e2e8f0; }
@@ -432,5 +447,11 @@
     .lr-body { grid-template-columns: 1fr; }
     .lr-list { max-height: 28vh; border-right: none; border-bottom: 1px solid rgba(148, 163, 184, 0.14); }
     .lr-detail { grid-template-columns: 1fr; }
+    /* narrow: the page scrolls, the screen sticks to the top so it never leaves view */
+    .lr-main { overflow-y: auto; }
+    .lr-screen { position: sticky; top: -12px; z-index: 2; }
+    .lr-screen-view { height: 32vh; }
+    .lr-detail { flex: none; grid-template-rows: none; }
+    .lr-card { overflow: visible; }
   }
 </style>

@@ -54,6 +54,24 @@ class PortableBundleTests(unittest.TestCase):
             auth = zf.read(root + "tests/spectra_auth.ts").decode()
             self.assertIn("ของแพ็กเกจนี้", auth)
 
+    def test_package_runs_like_spectra_and_again(self):
+        # the recipes let every run give the import files new keys; data files travel with the specs
+        for name in ("test-data.json", "test-file-recipes.json", "other.json"):
+            with open(os.path.join(self.project_dir, name), "w", encoding="utf-8") as fh:
+                fh.write("[]")
+        path, _ = pb.build_bundle(self.project_dir, "pid", "lite", "69E", "")
+        with zipfile.ZipFile(path) as zf:
+            names = set(zf.namelist())
+            root = "spectra-tests-69E/"
+            self.assertIn(root + "tests/test-data.json", names)
+            self.assertIn(root + "tests/test-file-recipes.json", names)
+            self.assertNotIn(root + "tests/other.json", names)
+            config = zf.read(root + "playwright.config.ts").decode()
+            self.assertIn("workers: 1", config)   # one test at a time, as in the Spectra QA run
+            sh = zf.read(root + "run-tests.sh").decode()
+            self.assertNotIn(". ./.env", sh)       # .env is read as text, never run as shell code
+            self.assertIn("line%$'\\r'", sh)       # Windows line endings removed on macOS / Linux
+
     def test_cache_reused_until_specs_change(self):
         p1, _ = pb.build_bundle(self.project_dir, "pid", "lite", "69E", "")
         p2, _ = pb.build_bundle(self.project_dir, "pid", "lite", "69E", "")

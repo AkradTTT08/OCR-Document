@@ -166,7 +166,14 @@ export async function createVsedDraft(page: Page, v: VesselInput = {}, dir: Dir 
   await expect(page.locator(`#input_text_vsed_${dir}_vessel_name`)).toBeVisible({ timeout: 30000 });
   await fillVessel(page, v, dir);
   await saveVsed(page);
-  await expect(page, 'บันทึกข้อมูลเรือแล้วต้องไปหน้า Edit').toHaveURL(/\/mgt\/edit\//, { timeout: 30000 });
+  await page.waitForURL(/\/mgt\/edit\//, { timeout: 30000 }).catch(() => {});
+  if (!/\/mgt\/edit\//.test(page.url())) {
+    // say why the system refused, so the failure shows whether the system or the input is wrong
+    const shown = (await page.locator('.ant-message, .ant-notification, .ant-form-item-explain-error, .alert-overlay:visible, [role="alert"]')
+      .allInnerTexts()).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    test.info().annotations.push({ type: 'evidence', description: `กดบันทึกแล้วยังอยู่ที่ ${page.url()} · ข้อความ: ${shown.join(' / ') || '-'}` });
+    expect(page.url(), `บันทึกข้อมูลเรือแล้วต้องไปหน้า Edit (ข้อความจากระบบ: ${shown.join(' / ') || '-'})`).toMatch(/\/mgt\/edit\//);
+  }
   const ref = await refOnPage(page);
   expect(ref, 'ต้องได้เลข Reference ของ Draft').toMatch(/^DF-VS\d{12}$/);
   return { ref, url: page.url(), voyage: await page.locator(`#input_text_vsed_${dir}_voyage_number`).inputValue() };
