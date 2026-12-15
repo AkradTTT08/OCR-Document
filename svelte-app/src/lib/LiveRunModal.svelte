@@ -633,6 +633,7 @@
                   <div class="lr-cause {selected.cause.who}">
                     <div class="lr-cause-title"><QAIcon name={CAUSE_ICON[selected.cause.who] || 'help'} size={13} /> {selected.cause.label}{selected.cause.sure ? '' : ' (น่าจะเป็น)'}</div>
                     <div>{selected.cause.explain}</div>
+                    {#if selected.cause.actual}<div class="lr-cause-actual"><b>ระบบจริง:</b> {selected.cause.actual}</div>{/if}
                     <div class="lr-cause-advice">ควรทำ: {selected.cause.advice}</div>
                   </div>
                 {/if}
@@ -705,6 +706,7 @@
   .chip.nodata { background: rgba(129, 140, 248, 0.15); color: #a5b4fc; }
   .lr-item.nodata .lr-ico { color: #a5b4fc; }
   .lr-badge.nodata { color: #a5b4fc; }
+  .lr-cause-actual { margin-top: 4px; padding: 4px 8px; border-left: 3px solid #a5b4fc; background: rgba(99, 102, 241, 0.1); border-radius: 4px; color: #e0e7ff; }
   .lr-nodata { background: rgba(129, 140, 248, 0.1); color: #c7d2fe; border-radius: var(--radius-sm, 8px); padding: 7px 10px; font-size: 12.5px; margin-bottom: 8px; }
   .lr-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .lr-btn { background: rgba(99, 102, 241, 0.18); color: #e0e7ff; border: 1px solid rgba(99, 102, 241, 0.45); border-radius: var(--radius-sm, 8px); padding: 6px 12px; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }

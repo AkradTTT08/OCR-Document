@@ -325,6 +325,21 @@ def get_run(project_id: str, job_id: str) -> Optional[dict]:
         if out.get("tests"):
             out["tc_counts"] = tc_counts(out["tests"])
             kept = media_names(out["project_id"], job_id)
+            from agent_failure_cause import observed
+            for t in out["tests"]:
+                c = t.get("cause")   # runs saved before the cause said what the system really did
+                if isinstance(c, dict) and c.get("who") in ("spec", "system") and not c.get("actual"):
+                    actual = observed(t)
+                    if actual:
+                        c["actual"] = actual
+            try:   # Expected Results adjusted since (awaiting the BA, or confirmed into the document)
+                from agent_testcase_overrides import get_overrides
+                adjusted = get_overrides(out["project_id"])
+                for t in out["tests"]:
+                    if t.get("tc_id") in adjusted:
+                        t["adjusted"] = adjusted[t["tc_id"]].get("status") or "pending"
+            except Exception as e:
+                logger.warning("Adjusted Expected Results not read: %s", e)
             for t in out["tests"]:   # only evidence that was kept (older runs have none)
                 for k in ("screenshot", "video"):
                     if t.get(k) and t[k] not in kept:

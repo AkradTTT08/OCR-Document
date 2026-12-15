@@ -1059,6 +1059,23 @@ def _active_test_case_doc_names(cursor, project_id: str) -> set:
 
 
 def get_or_extract_project_test_cases(project_id: str, force_refresh: bool = False):
+    """The project's Test Cases, with the Expected Results adjusted to the system's real behaviour laid
+    over them (agent_testcase_overrides): kept when the Test Cases are synced again from their document."""
+    ok, res = _get_or_extract_project_test_cases(project_id, force_refresh)
+    if ok and isinstance(res, dict) and res.get("test_cases"):
+        try:
+            from agent_testcase_overrides import apply_overrides
+            changed = apply_overrides(project_id, res["test_cases"])
+            if changed and res.get("source") != "cached_db":   # re-synced from the document: keep them in the rows
+                for tc_id in changed:
+                    tc = next(t for t in res["test_cases"] if t.get("tc_id") == tc_id)
+                    update_project_test_case(project_id, tc_id, {"expected_result": tc["expected_result"]})
+        except Exception as e:
+            logger.warning("Adjusted Expected Results not applied: %s", e)
+    return ok, res
+
+
+def _get_or_extract_project_test_cases(project_id: str, force_refresh: bool = False):
     """
     Retrieves or extracts structured Test Cases from across the Spectra QA ecosystem:
     1. QA Document Creation (`generated_documents` where doc_type is TestCase / UAT / SRS)

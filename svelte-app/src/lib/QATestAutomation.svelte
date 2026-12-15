@@ -1686,6 +1686,46 @@
       : { files: [file], allFiles: false, onlyReady, title: selectedTestSuite?.file_name || file.split('/').pop() };
   }
 
+  // An Expected Result adjusted to the system's real behaviour (Phase 5 run history): the BA confirms it
+  // (written into the Knowledge Management Test Case document) or not (the previous one comes back)
+  let expDeciding = '';
+  async function decideExpected(tc, action) {
+    const ok = await customConfirm(action === 'confirm'
+      ? `ยืนยัน Expected Result ใหม่ของ ${tc.tc_id} และแก้ในเอกสาร Test Case ของคลังความรู้?`
+      : `ไม่ยืนยัน — คืน Expected Result เดิมของ ${tc.tc_id}?`, {
+      title: action === 'confirm' ? 'BA ยืนยัน Expected Result' : 'ไม่ยืนยัน Expected Result ที่ปรับ',
+      detail: action === 'confirm'
+        ? 'ระบบจะแก้ช่อง Expected Result ของแถวนี้ในเอกสาร Test Case (คลังความรู้) ให้ตรงกับที่นี่ และใส่ชื่อคุณใน Updated By'
+        : 'Test Case จะกลับไปใช้ Expected Result เดิม' + (tc.expected_adjusted?.status === 'confirmed' ? ' ทั้งที่นี่และในเอกสาร' : ''),
+      confirmText: action === 'confirm' ? 'ยืนยันและแก้เอกสาร' : 'คืนค่าเดิม', cancelText: 'ยกเลิก',
+      variant: action === 'confirm' ? 'primary' : 'warning'
+    });
+    if (!ok) return;
+    expDeciding = tc.tc_id + action;
+    try {
+      const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+      const res = await fetch(`/api/agent/testcase-expected/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: pid, tc_id: tc.tc_id })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || res.statusText);
+      if (action === 'confirm') {
+        tc.expected_adjusted = { ...tc.expected_adjusted, status: 'confirmed', doc_name: d.doc_name };
+        toast(`แก้ ${tc.tc_id} ในเอกสาร ${d.doc_name || 'Test Case'} แล้ว`, 'success', 6000);
+      } else {
+        if (d.expected_result) tc.expected_result = d.expected_result;
+        delete tc.expected_adjusted;
+        toast(`คืน Expected Result เดิมของ ${tc.tc_id} แล้ว`, 'success');
+      }
+      projectTestCases = projectTestCases;
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      expDeciding = '';
+    }
+  }
+
   // Run history → "run this Test Case again": a new run window with only that test
   async function rerunTestCase(d, fromRunWindow = false) {
     if (isRunningTest && !fromRunWindow) { toast('มีการรันกำลังทำงานอยู่ — รอให้จบหรือพักก่อน', 'warning'); return; }
@@ -3299,6 +3339,26 @@
                         <div>
                           <strong>ผลลัพธ์ที่คาดหวัง (Expected Result):</strong>
                           <p>{tc.expected_result}</p>
+                          {#if tc.expected_adjusted}
+                            {@const adj = tc.expected_adjusted}
+                            <div class="exp-adjusted" class:confirmed={adj.status === 'confirmed'}>
+                              {#if adj.status === 'confirmed'}
+                                ✓ ปรับตามระบบจริง — BA ยืนยันแล้ว{adj.confirmed_by ? ` (${adj.confirmed_by})` : ''} · แก้ในเอกสาร {adj.doc_name || 'Test Case'} แล้ว
+                              {:else}
+                                ✎ ปรับตามระบบจริงโดย {adj.updated_by || '-'} · <b>รอ BA ยืนยัน</b> (เอกสารในคลังความรู้ยังเป็นค่าเดิม)
+                              {/if}
+                              {#if adj.previous_expected}<div class="exp-adjusted-old">ค่าเดิม: {adj.previous_expected}</div>{/if}
+                              {#if adj.observed}<div class="exp-adjusted-old">ระบบจริง: {adj.observed}</div>{/if}
+                              <div class="exp-adjusted-actions">
+                                {#if adj.status !== 'confirmed'}
+                                  <button type="button" class="btn-secondary-sm" disabled={!!expDeciding}
+                                    on:click={() => decideExpected(tc, 'confirm')}>{expDeciding === tc.tc_id + 'confirm' ? 'กำลังแก้เอกสาร…' : '✓ BA ยืนยัน & แก้เอกสาร'}</button>
+                                {/if}
+                                <button type="button" class="btn-secondary-sm" disabled={!!expDeciding}
+                                  on:click={() => decideExpected(tc, 'reject')}>{expDeciding === tc.tc_id + 'reject' ? '…' : '✕ ไม่ยืนยัน (คืนค่าเดิม)'}</button>
+                              </div>
+                            </div>
+                          {/if}
                           <strong class="ico-inline"><QAIcon name="target" size={13} /> เกณฑ์ Business ของลูกค้าที่ต้องวัดผล:</strong>
                           <p class="biz-rule-highlight">{tc.business_rule || tc.expected_result}</p>
                         </div>
@@ -5436,6 +5496,10 @@
     padding: 12px 14px;
   }
 
+  .exp-adjusted { margin: 4px 0 10px; padding: 8px 10px; border-left: 3px solid #f59e0b; background: rgba(245, 158, 11, 0.08); border-radius: 6px; font-size: 12.5px; color: #fde68a; }
+  .exp-adjusted.confirmed { border-left-color: #22c55e; background: rgba(34, 197, 94, 0.08); color: #bbf7d0; }
+  .exp-adjusted-old { color: var(--text-muted, #94a3b8); margin-top: 4px; overflow-wrap: anywhere; }
+  .exp-adjusted-actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
   .tc-item-card.selected {
     border-color: rgba(99, 102, 241, 0.45);
     background: rgba(99, 102, 241, 0.06);

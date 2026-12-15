@@ -49,8 +49,35 @@ def _first_line(text: str) -> str:
     return ""
 
 
+_RECEIVED = re.compile(r"^\s*Received(?: string| value)?:\s*(.+)$", re.M)
+
+
+def observed(test: dict) -> str:
+    """What the system really showed or did, as the script recorded it: its evidence notes, else the
+    value Playwright received in the failed check ('' when nothing was recorded)."""
+    ev = [str(n.get("text") or "").strip() for n in test.get("notes") or [] if str(n.get("type", "")).lower() == "evidence"]
+    ev = [e for e in ev if e]
+    if ev:
+        return " · ".join(ev[:2])[:600]
+    m = _RECEIVED.search(_ANSI.sub("", str((test.get("error") or {}).get("message") or "")))
+    if m:
+        got = m.group(1).strip()
+        return "ระบบไม่แสดงข้อความ (ค่าว่าง)" if got in ('""', "''") else f"ค่าที่ได้จริง: {got[:300]}"
+    return ""
+
+
 def classify(test: dict) -> Optional[dict]:
-    """The cause of a test that did not pass; None when it passed or has not finished."""
+    """The cause of a test that did not pass; None when it passed or has not finished.
+    For a case waiting on the BA (spec) or a system defect, 'actual' says what the system really did."""
+    c = _classify(test)
+    if c and c["who"] in (SPEC, SYSTEM):
+        actual = observed(test)
+        if actual:
+            c["actual"] = actual
+    return c
+
+
+def _classify(test: dict) -> Optional[dict]:
     status = test.get("status")
     if status in ("passed", "flaky", "pending", "running", None):
         return None

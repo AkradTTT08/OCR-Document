@@ -286,6 +286,9 @@ def handle_single_project_testcase(tc_id):
         project_id = data.get('project_id')
         ok, res = update_project_test_case(project_id, tc_id, data)
         if ok:
+            if data.get('expected_result') and data.get('tc_id'):
+                from agent_testcase_overrides import follow_manual_edit
+                follow_manual_edit(str(project_id), str(data['tc_id']), str(data['expected_result']))
             return jsonify({'success': True, **res})
         return jsonify({'error': 'Failed to update test case'}), 400
     except Exception as e:
@@ -998,6 +1001,76 @@ def live_run_history_detail(job_id):
     if not run:
         return jsonify({'error': 'ไม่พบประวัติการรันนี้'}), 404
     return jsonify(run)
+
+
+@bp.route('/api/agent/testcase-expected/suggest', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def testcase_expected_suggest():
+    """{project_id, tc_id, observed, note}: the Expected Result now and one matching the system's behaviour."""
+    data, err = _get_json_dict()
+    if err:
+        return err
+    from agent_testcase_overrides import suggest_expected
+    try:
+        return jsonify(suggest_expected(str(data.get('project_id') or ''), str(data.get('tc_id') or ''),
+                                        str(data.get('observed') or '')[:2000], str(data.get('note') or '')[:1000]))
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Expected Result suggestion failed: {e}", exc_info=True)
+        return jsonify({'error': 'สร้างข้อเสนอ Expected Result ไม่สำเร็จ'}), 500
+
+
+@bp.route('/api/agent/testcase-expected', methods=['PUT'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def testcase_expected_save():
+    """{project_id, tc_id, expected_result, observed, job_id}: adjust the Test Case to the system's behaviour."""
+    data, err = _get_json_dict()
+    if err:
+        return err
+    from agent_testcase_overrides import save_override
+    try:
+        return jsonify(save_override(str(data.get('project_id') or ''), str(data.get('tc_id') or ''),
+                                     str(data.get('expected_result') or ''), str(data.get('observed') or ''),
+                                     str(data.get('job_id') or ''), _request_username()))
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Expected Result save failed: {e}", exc_info=True)
+        return jsonify({'error': 'บันทึก Expected Result ไม่สำเร็จ'}), 500
+
+
+@bp.route('/api/agent/testcase-expected', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def testcase_expected_list():
+    """Adjusted Expected Results of the project: {tc_id: {status: pending|confirmed, ...}}."""
+    from agent_testcase_overrides import get_overrides
+    return jsonify({'overrides': get_overrides(request.args.get('project_id', ''))})
+
+
+@bp.route('/api/agent/testcase-expected/<action>', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def testcase_expected_decide(action):
+    """{project_id, tc_id}: confirm (write into the Knowledge Management Test Case document) or reject
+    (give the Test Case its previous Expected Result back)."""
+    if action not in ('confirm', 'reject'):
+        return jsonify({'error': 'ไม่รู้จักคำสั่งนี้'}), 404
+    data, err = _get_json_dict()
+    if err:
+        return err
+    from agent_testcase_overrides import confirm_override, reject_override
+    fn = confirm_override if action == 'confirm' else reject_override
+    try:
+        return jsonify(fn(str(data.get('project_id') or ''), str(data.get('tc_id') or ''), _request_username()))
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Expected Result {action} failed: {e}", exc_info=True)
+        return jsonify({'error': 'ยืนยันไม่สำเร็จ' if action == 'confirm' else 'คืนค่าเดิมไม่สำเร็จ'}), 500
 
 
 @bp.route('/api/agent/live-run/history/<job_id>/media/<name>', methods=['GET'])

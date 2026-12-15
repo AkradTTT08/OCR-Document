@@ -3,7 +3,7 @@
   // files, Pass / Fail / Blocked per Test Case, and each test's result. Any run can be exported
   // as the Test Case document in Excel with its results.
   import { onMount, createEventDispatcher } from 'svelte';
-  import { toast } from './toastStore.js';
+  import { toast, customConfirm } from './toastStore.js';
   import { downloadWithAuth } from './authDownload.js';
   import QAIcon from './QAIcon.svelte';
   import { trapFocus, CAUSE_ICON } from './focusTrap.js';
@@ -50,6 +50,75 @@
       mediaLoading = '';
     }
   }
+  // "awaiting BA" case: adjust the Test Case's Expected Result to what the system really did
+  let fix = null;   // { t, loading, saving, current, previous, text, ai, error }
+  async function openFix(t) {
+    fix = { t, loading: true, saving: false, current: '', previous: '', text: '', ai: false, error: '' };
+    try {
+      const res = await fetch('/api/agent/testcase-expected/suggest', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, tc_id: t.tc_id, observed: t.cause?.actual || '', note: t.cause?.explain || '' })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || res.statusText);
+      fix = { ...fix, loading: false, current: d.current_expected, previous: d.previous_expected, text: d.suggestion, ai: d.ai };
+    } catch (e) {
+      fix = { ...fix, loading: false, error: e.message };
+    }
+  }
+  async function saveFix() {
+    if (!fix?.text?.trim()) return;
+    fix = { ...fix, saving: true, error: '' };
+    try {
+      const res = await fetch('/api/agent/testcase-expected', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, tc_id: fix.t.tc_id, expected_result: fix.text.trim(),
+          observed: fix.t.cause?.actual || '', job_id: detail?.job_id || '' })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || res.statusText);
+      fix.t.adjusted = 'pending';
+      detail = detail;
+      toast(`ปรับ Expected Result ของ ${fix.t.tc_id} ใน QA Automation แล้ว — รอ BA ยืนยันก่อนแก้เอกสารในคลังความรู้`, 'success', 7000);
+      fix = null;
+    } catch (e) {
+      fix = { ...fix, saving: false, error: e.message };
+    }
+  }
+
+  // BA decision on an adjusted Expected Result: confirm (written into the Knowledge Management
+  // Test Case document) or not (the Test Case gets its previous Expected Result back)
+  let deciding = '';
+  async function decide(t, action) {
+    const ok = await customConfirm(action === 'confirm'
+      ? `ยืนยัน Expected Result ใหม่ของ ${t.tc_id} และแก้ในเอกสาร Test Case ของคลังความรู้?`
+      : `ไม่ยืนยัน — คืน Expected Result เดิมของ ${t.tc_id}?`, {
+      title: action === 'confirm' ? 'BA ยืนยัน Expected Result' : 'ไม่ยืนยัน Expected Result ที่ปรับ',
+      detail: action === 'confirm'
+        ? 'ระบบจะแก้ช่อง Expected Result ของแถวนี้ในเอกสาร Test Case (คลังความรู้) ให้ตรงกับ QA Automation และใส่ชื่อคุณใน Updated By'
+        : 'Test Case จะกลับไปใช้ Expected Result เดิม — ถ้าระบบยังทำไม่ตรง ข้อนี้จะนับเป็นข้อบกพร่องของระบบ',
+      confirmText: action === 'confirm' ? 'ยืนยันและแก้เอกสาร' : 'คืนค่าเดิม', cancelText: 'ยกเลิก',
+      variant: action === 'confirm' ? 'primary' : 'warning'
+    });
+    if (!ok) return;
+    deciding = `${t.tc_id}-${action}`;
+    try {
+      const res = await fetch(`/api/agent/testcase-expected/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: projectId, tc_id: t.tc_id })
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || res.statusText);
+      t.adjusted = action === 'confirm' ? 'confirmed' : null;
+      detail = detail;
+      toast(action === 'confirm' ? `แก้ ${t.tc_id} ในเอกสาร ${d.doc_name || ''} แล้ว` : `คืน Expected Result เดิมของ ${t.tc_id} แล้ว`, 'success', 6000);
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      deciding = '';
+    }
+  }
+
   function closeMedia() {
     if (media?.url) URL.revokeObjectURL(media.url);
     media = null;
@@ -124,7 +193,7 @@
       || (filter === 'not_ready' && t.status === 'not_ready')
       || (filter === 'blocked' && !['passed', 'flaky', 'failed', 'not_ready'].includes(t.status)));
 
-  function onKey(e) { if (e.key === 'Escape') { if (media) closeMedia(); else if (detail) detail = null; else dispatch('close'); } }
+  function onKey(e) { if (e.key === 'Escape') { if (fix) fix = null; else if (media) closeMedia(); else if (detail) detail = null; else dispatch('close'); } }
   onMount(() => { load(); });
 </script>
 
@@ -208,6 +277,20 @@
                 <td class="rh-why">
                   {#if t.status === 'failed'}
                     {(t.notes || []).find(n => n.type === 'fail')?.text?.replace(/^(KNOWN DEFECT|NEEDS CONFIRMATION):\s*/, '') || (t.error?.message || '').split('\n')[0]}
+                    {#if t.cause?.actual}<div class="rh-actual"><b>ระบบจริง:</b> {t.cause.actual}</div>{/if}
+                    {#if t.cause?.who === 'spec' && t.tc_id}
+                      {#if t.adjusted === 'confirmed'}<div class="rh-adjusted">✓ BA ยืนยันแล้ว — แก้ในเอกสาร Test Case แล้ว · สร้างสคริปต์ใหม่ใน Phase 4</div>
+                      {:else if t.adjusted}
+                        <div class="rh-pending">✎ ปรับใน QA Automation แล้ว · รอ BA ยืนยัน (เอกสารในคลังความรู้ยังไม่เปลี่ยน)</div>
+                        <div class="rh-decide">
+                          <button type="button" class="rh-ok" on:click={() => decide(t, 'confirm')} disabled={!!deciding}>
+                            {deciding === `${t.tc_id}-confirm` ? 'กำลังแก้เอกสาร…' : '✓ BA ยืนยัน & แก้เอกสาร'}</button>
+                          <button type="button" class="rh-no" on:click={() => decide(t, 'reject')} disabled={!!deciding}>
+                            {deciding === `${t.tc_id}-reject` ? '…' : '✕ ไม่ยืนยัน (คืนค่าเดิม)'}</button>
+                          <button type="button" class="rh-ev" on:click={() => openFix(t)} disabled={!!deciding}>แก้ข้อความ</button>
+                        </div>
+                      {:else}<button type="button" class="rh-fix" on:click={() => openFix(t)}>✎ ปรับ Test Case ตามระบบจริง</button>{/if}
+                    {/if}
                   {:else if ['passed', 'flaky'].includes(t.status)}
                     {(t.steps || []).filter(s => s.status === 'passed' && !s.title.startsWith('Expect "')).map(s => '✓ ' + s.title).slice(0, 3).join('  ') || 'ผ่านตาม Expected Result'}
                   {:else}
@@ -262,6 +345,32 @@
         </div>
       {/if}
     </div>
+    {#if fix}
+      <div class="rh-media rh-fixbox" role="dialog" aria-modal="true" aria-label="ปรับ Expected Result ของ {fix.t.tc_id}">
+        <div class="rh-media-head">
+          <b>ปรับ Expected Result ของ {fix.t.tc_id} ตามระบบจริง</b>
+          <button type="button" class="rh-media-close" on:click={() => (fix = null)} aria-label="ปิด">✕</button>
+        </div>
+        <div class="rh-fix-body">
+          <div class="rh-fix-label">ระบบทำจริง (จากการรัน)</div>
+          <div class="rh-fix-box">{fix.t.cause?.actual || 'ไม่มีบันทึก'}</div>
+          <div class="rh-fix-label">Expected Result ตอนนี้</div>
+          <div class="rh-fix-box">{fix.loading ? 'กำลังโหลด…' : (fix.current || '-')}</div>
+          {#if fix.previous && fix.previous !== fix.current}<div class="rh-title">ค่าเดิมจากเอกสาร: {fix.previous}</div>{/if}
+          <label class="rh-fix-label" for="rh-fix-text">Expected Result ใหม่ {#if fix.ai}<span class="rh-title">(AI เสนอ — แก้ได้ก่อนบันทึก)</span>{/if}</label>
+          <textarea id="rh-fix-text" rows="4" bind:value={fix.text} disabled={fix.loading || fix.saving}
+            placeholder={fix.loading ? 'AI กำลังเสนอข้อความ…' : 'พิมพ์ Expected Result ที่ตรงกับระบบจริง'}></textarea>
+          {#if fix.error}<div class="rh-error">{fix.error}</div>{/if}
+          <div class="rh-title">บันทึกแล้วใช้ใน QA Automation ทันที สถานะ "รอ BA ยืนยัน" — เอกสาร Test Case ในคลังความรู้จะถูกแก้เมื่อ BA กดยืนยัน ·
+            ต้องสร้างสคริปต์ข้อนี้ใหม่ใน Phase 4 ให้ตรวจตามข้อความใหม่</div>
+          <div class="rh-fix-actions">
+            <button type="button" class="rh-btn" on:click={() => (fix = null)}>ยกเลิก</button>
+            <button type="button" class="rh-resume" on:click={saveFix} disabled={fix.loading || fix.saving || !fix.text?.trim()}>
+              {fix.saving ? 'กำลังบันทึก…' : 'บันทึก (รอ BA ยืนยัน)'}</button>
+          </div>
+        </div>
+      </div>
+    {/if}
     {#if media}
       <div class="rh-media" role="dialog" aria-modal="true" aria-label={media.label}>
         <div class="rh-media-head">
@@ -328,6 +437,19 @@
   .rh-link { background: none; border: 1px solid rgba(74, 222, 128, 0.35); color: #bbf7d0; border-radius: var(--radius-sm, 8px); padding: 3px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
   @media (max-width: 760px) { .rh-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .rh-resume { margin-left: 8px; background: #4f46e5; border: 1px solid #6366f1; color: #fff; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+  .rh-actual { margin-top: 6px; padding: 5px 8px; border-left: 3px solid #a5b4fc; background: rgba(99, 102, 241, 0.1); border-radius: 4px; color: #e0e7ff; font-size: 12.5px; }
+  .rh-fix { margin-top: 6px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; border-radius: 6px; padding: 3px 9px; font-size: 12px; cursor: pointer; }
+  .rh-pending { margin-top: 6px; color: #fde68a; font-size: 12px; }
+  .rh-decide { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+  .rh-ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(74, 222, 128, 0.45); color: #bbf7d0; border-radius: 6px; padding: 2px 9px; font-size: 12px; cursor: pointer; }
+  .rh-no { background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(248, 113, 113, 0.45); color: #fecaca; border-radius: 6px; padding: 2px 9px; font-size: 12px; cursor: pointer; }
+  .rh-adjusted { margin-top: 6px; color: #86efac; font-size: 12px; }
+  .rh-fixbox { overflow: auto; }
+  .rh-fix-body { display: flex; flex-direction: column; gap: 6px; max-width: 760px; }
+  .rh-fix-label { color: var(--text-muted, #94a3b8); font-size: 12.5px; margin-top: 6px; }
+  .rh-fix-box { background: rgba(148, 163, 184, 0.08); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 6px; padding: 8px 10px; font-size: 13px; color: #e2e8f0; overflow-wrap: anywhere; }
+  .rh-fix-body textarea { background: #0f1220; color: #f8fafc; border: 1px solid rgba(99, 102, 241, 0.5); border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 13.5px; resize: vertical; }
+  .rh-fix-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
   .rh-evidence { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
   .rh-ev { background: rgba(148, 163, 184, 0.12); border: 1px solid rgba(148, 163, 184, 0.3); color: #e2e8f0; border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; }
   .rh-ev:hover:not(:disabled) { background: rgba(99, 102, 241, 0.2); }
