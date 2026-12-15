@@ -4,6 +4,8 @@
   // with confetti; something failed -> it slumps and cries. The model has no skeleton or clips, so
   // the moves are made here: body bob / tilt plus two small hands and tear drops added in the scene.
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
+  import QAIcon from './QAIcon.svelte';
+  import { trapFocus, CAUSE_ICON } from './focusTrap.js';
 
   export let counts = {};        // passed / failed / skipped / fixme / not_ready / flaky
   export let tcStats = { done: 0, total: 0 };
@@ -12,8 +14,8 @@
   export let stopped = false;
   export let exporting = false;
   export let causes = {};        // failed tests by cause: { system, script, environment, data, unknown }
-  const CAUSE = [['system', '🐞 ระบบที่ทดสอบผิด'], ['script', '🛠 สคริปต์ต้องแก้'], ['environment', '🌐 สภาพแวดล้อม (ระบบช้า/หลุด)'],
-                 ['data', '📋 ข้อมูลทดสอบ'], ['spec', '📝 รอ BA ยืนยัน Expected'], ['unknown', '❓ ยังสรุปไม่ได้']];
+  const CAUSE = [['system', 'ระบบที่ทดสอบผิด'], ['script', 'สคริปต์ต้องแก้'], ['environment', 'สภาพแวดล้อม (ระบบช้า/หลุด)'],
+                 ['data', 'ข้อมูลทดสอบ'], ['spec', 'รอ BA ยืนยัน Expected'], ['unknown', 'ยังสรุปไม่ได้']];
 
   const dispatch = createEventDispatcher();
   const passed = (counts.passed || 0) + (counts.flaky || 0);
@@ -182,18 +184,18 @@
 <svelte:window on:keydown={onKey} />
 
 <div class="rs-backdrop" role="presentation" on:click|self={() => dispatch('close')}>
-  <div class="rs-modal {mood}" role="dialog" aria-modal="true" aria-label="สรุปผลการรัน">
+  <div class="rs-modal {mood}" use:trapFocus role="dialog" aria-modal="true" aria-label="สรุปผลการรัน">
     {#each confetti as c}
-      <i class="rs-confetti" style="left:{c.left}%; background:{c.color}; animation-delay:{c.delay}s; animation-duration:{c.dur}s; transform:rotate({c.rot}deg)"></i>
+      <i class="rs-confetti" style="left:{c.left}%; background:{c.color}; animation-delay:{c.delay}s; animation-duration:{c.dur}s; --rs-rot:{c.rot}deg"></i>
     {/each}
     <div class="rs-stage" bind:this={host}>
       {#if fallback}
-        <div class="rs-emoji" aria-hidden="true">{mood === 'happy' ? '🤖👏' : mood === 'sad' ? '🤖😢' : '🤖'}</div>
+        <div class="rs-emoji" aria-hidden="true"><QAIcon name="bot" size={72} strokeWidth={1.6} /></div>
       {/if}
     </div>
     <div class="rs-info">
-      <div class="rs-kicker">สรุปผลการรัน Phase 5</div>
       <h2>{headline}</h2>
+      <div class="rs-sub">สรุปผลการรัน Phase 5</div>
       <div class="rs-grid">
         <div class="ok"><b>{passed}</b><span>ผ่าน</span></div>
         <div class="bad"><b>{failed}</b><span>ไม่ผ่าน</span></div>
@@ -203,56 +205,66 @@
       {#if failed}
         <div class="rs-causes">
           <span>สาเหตุที่ไม่ผ่าน:</span>
-          {#each CAUSE.filter(([k]) => causes[k]) as [k, label]}<b class={k}>{label} {causes[k]}</b>{/each}
+          {#each CAUSE.filter(([k]) => causes[k]) as [k, label]}
+            <b class={k}><QAIcon name={CAUSE_ICON[k] || 'help'} size={13} /> {label} {causes[k]}</b>
+          {/each}
         </div>
       {/if}
       <ul class="rs-facts">
-        <li>🧪 Test Case ที่รัน <b>{tcStats.done}/{tcStats.total}</b></li>
-        <li>📁 ไฟล์ <b>{fileTotal}</b></li>
-        {#if rate !== null}<li>🎯 ผ่าน <b>{rate}%</b> ของข้อที่ทดสอบได้</li>{/if}
-        {#if durationText}<li>⏱ ใช้เวลา <b>{durationText}</b></li>{/if}
+        <li><QAIcon name="flask" size={14} /> Test Case ที่รัน <b>{tcStats.done}/{tcStats.total}</b></li>
+        <li><QAIcon name="folder" size={14} /> ไฟล์ <b>{fileTotal}</b></li>
+        {#if rate !== null}<li><QAIcon name="target" size={14} /> ผ่าน <b>{rate}%</b> ของข้อที่ทดสอบได้</li>{/if}
+        {#if durationText}<li><QAIcon name="clock" size={14} /> ใช้เวลา <b>{durationText}</b></li>{/if}
       </ul>
-      <p class="rs-saved">💾 บันทึกผลรอบนี้ไว้ในประวัติการรันแล้ว</p>
+      <p class="rs-saved"><QAIcon name="save" size={13} /> บันทึกผลรอบนี้ไว้ในประวัติการรันแล้ว</p>
       <div class="rs-actions">
         <button type="button" class="primary" on:click={() => dispatch('close')}>ดูรายละเอียดแต่ละ test</button>
-        <button type="button" on:click={() => dispatch('excel')} disabled={exporting}>{exporting ? '⏳ กำลังออกไฟล์...' : '📊 Test Case + ผล (Excel)'}</button>
-        <button type="button" on:click={() => dispatch('history')}>🕘 ประวัติการรัน</button>
+        <button type="button" on:click={() => dispatch('excel')} disabled={exporting}>
+          <QAIcon name={exporting ? 'refresh' : 'chart'} size={14} /> {exporting ? 'กำลังออกไฟล์...' : 'Test Case + ผล (Excel)'}
+        </button>
+        <button type="button" on:click={() => dispatch('history')}>
+          <QAIcon name="clock" size={14} /> ประวัติการรัน
+        </button>
       </div>
     </div>
   </div>
 </div>
 
 <style>
-  .rs-backdrop { position: fixed; inset: 0; z-index: 1400; background: rgba(2, 6, 23, 0.7); display: flex; align-items: center; justify-content: center; padding: 20px; animation: rs-fade 0.25s ease-out; }
-  .rs-modal { position: relative; overflow: hidden; width: min(860px, 100%); display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.1fr); background: radial-gradient(circle at 25% 30%, rgba(99, 102, 241, 0.22), transparent 60%), #0b1220; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.22); border-radius: 18px; box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55); animation: rs-pop 0.35s cubic-bezier(.2, 1.3, .4, 1); }
-  .rs-modal.happy { border-color: rgba(74, 222, 128, 0.5); background: radial-gradient(circle at 25% 30%, rgba(34, 197, 94, 0.25), transparent 60%), #0b1220; }
-  .rs-modal.sad { border-color: rgba(248, 113, 113, 0.45); background: radial-gradient(circle at 25% 30%, rgba(59, 130, 246, 0.25), transparent 60%), #0b1220; }
+  .rs-backdrop { position: fixed; inset: 0; z-index: calc(var(--z-modal, 10000) + 20); background: rgba(5, 5, 5, 0.78); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 20px; animation: rs-fade 0.25s ease-out; }
+  .rs-modal { position: relative; overflow: hidden; width: min(860px, 100%); display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 1.1fr); background: radial-gradient(circle at 25% 30%, rgba(99, 102, 241, 0.2), transparent 60%), #0a0b12; color: var(--text-main, #f8fafc); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: var(--radius-lg, 20px); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55); animation: rs-pop 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
+  .rs-modal.happy { border-color: rgba(74, 222, 128, 0.45); background: radial-gradient(circle at 25% 30%, rgba(34, 197, 94, 0.22), transparent 60%), #0a0b12; }
+  .rs-modal.sad { border-color: rgba(248, 113, 113, 0.45); background: radial-gradient(circle at 25% 30%, rgba(59, 130, 246, 0.22), transparent 60%), #0a0b12; }
   .rs-stage { position: relative; min-height: 320px; }
   .rs-stage :global(canvas) { display: block; width: 100%; height: 100%; }
-  .rs-emoji { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 84px; }
+  .rs-emoji { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #a5b4fc; }
   .rs-info { padding: 26px 26px 22px 8px; display: flex; flex-direction: column; gap: 12px; }
-  .rs-kicker { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #94a3b8; }
   h2 { margin: 0; font-size: 24px; }
+  .rs-sub { font-size: 12.5px; color: var(--text-muted, #94a3b8); margin-top: -6px; }
   .happy h2 { color: #86efac; } .sad h2 { color: #fca5a5; }
   .rs-grid { display: flex; gap: 10px; flex-wrap: wrap; }
-  .rs-grid div { flex: 1 1 80px; background: rgba(30, 41, 59, 0.75); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; }
-  .rs-grid b { font-size: 26px; line-height: 1.1; }
-  .rs-grid span { font-size: 12px; color: #94a3b8; }
+  .rs-grid div { flex: 1 1 80px; background: #12141c; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-md, 12px); padding: 10px 12px; display: flex; flex-direction: column; }
+  .rs-grid b { font-size: 26px; line-height: 1.1; font-family: var(--font-en, 'Outfit', sans-serif); font-variant-numeric: tabular-nums; }
+  .rs-grid span { font-size: 12px; color: var(--text-muted, #94a3b8); }
   .rs-grid .ok b { color: #4ade80; } .rs-grid .bad b { color: #f87171; } .rs-grid .warn b { color: #fbbf24; } .rs-grid .nodata b { color: #a5b4fc; }
-  .rs-causes { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; color: #94a3b8; }
-  .rs-causes b { font-weight: 600; padding: 3px 9px; border-radius: 999px; background: rgba(148, 163, 184, 0.15); color: #e2e8f0; }
+  .rs-causes { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; color: var(--text-muted, #94a3b8); }
+  .rs-causes b { font-weight: 600; padding: 3px 10px; border-radius: 20px; background: rgba(148, 163, 184, 0.15); color: #e2e8f0; display: inline-flex; align-items: center; gap: 5px; }
   .rs-causes b.system { background: rgba(244, 63, 94, 0.18); color: #fda4af; } .rs-causes b.script { background: rgba(139, 92, 246, 0.2); color: #c4b5fd; }
   .rs-causes b.environment { background: rgba(6, 182, 212, 0.18); color: #67e8f9; } .rs-causes b.data { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
   .rs-causes b.spec { background: rgba(249, 115, 22, 0.18); color: #fdba74; }
-  .rs-facts { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13.5px; color: #cbd5e1; }
-  .rs-facts b { color: #f8fafc; }
-  .rs-saved { margin: 0; font-size: 12.5px; color: #94a3b8; }
+  .rs-facts { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; font-size: 13.5px; color: #cbd5e1; }
+  .rs-facts li { display: flex; align-items: center; gap: 7px; }
+  .rs-facts b { color: var(--text-main, #f8fafc); font-family: var(--font-en, 'Outfit', sans-serif); font-variant-numeric: tabular-nums; }
+  .rs-saved { margin: 0; font-size: 12.5px; color: var(--text-muted, #94a3b8); display: flex; align-items: center; gap: 6px; }
   .rs-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
-  .rs-actions button { background: rgba(30, 41, 59, 0.8); border: 1px solid rgba(148, 163, 184, 0.3); color: #e2e8f0; border-radius: 9px; padding: 8px 12px; cursor: pointer; font-size: 13px; }
-  .rs-actions button.primary { background: linear-gradient(135deg, #6366f1, #8b5cf6); border-color: transparent; }
-  .rs-confetti { position: absolute; top: -12px; width: 8px; height: 13px; border-radius: 2px; z-index: 2; pointer-events: none; animation: rs-fall linear infinite; }
-  @keyframes rs-fall { to { top: 105%; transform: rotate(540deg) translateX(30px); } }
-  @keyframes rs-pop { from { transform: scale(.92); opacity: 0; } to { transform: none; opacity: 1; } }
+  .rs-actions button { background: #12141c; border: 1px solid rgba(255, 255, 255, 0.14); color: #e2e8f0; border-radius: var(--radius-md, 12px); padding: 8px 13px; cursor: pointer; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; }
+  .rs-actions button.primary { background: linear-gradient(135deg, #6366f1, #a855f7); border-color: transparent; color: #fff; font-weight: 600; }
+  .rs-confetti { position: absolute; top: -14px; width: 8px; height: 13px; border-radius: 2px; z-index: 2; pointer-events: none; transform: translate3d(0, 0, 0) rotate(var(--rs-rot, 0deg)); animation: rs-fall linear infinite; }
+  @keyframes rs-fall {
+    from { transform: translate3d(0, 0, 0) rotate(var(--rs-rot, 0deg)); }
+    to { transform: translate3d(30px, 95vh, 0) rotate(calc(var(--rs-rot, 0deg) + 540deg)); }
+  }
+  @keyframes rs-pop { from { transform: scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
   @keyframes rs-fade { from { opacity: 0; } }
   @media (max-width: 720px) {
     .rs-modal { grid-template-columns: 1fr; }

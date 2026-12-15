@@ -182,7 +182,8 @@ def _iso_containers(prefix: str, rows: int) -> list:
 
 
 def generate(data: bytes, variant: str, rows: int = 2, prefix: str = "SQA", column: str = "",
-             overrides: Optional[dict] = None, keep_children: bool = False, clear_hint: bool = False) -> tuple:
+             overrides: Optional[dict] = None, keep_children: bool = False, clear_hint: bool = False,
+             bad_rows: int = 1) -> tuple:
     """Make one test file from the template. Returns (xlsx bytes, keys used, column changed).
 
     clear_hint empties the template's description row under the headings: some screens read it as data."""
@@ -227,10 +228,13 @@ def generate(data: bytes, variant: str, rows: int = 2, prefix: str = "SQA", colu
         return rec
 
     recs = [record(main, k) for k in keys]
-    if variant == "missing":
-        recs[0][column] = None
-    elif variant == "invalid":
-        recs[0][column] = "ABC"
+    # missing/invalid break bad_rows rows, spread through the file (row 1 first)
+    bad_rows = max(1, min(int(bad_rows or 1), len(recs)))
+    for i in range(0, len(recs), max(1, len(recs) // bad_rows))[:bad_rows]:
+        if variant == "missing":
+            recs[i][column] = None
+        elif variant == "invalid":
+            recs[i][column] = "ABC"
     write_rows(main, recs)
     if clear_hint:
         for sheet in [main] + [by_name[c] for c in layout["children"]]:
@@ -295,7 +299,8 @@ def clean_recipe(r: dict) -> dict:
             "rows": max(1, min(int(r.get("rows") or 2), MAX_ROWS)),
             "prefix": re.sub(r"[^A-Za-z0-9]", "", str(r.get("prefix") or "SQA"))[:6] or "SQA",
             "column": str(r.get("column") or "")[:120], "overrides": overrides,
-            "keep_children": bool(r.get("keep_children")), "clear_hint": bool(r.get("clear_hint"))}
+            "keep_children": bool(r.get("keep_children")), "clear_hint": bool(r.get("clear_hint")),
+            "bad_rows": max(1, min(int(r.get("bad_rows") or 1), MAX_ROWS))}
 
 
 def _make(project_id: str, recipe: dict) -> dict:
@@ -303,7 +308,8 @@ def _make(project_id: str, recipe: dict) -> dict:
     with open(os.path.join(_files_dir(project_id), recipe["template"]), "rb") as fh:
         data = fh.read()
     body, keys, column = generate(data, recipe["variant"], recipe["rows"], recipe["prefix"], recipe["column"],
-                                  recipe["overrides"], recipe["keep_children"], recipe.get("clear_hint", False))
+                                  recipe["overrides"], recipe["keep_children"], recipe.get("clear_hint", False),
+                                  recipe.get("bad_rows", 1))
     save_test_file(project_id, recipe["name"], body)
     return {**recipe, "column": column, "last_keys": keys, "made_at": datetime.now().astimezone().isoformat(timespec="seconds")}
 

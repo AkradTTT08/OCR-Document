@@ -58,6 +58,12 @@ def classify(test: dict) -> Optional[dict]:
     if status == "not_ready":
         return _cause(DATA, f"ยังไม่มี Test Data จริงของข้อนี้ — {reason}".rstrip(" —"),
                       "เตรียม Test Data ใน Phase 3 แล้วรันใหม่")
+    stuck = test.get("stuck") or {}
+    stuck_text = f"ค้างที่ขั้น {stuck.get('n')}: {stuck.get('title')} (รอ {stuck.get('seconds')} วินาที)" if stuck else ""
+    look = ("ดูภาพหน้าจอตอนค้าง — ถ้าระบบขึ้นข้อความ Error/ไม่สำเร็จไว้ แปลว่าขั้นก่อนหน้าไม่ผ่าน (ระบบหรือข้อมูล) "
+            "แต่สคริปต์ไม่ได้ตรวจ ให้แก้สคริปต์ให้ตรวจผลขั้นนั้น · ถ้าหน้าจอปกติ แปลว่าสคริปต์รอสิ่งที่ไม่มีบนหน้าจอ ให้แก้ selector")
+    if test.get("user_skipped"):
+        return _cause(UNKNOWN, "ข้ามโดยผู้ใช้ระหว่างรัน — " + (stuck_text or "ไม่มีข้อมูลขั้นที่ค้าง"), look, sure=False)
     if status in ("skipped", "fixme"):
         text = re.sub(r"^BLOCKED:\s*", "", reason) or "สคริปต์ข้ามข้อนี้"
         who = ENVIRONMENT if (_LOGIN.search(text) or _NET.search(text)
@@ -98,6 +104,9 @@ def classify(test: dict) -> Optional[dict]:
                       "ตรวจหน้าจอตอนเกิด Error — ถ้าระบบแสดงอยู่แต่หน้าตาเปลี่ยน ให้แก้สคริปต์แทน", sure=False)
     if re.match(r"^\s*Error:\s*[฀-๿]", msg) and _DATA.search(msg):
         return _cause(DATA, _first_line(msg), "เตรียมข้อมูลที่ข้อนี้ต้องใช้ (Phase 3) แล้วรันใหม่")
+    if err.get("timed_out") and stuck_text:
+        # the whole test ran out of time waiting in one step: most often an earlier step failed silently
+        return _cause(UNKNOWN, "หมดเวลา — " + stuck_text, look, sure=False)
     if _NAV_WAIT.search(msg) or err.get("timed_out"):
         return _cause(ENVIRONMENT, "ระบบตอบช้าหรือหน้าไม่เปลี่ยนตามที่รอ — " + _first_line(msg),
                       "รันข้อนี้ซ้ำ ถ้ายังไม่ผ่านให้ดูหน้าจอตอนเกิด Error ว่าระบบแจ้งอะไร", sure=False)

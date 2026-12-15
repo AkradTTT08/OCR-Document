@@ -71,7 +71,12 @@ export async function closeMenu(page: Page) {
 }
 
 export async function rowAction(page: Page, row: Locator, item: string) {
-  await rowMenuItems(page, row);
+  const items = await rowMenuItems(page, row);
+  if (!items.some(t => t === item)) {
+    // without this the click waits for the whole test timeout (5 min in E2E) and the run looks stuck
+    await closeMenu(page);
+    throw new Error(`เมนูของแถวไม่มีคำสั่ง "${item}" (มี: ${items.join(', ') || '-'})`);
+  }
   await openMenu(page).locator('.ant-dropdown-menu-item').filter({ hasText: new RegExp(`^\\s*${escapeRe(item)}\\s*$`) }).first().click();
 }
 
@@ -239,6 +244,13 @@ export async function saveMgt(page: Page) {
   const ok = alertBox(page).getByRole('button', { name: /^(ยืนยัน|ตกลง)$/ });
   if (await ok.count()) await ok.first().click();
   await settle(page, 1500);
+  // a rejected save must stop the test here: carrying on, the next step waits for a row that never
+  // comes until the test times out (5 min) and the run looks stuck
+  const failed = page.locator('.ant-message, .ant-notification').filter({ hasText: /ไม่สำเร็จ/ });
+  if (await failed.count()) {
+    const msg = (await failed.first().innerText()).replace(/\s+/g, ' ').trim();
+    throw new Error(`บันทึก MMAN ไม่สำเร็จ — ระบบแจ้ง: ${msg}`);
+  }
 }
 
 /** Batch Delete B/L: tick the given B/L in the dialog, press Delete (n), accept any confirmation. */
@@ -263,15 +275,23 @@ export function isoContainer(owner = 'SQAU'): string {
   const n = Math.max(Date.now() % 1000000, (lastSerial + 1) % 1000000);   // never twice in a row
   lastSerial = n;
   const serial = String(n).padStart(6, '0');
+  return owner + serial + isoCheckDigit(owner + serial);
+}
+
+function isoCheckDigit(s: string): string {
   const val = (c: string) => {
     if (/\d/.test(c)) return Number(c);
     const v = c.charCodeAt(0) - 55;              // A=10 … Z=35, skipping multiples of 11
     return v + Math.floor((v - 1) / 10);
   };
-  const s = owner + serial;
   let sum = 0;
   for (let i = 0; i < 10; i++) sum += val(s[i]) * Math.pow(2, i);
-  return s + String((sum % 11) % 10);
+  return String((sum % 11) % 10);
+}
+
+/** True when a container number's last digit is its ISO 6346 check digit (the MMAN save checks it). */
+export function isoValid(no: string): boolean {
+  return /^[A-Z]{4}\d{7}$/.test(no) && isoCheckDigit(no.slice(0, 10)) === no[10];
 }
 
 /** In the B/L dialog's ตู้สินค้า tab: pull CLIS containers and move the first `n` into this B/L. */
@@ -281,12 +301,18 @@ export async function pullFromClis(page: Page, n = 1): Promise<string[]> {
   await m.getByRole('button', { name: 'ดึงจาก CLIS' }).click();
   const cards = m.getByRole('button', { name: /^[A-Z]{4}\d{7}\s/ });
   await expect(cards.first()).toBeVisible({ timeout: 20000 });
+  // CLIS may hold numbers with a wrong check digit (other testers' data): the MMAN save rejects them
+  // ("Invalid Container Number"), so take valid ones only
   const picked: string[] = [];
-  for (let i = 0; i < n; i++) {
+  const total = await cards.count();
+  for (let i = 0; i < total && picked.length < n; i++) {
     const card = cards.nth(i);
-    picked.push(((await card.innerText()).match(/^[A-Z]{4}\d{7}/) || [''])[0]);
+    const no = ((await card.innerText()).match(/^[A-Z]{4}\d{7}/) || [''])[0];
+    if (!isoValid(no)) continue;
+    picked.push(no);
     await card.click();
   }
+  if (picked.length < n) throw new Error(`ตู้ใน CLIS ที่เลขถูกต้องตาม ISO 6346 มีไม่พอ (ต้องการ ${n}, พบ ${picked.length} จาก ${total})`);
   // the ← button moves the selected cards into "ตู้สินค้าของ B/L นี้"
   await m.locator('button').filter({ hasText: new RegExp(`^\\s*${n}\\s*$`) }).first().click();
   await expect(m.getByRole('tab', { name: new RegExp(`ตู้สินค้า\\s*${n}`) })).toBeVisible({ timeout: 10000 });

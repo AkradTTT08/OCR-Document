@@ -50,6 +50,18 @@ class McpAutomationTests(unittest.TestCase):
         self.assertIn("API Key", out["message"])
         req.assert_not_called()
 
+    def test_http_callers_never_get_the_servers_env_key(self):
+        class Req:
+            headers = {}
+        class Ctx:
+            class request_context:
+                request = Req()
+        with mock.patch.dict(os.environ, {"SPECTRA_API_KEY": "sqa_owner"}):
+            self.assertEqual(ma._caller_key(Ctx()), "")
+            Req.headers = {"authorization": "Bearer sqa_caller"}
+            self.assertEqual(ma._caller_key(Ctx()), "sqa_caller")
+            self.assertEqual(ma._caller_key(None), "sqa_owner")
+
     def test_run_sends_key_and_reports_failures_by_cause(self):
         job = {"job_id": "a" * 32, "status": "done", "files": [f"{PID}/x.spec.ts"], "state": {"tests": [
             {"tc_id": "T-1", "status": "passed", "title": "T-1: ok"},

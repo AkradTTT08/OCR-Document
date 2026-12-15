@@ -857,6 +857,75 @@ def live_run_stop(job_id):
     return jsonify({'success': True})
 
 
+@bp.route('/api/agent/live-run/<job_id>/skip', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_skip(job_id):
+    """Give up on the test that is running now (stuck): the run goes on with the next test."""
+    job, err = _live_job_or_404(job_id)
+    if err:
+        return err
+    from agent_live_run import skip_current
+    try:
+        return jsonify({'success': True, 'skipped': skip_current(job)})
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 409
+
+
+@bp.route('/api/agent/live-run/<job_id>/pause', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_pause(job_id):
+    """{cancel: true} undoes a pause that has not happened yet. Otherwise the run pauses after the test
+    that is running now; the rest can be resumed later."""
+    job, err = _live_job_or_404(job_id)
+    if err:
+        return err
+    from agent_live_run import cancel_pause, pause_job
+    data, _ = _get_json_dict()
+    try:
+        if (data or {}).get('cancel'):
+            cancel_pause(job)
+        else:
+            pause_job(job)
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 409
+    return jsonify({'success': True})
+
+
+@bp.route('/api/agent/live-run/<job_id>/resume', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_resume(job_id):
+    """Run the tests a paused run has left, as the next part of the same run."""
+    job, err = _live_job_or_404(job_id)
+    if err:
+        return err
+    from agent_live_run import job_status, resume_job
+    try:
+        resume_job(job)
+    except RuntimeError as busy:
+        return jsonify({'error': 'มีการรันอื่นกำลังทำงานอยู่ รอให้เสร็จหรือกดหยุดก่อน',
+                        'running_job_id': str(busy)}), 409
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    return jsonify(job_status(job)), 202
+
+
+@bp.route('/api/agent/live-run/paused', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_paused():
+    """The project's newest paused run, if any ({paused: null} otherwise)."""
+    from agent_live_run import latest_paused
+    import uuid as _uuid
+    job = latest_paused(str(_uuid.UUID(request.args.get('project_id', '').strip())))
+    if not job:
+        return jsonify({'paused': None})
+    return jsonify({'paused': {k: job.get(k) for k in ('job_id', 'files', 'paused_at', 'note', 'counts', 'part')}
+                    | {'remaining': len(job.get('remaining') or []), 'done': len(job.get('prev_tests') or [])}})
+
+
 @bp.route('/api/agent/live-run/<job_id>/image/<name>', methods=['GET'])
 @menu_required('qa_automate')
 @project_access_required(required=True, validate_uuid=True)
@@ -1187,7 +1256,59 @@ def apply_test_data_suggestions():
     except Exception as e:
         logger.error(f"Apply test data suggestions failed: {e}", exc_info=True)
         return jsonify({'error': 'ใช้ข้อมูลที่แนะนำไม่สำเร็จ'}), 500
+    if not applied:
+        sugg = td.suggestions_for_project(_td_project_id())
+        missing = sorted({k for t in tc_ids for k in (sugg.get(t) or {}).get('missing') or []})
+        if missing:
+            return jsonify({'error': f"ไม่มีค่าใหม่ให้ใส่ และยังขาด {', '.join(missing)} — "
+                                     "ไม่พบค่าจริงในข้อมูลที่สำรวจ ให้ใส่ค่าที่มีอยู่จริงในระบบเองใน Test Data"}), 400
     return jsonify({'success': True, 'applied': applied})
+
+
+@bp.route('/api/agent/test-data/verify', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def test_data_verify_plan():
+    """What 'find real data and run until it passes' would try, per case."""
+    import agent_data_verify as dv
+    try:
+        plan = dv.candidates_for_project(_td_project_id())
+    except Exception as e:
+        logger.error(f"Verify plan failed: {e}", exc_info=True)
+        return jsonify({'error': 'อ่านรายการไม่สำเร็จ'}), 500
+    return jsonify({'success': True, 'cases': [
+        {'tc_id': p['tc']['tc_id'], 'need': p['readiness'].get('reason', ''),
+         'file': p['readiness']['script']['file'], 'tries': p['tries']} for p in plan]})
+
+
+@bp.route('/api/agent/test-data/verify', methods=['POST'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def start_test_data_verify():
+    """{project_id, tc_ids?: [...]} put real values in, run each case, try the next row until it passes."""
+    import agent_data_verify as dv
+    data, err = _get_json_dict()
+    if err:
+        return err
+    tc_ids = [str(t) for t in (data.get('tc_ids') if isinstance(data.get('tc_ids'), list) else [])][:200]
+    try:
+        job = dv.start_verify(_td_project_id(), tc_ids or None, started_by=_request_username())
+    except RuntimeError as busy:
+        return jsonify({'error': 'มีการตรวจข้อมูลอีกรอบกำลังทำงานอยู่', 'running_job_id': str(busy)}), 409
+    except ValueError as ve:
+        return jsonify({'error': str(ve)}), 400
+    return jsonify(job), 202
+
+
+@bp.route('/api/agent/test-data/verify/<job_id>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def test_data_verify_status(job_id):
+    import agent_data_verify as dv
+    job = dv.get_verify(job_id, request.args.get('project_id', ''))
+    if not job:
+        return jsonify({'error': 'ไม่พบการตรวจข้อมูลนี้'}), 404
+    return jsonify(job)
 
 
 @bp.route('/api/agent/project-scripts/<project_id>', methods=['GET'])

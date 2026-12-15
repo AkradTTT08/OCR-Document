@@ -68,7 +68,8 @@ export default defineConfig({
   retries: 0,
   outputDir: liveDir + '/test-results',
   reporter: [['list'], ['./spectra_live_reporter.js']],
-  use: { ...(base.use || {}), screenshot: 'on', trace: 'off', video: 'off' },
+  // a click on something that never appears fails after 30 s, not at the end of the test's timeout
+  use: { ...(base.use || {}), screenshot: 'on', trace: 'off', video: 'off', actionTimeout: 30_000 },
 });
 """
 
@@ -110,6 +111,17 @@ function snippetAt(l) {
     return out.join('\n');
   } catch { return ''; }
 }
+
+// a resumed run writes its pictures beside the first part's: a prefix keeps the names apart
+const PREFIX = String(process.env.SPECTRA_IMG_PREFIX || '').replace(/[^A-Za-z0-9_-]/g, '');
+
+// The step a test was waiting in when it was stopped: the newest one still running.
+function stuckStep(row) {
+  const s = row.steps.filter(x => x.status === 'running').pop();
+  if (!s) return null;
+  return { n: s.n, title: s.title, seconds: Math.round((Date.now() - (s.started || Date.now())) / 1000) };
+}
+const stuckText = (k) => k ? `ค้างที่ขั้น ${k.n}: ${k.title} (รอ ${k.seconds} วินาที)` : '';
 
 class SpectraLiveReporter {
   constructor() {
@@ -172,7 +184,7 @@ class SpectraLiveReporter {
     const row = this.byId.get(test.id); if (!row || row.steps.length >= MAX_STEPS) return;
     const s = { n: row.steps.length + 1, title: clean(step.title, 300), category: step.category,
                 hook: this.inHook(step), status: 'running', duration_ms: 0, location: loc(step.location),
-                error: '', image: null };
+                error: '', image: null, started: Date.now() };
     row.steps.push(s);
     this.stepIds.set(step, s);
     this.write(false);
@@ -184,7 +196,7 @@ class SpectraLiveReporter {
     s.duration_ms = step.duration;
     if (step.error) s.error = clean(step.error.message, 1500);
     const row = this.byId.get(test.id);
-    s.image = this.snap(`t${row.idx}_s${s.n}.jpg`);
+    s.image = this.snap(`${PREFIX}t${row.idx}_s${s.n}.jpg`);
     this.write(false);
   }
   onTestEnd(test, result) {
@@ -215,16 +227,32 @@ class SpectraLiveReporter {
       const failed = row.steps.filter(s => s.status === 'failed').pop();
       if (failed) row.error.step = failed.n;
     }
+    const stuck = stuckStep(row);
+    let userSkip = null;
+    try { userSkip = JSON.parse(fs.readFileSync(path.join(this.dir, 'skip.json'), 'utf-8')); } catch { /* none */ }
     for (const s of row.steps) if (s.status === 'running') s.status = 'failed';
     const shot = (result.attachments || []).filter(a => a.name === 'screenshot' && a.path).pop();
     if (shot) {
       try {
-        const name = `t${row.idx}_final${path.extname(shot.path) || '.png'}`;
+        const name = `${PREFIX}t${row.idx}_final${path.extname(shot.path) || '.png'}`;
         fs.copyFileSync(shot.path, path.join(this.dir, 'img', name));
         row.screenshot = name;
       } catch { /* keep the last step frame */ }
     }
-    if (!row.screenshot) row.screenshot = this.snap(`t${row.idx}_final.jpg`);
+    if (!row.screenshot) row.screenshot = this.snap(`${PREFIX}t${row.idx}_final.jpg`);
+    // Skipped from the run window (its worker was stopped): not a result of the test
+    if (userSkip && userSkip.id === test.id) {
+      row.status = 'skipped';
+      row.user_skipped = true;
+      row.stuck = stuck;
+      row.error = null;
+      row.reason = 'ข้ามโดยผู้ใช้ระหว่างรัน' + (stuck ? ' — ' + stuckText(stuck) : '');
+      try { fs.rmSync(path.join(this.dir, 'skip.json'), { force: true }); } catch { /* gone */ }
+    } else if (result.status === 'timedOut' && stuck) {
+      // a timeout says only "Test timeout of …": name the step it was stuck in
+      row.stuck = stuck;
+      row.reason = `หมดเวลา — ${stuckText(stuck)}`;
+    }
     this.write(true);
   }
   onError(error) {
@@ -284,6 +312,8 @@ def _prune_run_dirs(root: str, keep_job: str) -> None:
     with _LOCK:
         running = {j["job_id"] for j in _JOBS.values() if j["status"] == "running"}
     for d in dirs[:-KEEP_RUN_DIRS]:
+        if os.path.isfile(os.path.join(root, d, "paused.json")):
+            continue   # can still be resumed
         if d != keep_job and d not in running:
             shutil.rmtree(os.path.join(root, d), ignore_errors=True)
             with _LOCK:
@@ -311,6 +341,31 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 
 def read_state(job: dict) -> dict:
+    """The run's state: the reporter's state.json, after the tests of earlier parts when the run was
+    paused and resumed, and the tests still to run while it is paused."""
+    raw = _read_raw_state(job)
+    prev = job.get("prev_tests") or []
+    if not prev and job.get("status") != "paused":
+        return raw
+    off = len(prev)
+    new = []
+    for t in raw.get("tests") or []:
+        new.append({**t, "idx": off + int(t.get("idx") or 0)})
+    if job.get("status") == "paused" and not new:
+        new = [{"idx": off + i, "title": r.get("title", ""), "tc_id": r.get("tc_id", ""), "file": r.get("file", ""),
+                "describe": r.get("describe", ""), "status": "pending", "steps": [], "duration_ms": 0,
+                "error": None, "reason": "หยุดชั่วคราว — ยังไม่ได้รัน", "screenshot": None}
+               for i, r in enumerate(job.get("remaining") or [])]
+    out = {**raw, "tests": prev + new, "total": off + (raw.get("total") or len(new)),
+           "started_at": job.get("first_started_at") or raw.get("started_at")}
+    if raw.get("current") is not None:
+        out["current"] = off + int(raw["current"])
+    if job.get("status") == "paused":
+        out.update(status="paused", current=None)
+    return out
+
+
+def _read_raw_state(job: dict) -> dict:
     """The reporter's latest state.json ({} until the run has started)."""
     path = os.path.join(job["run_dir"], "state.json")
     for _ in range(3):
@@ -343,7 +398,7 @@ def _output_tail(job: dict, limit: int = 6000) -> str:
 def _run_job(job: dict, cmd: list, tests_dir: str, env: dict, timeout_s: int) -> None:
     log_path = os.path.join(job["run_dir"], "output.log")
     try:
-        with open(log_path, "w", encoding="utf-8") as log:
+        with open(log_path, "a" if job.get("part", 1) > 1 else "w", encoding="utf-8") as log:
             proc = subprocess.Popen(cmd, cwd=tests_dir, stdout=log, stderr=subprocess.STDOUT,
                                     shell=False, env=env)
             with _LOCK:
@@ -353,12 +408,18 @@ def _run_job(job: dict, cmd: list, tests_dir: str, env: dict, timeout_s: int) ->
                 if job.get("stop_requested"):
                     _kill_tree(proc)
                     break
+                if job.get("pause_requested") and _pause_point_reached(job):
+                    job["paused_now"] = True
+                    _kill_tree(proc)
+                    break
                 if time.time() > deadline:
                     job["timed_out"] = True
                     _kill_tree(proc)
                     break
                 time.sleep(0.5)
             rc = proc.wait(timeout=30)
+        if job.get("paused_now") and _finish_pause(job):
+            return
         state = read_state(job)
         results = results_from_state(state)
         counts = summarize_run_results(results, _output_tail(job))
@@ -383,16 +444,17 @@ def _run_job(job: dict, cmd: list, tests_dir: str, env: dict, timeout_s: int) ->
             job.pop("_proc", None)
             if _ACTIVE["job_id"] == job["job_id"]:
                 _ACTIVE["job_id"] = None
-        if job.get("status") in ("done", "stopped"):   # kept for the run history (Phase 5)
+        if job.get("status") in ("done", "stopped", "paused"):   # kept for the run history (Phase 5)
             from agent_run_history import save_run
             save_run(job, read_state(job))
 
 
 def start_live_run(project_id: str, files: list, test_cases: Optional[list] = None,
-                   started_by: str = "", only_ready: bool = False) -> dict:
+                   started_by: str = "", only_ready: bool = False, tc_ids: Optional[list] = None) -> dict:
     """Start a background run of the given spec files (paths relative to the tests folder,
     all inside the project's folder). Returns the job (or raises ValueError with a Thai message).
-    only_ready: tests whose Test Data is not ready skip themselves (status not_ready)."""
+    only_ready: tests whose Test Data is not ready skip themselves (status not_ready).
+    tc_ids: run only these Test Cases of the files (by the ID at the start of the test title)."""
     if os.environ.get("SPECTRA_ENABLE_PLAYWRIGHT_RUNNER", "true").strip().lower() in ("0", "false", "no", "off"):
         raise ValueError("การรัน Playwright ถูกปิดโดยนโยบายของเซิร์ฟเวอร์ (SPECTRA_ENABLE_PLAYWRIGHT_RUNNER=false)")
     canonical_pid = str(uuid.UUID(str(project_id).strip()))
@@ -446,22 +508,227 @@ def start_live_run(project_id: str, files: list, test_cases: Optional[list] = No
         _JOBS[job_id] = job
         _ACTIVE["job_id"] = job_id
 
-    env = _build_sanitized_subprocess_env()
-    env["SPECTRA_LIVE_DIR"] = run_dir
-    try:   # the test account saved for the project's site (else backend .env)
-        import test_account_store
-        test_account_store.apply_to_env(env, canonical_pid, os.path.join(tests_dir, canonical_pid))
-    except Exception as acc_err:
-        logger.warning("Saved test account not applied: %s", acc_err)
-    if only_ready:
-        env["SPECTRA_ONLY_READY"] = "1"
-    cmd = cli + ["test", f"--config={LIVE_CONFIG_FILE}"] + clean_files
-    # Up to 8 tests per file; flows that create, import and save records take up to ~150 s each.
-    # A whole project (50+ files, ~400 tests, one worker) runs for several hours: cap at 10 hours.
-    timeout_s = min(10 * 60 * 60, 300 + 900 * len(clean_files))
-    threading.Thread(target=_run_job, args=(job, cmd, tests_dir, env, timeout_s), daemon=True).start()
+    job.update(tests_dir=tests_dir, cli=cli, first_started_at=job["started_at"], part=1)
+    ids = [str(t) for t in tc_ids or [] if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", str(t))]
+    _launch(job, _grep_for(ids, []))
     _prune_run_dirs(_live_root(tests_dir), job_id)
     logger.info("Live run %s started for %s (%d file(s))", job_id, canonical_pid, len(clean_files))
+    return job
+
+
+def _grep_for(ids: list, titles: list) -> Optional[str]:
+    """A --grep that keeps only these Test Case IDs (title starts "ID:") and these exact titles."""
+    parts = []
+    if ids:
+        parts.append("(?:^|\\s)(?:" + "|".join(i.replace(".", "\\.") for i in ids) + "):")
+    parts += [re.escape(t) for t in titles if t]
+    return "|".join(parts) or None
+
+
+def _launch(job: dict, grep: Optional[str]) -> None:
+    """Start the Playwright process of a job (a new run, or the next part of a paused one)."""
+    tests_dir, pid = job["tests_dir"], job["project_id"]
+    env = _build_sanitized_subprocess_env()
+    env["SPECTRA_LIVE_DIR"] = job["run_dir"]
+    if job.get("part", 1) > 1:
+        env["SPECTRA_IMG_PREFIX"] = f"p{job['part']}_"
+    try:   # the test account saved for the project's site (else backend .env)
+        import test_account_store
+        test_account_store.apply_to_env(env, pid, os.path.join(tests_dir, pid))
+    except Exception as acc_err:
+        logger.warning("Saved test account not applied: %s", acc_err)
+    if job.get("only_ready"):
+        env["SPECTRA_ONLY_READY"] = "1"
+    cmd = job["cli"] + ["test", f"--config={LIVE_CONFIG_FILE}"] + job["files"]
+    if grep:
+        cmd += ["--grep", grep]
+    # Up to 8 tests per file; flows that create, import and save records take up to ~150 s each.
+    # A whole project (50+ files, ~400 tests, one worker) runs for several hours: cap at 10 hours.
+    timeout_s = min(10 * 60 * 60, 300 + 900 * len(job["files"]))
+    threading.Thread(target=_run_job, args=(job, cmd, tests_dir, env, timeout_s), daemon=True).start()
+
+
+# ---------------------------------------------------------------------------
+# Skip the current test · pause after it · resume later
+# ---------------------------------------------------------------------------
+
+def _current_test(job: dict) -> Optional[dict]:
+    return next((t for t in _read_raw_state(job).get("tests") or [] if t.get("status") == "running"), None)
+
+
+def skip_current(job: dict) -> dict:
+    """Give up on the test that is running (stuck, or not worth waiting for): its worker process is
+    stopped, Playwright marks it and goes on with the next test. The reporter records it as skipped
+    by the user, with the step it was stuck in."""
+    if job.get("status") != "running" or not job.get("_proc"):
+        raise ValueError("ไม่มีการรันที่กำลังทำงานอยู่")
+    cur = _current_test(job)
+    if not cur:
+        raise ValueError("ตอนนี้ไม่มี test ที่กำลังรัน (กำลังเริ่ม test ถัดไป) — ลองกดอีกครั้ง")
+    with open(os.path.join(job["run_dir"], "skip.json"), "w", encoding="utf-8") as fh:
+        json.dump({"id": cur.get("id"), "tc_id": cur.get("tc_id"), "at": time.time()}, fh)
+    killed = _kill_workers(job["_proc"])
+    if not killed:
+        raise ValueError("หา process ของ test ที่กำลังรันไม่พบ — ลองอีกครั้ง")
+    return {"tc_id": cur.get("tc_id"), "title": cur.get("title")}
+
+
+def _kill_workers(proc) -> int:
+    """Stop Playwright's worker process(es) of a run and their browsers; the runner itself goes on."""
+    import psutil
+    n = 0
+    try:
+        kids = psutil.Process(proc.pid).children(recursive=True)
+    except psutil.Error:
+        return 0
+    for k in kids:
+        try:
+            if "workerProcessEntry" not in " ".join(k.cmdline()):
+                continue
+            for c in k.children(recursive=True):
+                try:
+                    c.kill()
+                except psutil.Error:
+                    pass
+            k.kill()
+            n += 1
+        except psutil.Error:
+            continue
+    return n
+
+
+def pause_job(job: dict) -> None:
+    """Pause after the test that is running now finishes (the rest can be resumed later)."""
+    if job.get("status") != "running":
+        raise ValueError("ไม่มีการรันที่กำลังทำงานอยู่")
+    cur = _current_test(job)
+    with _LOCK:
+        job["pause_after"] = cur.get("id") if cur else None
+        job["pause_requested"] = True
+
+
+def cancel_pause(job: dict) -> None:
+    with _LOCK:
+        job.pop("pause_requested", None)
+        job.pop("pause_after", None)
+
+
+def _pause_point_reached(job: dict) -> bool:
+    tests = _read_raw_state(job).get("tests") or []
+    after = job.get("pause_after")
+    if after is None:          # asked between tests: stop as soon as the list is known
+        return bool(tests) and not any(t.get("status") == "running" for t in tests)
+    row = next((t for t in tests if t.get("id") == after), None)
+    return row is None or row.get("status") not in ("running", "pending")
+
+
+def _finish_pause(job: dict) -> bool:
+    """After a paused run's process has stopped: keep the finished tests, list the ones still to run.
+    False when nothing is left (the run is then simply done)."""
+    merged = read_state(job)
+    tests = merged.get("tests") or []
+    done = [t for t in tests if t.get("status") not in ("pending", "running")]
+    left = [{"tc_id": t.get("tc_id", ""), "title": t.get("title", ""), "file": t.get("file", ""),
+             "describe": t.get("describe", "")} for t in tests if t.get("status") in ("pending", "running")]
+    job.pop("pause_requested", None)
+    job.pop("paused_now", None)
+    if not left:
+        return False
+    for i, t in enumerate(done):
+        t["idx"] = i
+    part = job.get("part", 1)
+    try:   # this part's own state stays on disk; the next part writes a new state.json
+        os.replace(os.path.join(job["run_dir"], "state.json"), os.path.join(job["run_dir"], f"state_part{part}.json"))
+    except OSError:
+        pass
+    results = results_from_state({"tests": done})
+    with _LOCK:
+        job.update(status="paused", prev_tests=done, remaining=left, results=results,
+                   counts=summarize_run_results(results), verdict=None,
+                   note=f"หยุดชั่วคราว — รันแล้ว {len(done)} test เหลือ {len(left)} test",
+                   paused_at=datetime.now().isoformat(timespec="seconds"))
+    _save_paused(job)
+    return True
+
+
+def _save_paused(job: dict) -> None:
+    """Keep a paused run on disk so it can still be resumed after the backend restarts."""
+    keep = {k: v for k, v in job.items() if not k.startswith("_") and k != "cli"}
+    try:
+        with open(os.path.join(job["run_dir"], "paused.json"), "w", encoding="utf-8") as fh:
+            json.dump(keep, fh, ensure_ascii=False)
+    except OSError as e:
+        logger.warning("Could not keep paused run %s: %s", job.get("job_id"), e)
+
+
+def _load_paused(job_id: str) -> Optional[dict]:
+    tests_dir = PLAYWRIGHT_TESTS_DIR
+    path = os.path.join(_live_root(tests_dir), job_id, "paused.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            job = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if job.get("status") != "paused" or job.get("job_id") != job_id:
+        return None
+    job["run_dir"] = os.path.join(_live_root(tests_dir), job_id)
+    job["tests_dir"] = tests_dir
+    with _LOCK:
+        return _JOBS.setdefault(job_id, job)
+
+
+def latest_paused(project_id: str) -> Optional[dict]:
+    """The newest paused run of a project (from memory or disk), to offer "resume"."""
+    tests_dir = PLAYWRIGHT_TESTS_DIR
+    root = _live_root(tests_dir)
+    try:
+        ids = [d for d in os.listdir(root) if os.path.isfile(os.path.join(root, d, "paused.json"))]
+    except OSError:
+        ids = []
+    best = None
+    for jid in ids:
+        with _LOCK:
+            job = _JOBS.get(jid)
+        job = job or _load_paused(jid)
+        if job and job.get("status") == "paused" and job.get("project_id") == project_id:
+            if not best or (job.get("paused_at") or "") > (best.get("paused_at") or ""):
+                best = job
+    return best
+
+
+def resume_job(job: dict) -> dict:
+    """Run the tests a paused run has left, as the next part of the same run (same results and history)."""
+    if job.get("status") == "running":
+        raise ValueError("รอบนี้กำลังรันต่ออยู่แล้ว")
+    if job.get("status") != "paused" or not job.get("remaining"):
+        raise ValueError("รอบนี้รันครบแล้ว หรือไม่ได้พักไว้ — รันต่อไม่ได้")
+    cli = _playwright_cli(job["tests_dir"])
+    if not cli:
+        raise ValueError("ยังไม่ได้ติดตั้ง @playwright/test ใน backend/playwright_tests")
+    with _LOCK:
+        active = _JOBS.get(_ACTIVE["job_id"] or "")
+        if active and active["status"] == "running":
+            raise RuntimeError(active["job_id"])
+        try:   # Test Data may have been fixed meanwhile
+            from agent_test_data import write_test_data_file
+            write_test_data_file(job["project_id"], None)
+        except Exception as td_err:
+            logger.warning("Could not write test-data.json: %s", td_err)
+        _write_support_files(job["tests_dir"])
+        left = job["remaining"]
+        job.update(status="running", cli=cli, part=int(job.get("part", 1)) + 1, finished_at=None, note="",
+                   resumed_at=datetime.now().isoformat(timespec="seconds"))
+        for k in ("stop_requested", "timed_out", "pause_requested", "pause_after", "paused_now", "paused_at"):
+            job.pop(k, None)
+        _ACTIVE["job_id"] = job["job_id"]
+    try:
+        os.remove(os.path.join(job["run_dir"], "paused.json"))
+    except OSError:
+        pass
+    ids = sorted({r["tc_id"] for r in left if r.get("tc_id")})
+    titles = [r["title"] for r in left if not r.get("tc_id")]
+    _launch(job, _grep_for(ids, titles))
+    logger.info("Live run %s resumed (part %d, %d test(s) left)", job["job_id"], job["part"], len(left))
     return job
 
 
@@ -474,6 +741,7 @@ def get_job(job_id: str, project_id: str) -> Optional[dict]:
         return None
     with _LOCK:
         job = _JOBS.get(job_id)
+    job = job or _load_paused(job_id)
     if not job or job["project_id"] != canonical_pid:
         return None
     return job
@@ -498,7 +766,9 @@ def job_status(job: dict) -> dict:
     except OSError:
         frame_version = 0
     out = {k: job.get(k) for k in ("job_id", "project_id", "files", "status", "started_at", "finished_at",
-                                    "counts", "verdict", "note", "error", "results")}
+                                    "counts", "verdict", "note", "error", "results", "part", "paused_at")}
+    out["pause_requested"] = bool(job.get("pause_requested"))
+    out["remaining"] = len(job.get("remaining") or []) if job["status"] == "paused" else 0
     out["state"] = state
     out["frame_version"] = frame_version
     if job["status"] != "running":

@@ -5,6 +5,8 @@
   import { onMount, createEventDispatcher } from 'svelte';
   import { toast } from './toastStore.js';
   import { downloadWithAuth } from './authDownload.js';
+  import QAIcon from './QAIcon.svelte';
+  import { trapFocus, CAUSE_ICON } from './focusTrap.js';
 
   export let projectId;
   export let projectName = '';
@@ -20,6 +22,10 @@
   let exporting = '';
 
   const q = () => `project_id=${encodeURIComponent(projectId)}`;
+  // a paused run is continued by the window that runs tests (the parent opens it)
+  function resume(r) {
+    dispatch('resume', { jobId: r.job_id, files: r.files || [] });
+  }
   const fmtDate = (iso) => iso ? new Date(iso).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '-';
   const fmtDur = (a, b) => {
     if (!a || !b) return '-';
@@ -96,16 +102,16 @@
 <svelte:window on:keydown={onKey} />
 
 <div class="rh-backdrop" role="presentation" on:click|self={() => dispatch('close')}>
-  <div class="rh-modal" role="dialog" aria-modal="true" aria-label="ประวัติการรัน">
+  <div class="rh-modal" use:trapFocus role="dialog" aria-modal="true" aria-label="ประวัติการรัน">
     <header class="rh-head">
       {#if detail}
         <button type="button" class="rh-back" on:click={() => (detail = null)}>← ทุกรอบ</button>
         <strong>ผลการรัน {fmtDate(detail.started_at)}</strong>
       {:else}
-        <strong>🕘 ประวัติการรัน Phase 5</strong>
+        <strong class="rh-title-head"><QAIcon name="clock" size={16} /> ประวัติการรัน Phase 5</strong>
         <span class="rh-sub">{projectName} · เก็บไว้ทุกรอบที่รันจบ (ล่าสุดอยู่บน)</span>
       {/if}
-      <button type="button" class="rh-close" on:click={() => dispatch('close')} aria-label="ปิด">✕</button>
+      <button type="button" class="rh-close" on:click={() => dispatch('close')} aria-label="ปิด"><QAIcon name="close" size={15} /></button>
     </header>
 
     <div class="rh-body">
@@ -123,11 +129,17 @@
           <div class="rh-card"><span>% ผ่าน (ข้อที่ทดสอบได้)</span><b>{pct(c) ?? '-'}{pct(c) !== null ? '%' : ''}</b></div>
         </div>
         <div class="rh-meta">
-          <span>📁 {detail.files?.length || 0} ไฟล์</span>
-          <span>⏱ {fmtDur(detail.started_at, detail.finished_at)}</span>
-          {#if detail.started_by}<span>👤 {detail.started_by}</span>{/if}
+          <span class="rh-meta-item"><QAIcon name="folder" size={13} /> {detail.files?.length || 0} ไฟล์</span>
+          <span class="rh-meta-item"><QAIcon name="clock" size={13} /> {fmtDur(detail.started_at, detail.finished_at)}</span>
+          {#if detail.started_by}<span class="rh-meta-item"><QAIcon name="user" size={13} /> {detail.started_by}</span>{/if}
           {#if detail.only_ready}<span>◇ รันเฉพาะข้อที่ Test Data พร้อม</span>{/if}
-          {#if detail.status === 'stopped'}<span class="rh-stopped">⏹ หยุดก่อนจบ</span>{/if}
+          {#if detail.status === 'stopped'}<span class="rh-stopped"><QAIcon name="stop" size={12} /> หยุดก่อนจบ</span>{/if}
+          {#if detail.status === 'paused'}
+            {@const left = (detail.tests || []).filter(t => t.status === 'pending').length}
+            <span class="rh-stopped">⏸ พักไว้ — ยังรันไม่ครบ{left ? ` (เหลือ ${left} test)` : ''}</span>
+            <button type="button" class="rh-resume" on:click={() => resume(detail)}
+              title="รันข้อที่เหลือต่อ ผลรวมเป็นรอบเดียวกับที่รันไปแล้ว">▶ รันต่อจากที่พักไว้</button>
+          {/if}
           {#if previous}
             {@const pc = previous.tc_counts || {}}
             <span class="rh-delta" title="เทียบกับรอบก่อนหน้าที่รันไฟล์ชุดเดียวกัน ({fmtDate(previous.started_at)})">
@@ -136,7 +148,8 @@
             </span>
           {/if}
           <button type="button" class="rh-btn" on:click={() => exportExcel(detail.job_id)} disabled={!!exporting}>
-            {exporting ? '⏳ กำลังออกไฟล์...' : '📊 Test Case + ผลทดสอบ (Excel)'}
+            <QAIcon name={exporting ? 'refresh' : 'chart'} size={13} />
+            {exporting ? 'กำลังออกไฟล์...' : 'Test Case + ผลทดสอบ (Excel)'}
           </button>
         </div>
         <div class="rh-filters">
@@ -144,6 +157,7 @@
             <button type="button" class:active={filter === k} on:click={() => (filter = k)}>{label}</button>
           {/each}
         </div>
+        <div class="rh-table-wrap">
         <table class="rh-table">
           <thead><tr><th>Test Case</th><th>ผล</th><th>รายละเอียด</th><th>ไฟล์</th></tr></thead>
           <tbody>
@@ -152,7 +166,7 @@
               <tr>
                 <td><b>{t.tc_id || '-'}</b><div class="rh-title">{t.title.replace(/^[A-Z0-9]+-[A-Z0-9]+-\d+:?\s*/, '')}</div></td>
                 <td><span class="rh-pill {st[1]}">{st[0]}</span>
-                  {#if t.cause && t.status === 'failed'}<div class="rh-who {t.cause.who}">{t.cause.icon} {t.cause.label}</div>{/if}</td>
+                  {#if t.cause && t.status === 'failed'}<div class="rh-who {t.cause.who}"><QAIcon name={CAUSE_ICON[t.cause.who] || 'help'} size={12} /> {t.cause.label}</div>{/if}</td>
                 <td class="rh-why">
                   {#if t.status === 'failed'}
                     {(t.notes || []).find(n => n.type === 'fail')?.text?.replace(/^(KNOWN DEFECT|NEEDS CONFIRMATION):\s*/, '') || (t.error?.message || '').split('\n')[0]}
@@ -167,17 +181,28 @@
             {/each}
           </tbody>
         </table>
+        </div>
       {:else if !runs.length}
         <div class="rh-empty">ยังไม่มีประวัติ — รอบที่รันจบใน Phase 5 จะถูกเก็บไว้ที่นี่</div>
       {:else}
+        <div class="rh-table-wrap">
         <table class="rh-table rh-runs">
           <thead><tr><th>วันเวลา</th><th>ไฟล์</th><th>ผ่าน</th><th>ไม่ผ่าน</th><th>Blocked</th><th>% ผ่าน</th><th>ใช้เวลา</th><th></th></tr></thead>
           <tbody>
             {#each runs as r}
               {@const c = r.tc_counts || {}}
               <tr class="rh-row" on:click={() => openRun(r.job_id)}>
-                <td>{fmtDate(r.started_at)}{#if r.status === 'stopped'}<span class="rh-stopped"> ⏹</span>{/if}
-                  {#if r.started_by}<div class="rh-title">{r.started_by}</div>{/if}</td>
+                <td>
+                  <button
+                    type="button"
+                    class="rh-row-btn"
+                    on:click|stopPropagation={() => openRun(r.job_id)}
+                    aria-label="เปิดดูผลการรันเมื่อ {fmtDate(r.started_at)}"
+                  >
+                    {fmtDate(r.started_at)}{#if r.status === 'stopped'}<span class="rh-stopped"> <QAIcon name="stop" size={11} /></span>{/if}{#if r.status === 'paused'}<span class="rh-stopped" title="พักไว้ ยังรันไม่ครบ"> ⏸</span>{/if}
+                    {#if r.started_by}<div class="rh-title">{r.started_by}</div>{/if}
+                  </button>
+                </td>
                 <td title={(r.files || []).map(short).join('\n')}>{(r.files || []).length === 1 ? short(r.files[0]) : `${(r.files || []).length} ไฟล์`}
                   <div class="rh-title">{c.total || 0} Test Case</div></td>
                 <td class="num ok">{c.passed || 0}</td>
@@ -185,57 +210,67 @@
                 <td class="num warn">{c.blocked || 0}</td>
                 <td class="num">{pct(c) ?? '-'}{pct(c) !== null ? '%' : ''}</td>
                 <td>{fmtDur(r.started_at, r.finished_at)}</td>
-                <td><button type="button" class="rh-link" on:click|stopPropagation={() => exportExcel(r.job_id)} disabled={!!exporting}
-                  title="ออกเอกสาร Test Case พร้อมผลของรอบนี้">{exporting === r.job_id ? '⏳' : '📊 Excel'}</button></td>
+                <td>{#if r.status === 'paused'}<button type="button" class="rh-resume sm" on:click|stopPropagation={() => resume(r)}
+                  title="รันข้อที่เหลือของรอบนี้ต่อ">▶ รันต่อ</button>{/if}
+                  <button type="button" class="rh-link" on:click|stopPropagation={() => exportExcel(r.job_id)} disabled={!!exporting}
+                  title="ออกเอกสาร Test Case พร้อมผลของรอบนี้"><QAIcon name={exporting === r.job_id ? 'refresh' : 'chart'} size={12} /> {exporting === r.job_id ? '...' : 'Excel'}</button></td>
               </tr>
             {/each}
           </tbody>
         </table>
+        </div>
       {/if}
     </div>
   </div>
 </div>
 
 <style>
-  .rh-backdrop { position: fixed; inset: 0; z-index: 1300; background: rgba(2, 6, 23, 0.72); display: flex; align-items: center; justify-content: center; padding: 24px; }
-  .rh-modal { width: min(1100px, 100%); max-height: 88vh; display: flex; flex-direction: column; background: #0b1220; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 14px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5); }
-  .rh-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); }
-  .rh-sub { color: #94a3b8; font-size: 12.5px; }
-  .rh-close { margin-left: auto; background: none; border: 1px solid rgba(148, 163, 184, 0.3); color: #cbd5e1; border-radius: 8px; width: 32px; height: 32px; cursor: pointer; }
-  .rh-back { background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(129, 140, 248, 0.4); color: #c7d2fe; border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+  .rh-backdrop { position: fixed; inset: 0; z-index: calc(var(--z-modal, 10000) + 10); background: rgba(5, 5, 5, 0.78); backdrop-filter: blur(8px); display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .rh-modal { width: min(1100px, 100%); max-height: 88vh; display: flex; flex-direction: column; background: #0a0b12; color: var(--text-main, #f8fafc); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: var(--radius-lg, 20px); box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
+  .rh-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+  .rh-title-head { display: inline-flex; align-items: center; gap: 7px; }
+  .rh-sub { color: var(--text-muted, #94a3b8); font-size: 12.5px; }
+  .rh-close { margin-left: auto; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.14); color: #cbd5e1; border-radius: var(--radius-sm, 8px); width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .rh-back { background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(129, 140, 248, 0.4); color: #c7d2fe; border-radius: var(--radius-sm, 8px); padding: 5px 10px; cursor: pointer; }
   .rh-body { overflow: auto; padding: 14px 18px 18px; }
-  .rh-empty { padding: 40px; text-align: center; color: #94a3b8; }
+  .rh-empty { padding: 40px; text-align: center; color: var(--text-muted, #94a3b8); }
   .rh-error { color: #fca5a5; }
   .rh-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
-  .rh-card { background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
-  .rh-card span { font-size: 12px; color: #94a3b8; }
-  .rh-card b { font-size: 22px; }
+  .rh-card { background: #12141c; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-md, 12px); padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .rh-card span { font-size: 12px; color: var(--text-muted, #94a3b8); }
+  .rh-card b { font-size: 22px; font-family: var(--font-en, 'Outfit', sans-serif); font-variant-numeric: tabular-nums; }
   .rh-card.ok b { color: #4ade80; } .rh-card.bad b { color: #f87171; } .rh-card.warn b { color: #fbbf24; }
   .rh-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 12.5px; color: #cbd5e1; margin-bottom: 10px; }
+  .rh-meta-item { display: inline-flex; align-items: center; gap: 5px; }
   .rh-delta { color: #a5b4fc; }
-  .rh-stopped { color: #fbbf24; }
-  .rh-btn { margin-left: auto; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(74, 222, 128, 0.4); color: #bbf7d0; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
-  .rh-filters { display: flex; gap: 6px; margin-bottom: 8px; }
-  .rh-filters button { background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(148, 163, 184, 0.2); color: #cbd5e1; border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; }
+  .rh-stopped { color: #fbbf24; display: inline-flex; align-items: center; gap: 4px; }
+  .rh-btn { margin-left: auto; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(74, 222, 128, 0.4); color: #bbf7d0; border-radius: var(--radius-sm, 8px); padding: 6px 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+  .rh-filters { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+  .rh-filters button { background: #12141c; border: 1px solid rgba(255, 255, 255, 0.1); color: #cbd5e1; border-radius: 20px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; }
   .rh-filters button.active { background: rgba(99, 102, 241, 0.25); border-color: rgba(129, 140, 248, 0.6); color: #e0e7ff; }
+  .rh-table-wrap { overflow-x: auto; min-width: 0; width: 100%; }
   .rh-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  .rh-table th { text-align: left; color: #94a3b8; font-weight: 600; padding: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.2); position: sticky; top: -14px; background: #0b1220; }
-  .rh-table td { padding: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); vertical-align: top; }
+  .rh-table th { text-align: left; color: var(--text-muted, #94a3b8); font-weight: 600; padding: 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.1); position: sticky; top: 0; background: #0a0b12; }
+  .rh-table td { padding: 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); vertical-align: top; }
   .rh-row { cursor: pointer; }
-  .rh-row:hover td { background: rgba(99, 102, 241, 0.08); }
-  .rh-title { color: #94a3b8; font-size: 12px; margin-top: 2px; }
+  .rh-row:hover td, .rh-row:focus-within td { background: rgba(99, 102, 241, 0.1); }
+  .rh-row-btn { background: none; border: none; color: inherit; font: inherit; text-align: left; padding: 0; cursor: pointer; width: 100%; border-radius: 4px; }
+  .rh-row-btn:focus-visible { outline: 2px solid var(--primary, #6366f1); outline-offset: 2px; }
+  .rh-title { color: var(--text-muted, #94a3b8); font-size: 12px; margin-top: 2px; }
   .rh-why { max-width: 460px; color: #cbd5e1; font-size: 12.5px; overflow-wrap: anywhere; }
-  .rh-file { color: #94a3b8; font-size: 12px; overflow-wrap: anywhere; max-width: 200px; }
-  .num { text-align: center; font-weight: 700; }
+  .rh-file { color: var(--text-muted, #94a3b8); font-size: 12px; overflow-wrap: anywhere; max-width: 200px; }
+  .num { text-align: center; font-weight: 700; font-family: var(--font-en, 'Outfit', sans-serif); font-variant-numeric: tabular-nums; }
   .num.ok { color: #4ade80; } .num.bad { color: #f87171; } .num.warn { color: #fbbf24; }
-  .rh-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .rh-pill { display: inline-block; padding: 2px 8px; border-radius: 20px; font-size: 12px; font-weight: 600; font-family: var(--font-en, 'Outfit', sans-serif); white-space: nowrap; }
   .rh-pill.ok { background: rgba(34, 197, 94, 0.18); color: #86efac; }
   .rh-pill.bad { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
   .rh-pill.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
   .rh-pill.nodata { background: rgba(99, 102, 241, 0.18); color: #c7d2fe; }
   .rh-pill.dim { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
-  .rh-who { font-size: 11.5px; margin-top: 4px; white-space: nowrap; color: #cbd5e1; }
+  .rh-who { font-size: 11.5px; margin-top: 4px; white-space: nowrap; color: #cbd5e1; display: inline-flex; align-items: center; gap: 4px; }
   .rh-who.system { color: #fda4af; } .rh-who.script { color: #c4b5fd; } .rh-who.environment { color: #67e8f9; } .rh-who.data { color: #fcd34d; } .rh-who.spec { color: #fdba74; }
-  .rh-link { background: none; border: 1px solid rgba(74, 222, 128, 0.35); color: #bbf7d0; border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+  .rh-link { background: none; border: 1px solid rgba(74, 222, 128, 0.35); color: #bbf7d0; border-radius: var(--radius-sm, 8px); padding: 3px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
   @media (max-width: 760px) { .rh-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .rh-resume { margin-left: 8px; background: #4f46e5; border: 1px solid #6366f1; color: #fff; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+  .rh-resume.sm { margin: 0 6px 0 0; padding: 2px 8px; }
 </style>

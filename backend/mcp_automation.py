@@ -80,8 +80,10 @@ def _caller_key(ctx: Optional[Context]) -> str:
         key = str(headers.get("x-api-key") or "").strip()
         if auth.lower().startswith("bearer "):
             key = key or auth.split(" ", 1)[1].strip()
-        if key:
-            return key
+        return key
+    # No HTTP request = local stdio server started by the user's own AI client: its env key is theirs.
+    # Over SSE/HTTP the key must come with each request, never from the server's env (anyone who can
+    # reach the port would act as the server owner).
     return os.environ.get("SPECTRA_API_KEY", "").strip()
 
 
@@ -195,7 +197,7 @@ def _summarize_job(job: dict, include_passed=False) -> dict:
     rows = [_compact_test(t) for t in tests
             if include_passed or t.get("status") not in ("passed", "flaky", "pending", "running")]
     return {
-        "job_id": job.get("job_id"), "status": job.get("status"), "verdict": job.get("verdict"),
+        "job_id": job.get("job_id"), "run_status": job.get("status"), "verdict": job.get("verdict"),
         "files": [f.split("/")[-1] for f in job.get("files") or []],
         "progress": f"{sum(v for k, v in counts.items() if k not in ('pending', 'running'))}/{len(tests)}",
         "counts": counts, "failed_by_cause": causes,
@@ -436,7 +438,7 @@ def register(mcp, resolve_project=None):
             if not tests:
                 raise AutomationError(f"ไม่พบ {tc_id} ในการรันนี้")
             t = tests[-1]
-            out = [_out({"status": "SUCCESS", **_compact_test(t, detail=True)})]
+            out = [_out({**_compact_test(t, detail=True), "status": "SUCCESS", "test_status": t.get("status")})]
             err_step = (t.get("error") or {}).get("step")
             img = next((s.get("image") for s in t.get("steps") or [] if s.get("n") == err_step and s.get("image")), None) \
                 or t.get("screenshot")

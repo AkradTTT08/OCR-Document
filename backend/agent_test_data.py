@@ -366,17 +366,80 @@ def delete_test_file(project_id: str, name: str) -> bool:
     return False
 
 
+_SPEC_TEST_RE = re.compile(r"""^\s*test(?:\.\w+)?\s*\(\s*(['"`])\s*([A-Za-z0-9][A-Za-z0-9._-]*?-\d+[A-Za-z]?)\s*:""", re.M)
+_SCRIPT_USE_CACHE: dict = {}
+
+
+def _norm_key(k) -> str:
+    """Same key matching as td() in spectra_auth.ts: case, spaces, dots, dashes and slashes ignored."""
+    return re.sub(r"[\s._/-]+", "", str(k)).lower()
+
+
+def script_data_use(project_id: str) -> dict:
+    """{tc_id: {file, uses_td}} from the project's spec files: whether a test reads its values from
+    Test Data (td(...)) or finds real data on the system by itself while it runs."""
+    pid = _canonical(project_id)
+    try:
+        folder = project_tests_dir(pid)
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".spec.ts"))
+    except (OSError, ValueError):
+        return {}
+    sig = tuple((n, os.path.getmtime(os.path.join(folder, n))) for n in names)
+    hit = _SCRIPT_USE_CACHE.get(pid)
+    if hit and hit[0] == sig:
+        return hit[1]
+    out = {}
+    for n in names:
+        try:
+            with open(os.path.join(folder, n), encoding="utf-8", errors="replace") as fh:
+                code = fh.read()
+        except OSError:
+            continue
+        starts = list(_SPEC_TEST_RE.finditer(code))
+        for i, m in enumerate(starts):
+            body = code[m.start(): starts[i + 1].start() if i + 1 < len(starts) else len(code)]
+            tc_id = m.group(2)
+            calls = re.findall(r"""\btd(?:File)?\s*\(\s*['"`]([^'"`]+)['"`]\s*,\s*['"`]([^'"`]+)['"`]""", body)
+            keys = sorted({k for who, k in calls if who == tc_id})
+            out[tc_id] = {"file": n, "uses_td": bool(keys), "td_keys": keys}
+    _SCRIPT_USE_CACHE[pid] = (sig, out)
+    return out
+
+
 def readiness_for_project(project_id: str, cases: Optional[list] = None) -> dict:
     pid = _canonical(project_id)
     cases = cases if cases is not None else load_test_cases(pid)
     overrides = load_overrides(pid)
     files = {f["name"] for f in list_test_files(pid)}
+    scripts = script_data_use(pid)
     out, counts = {}, Counter()
     for tc in cases:
         tc_id = str(tc.get("tc_id") or "")
         if not tc_id:
             continue
         r = effective_readiness(tc, overrides.get(tc_id), files)
+        use = scripts.get(tc_id)
+        r["script"] = use
+        # The document's sample values do not matter when the script does not read them: it looks
+        # up a real record on the system while it runs (e.g. the first Draft in the list).
+        # a key the script reads that Test Data does not have fails the run for sure, whoever set the status
+        if r["status"] in ("needs_data", "ready") and use and (r["source"] == "auto" or use.get("td_keys")):
+            data = parse_test_data(tc.get("test_data"))
+            have = {_norm_key(k) for k in data}
+            missing = [k for k in use.get("td_keys") or [] if _norm_key(k) not in have]
+            read = {_norm_key(k) for k in use.get("td_keys") or []}
+            needed = [k for k in data if _is_ident_key(k, data[k]) and _norm_key(k) in read]
+            if missing:
+                r.update({"status": "needs_data", "need_keys": needed + missing,
+                          "reason": f"สคริปต์ต้องใช้ค่า {', '.join(missing)} จาก Test Data แต่ยังไม่มี — ต้องเป็นค่าที่มีจริงในระบบ"})
+            elif r["source"] != "auto":
+                pass   # a person or a run confirmed this data: keep their status
+            elif needed and r["status"] == "needs_data":
+                r.update({"need_keys": needed,
+                          "reason": f"สคริปต์ใช้ค่าจาก Test Data ต้องเป็นค่าที่มีจริงในระบบ: {', '.join(needed)}"})
+            elif r["status"] == "needs_data":
+                r.update({"status": "ready", "source": "script",
+                          "reason": f"สคริปต์หาข้อมูลจริงในระบบเองตอนรัน ไม่ได้ใช้ค่าตัวอย่างในเอกสาร ({use['file']})"})
         r["files"] = referenced_files(tc)
         out[tc_id] = r
         if tc.get("selected", True):
@@ -1061,6 +1124,9 @@ def save_menu_rules(project_id: str, menu: str, rules) -> list:
     return rules
 
 
+_VARIANT_SUFFIX_RE = re.compile(r"[\s_-]*(ใหม่|เดิม|อื่น|ที่\s*\d+|new|old|other|\d+)$", re.I)
+
+
 def suggestions_for_project(project_id: str, cases: Optional[list] = None) -> dict:
     """{tc_id: {menu, row, values: {key: real value}, old: {key: document value}}} for cases that
     need real data and have a probed menu with matching columns. Values come from one row."""
@@ -1075,7 +1141,7 @@ def suggestions_for_project(project_id: str, cases: Optional[list] = None) -> di
         if ready.get(tc_id, {}).get("status") != "needs_data":
             continue
         data = parse_test_data(tc.get("test_data"))
-        keys = [k for k in data if _is_ident_key(k, data[k])]
+        keys = ready.get(tc_id, {}).get("need_keys") or [k for k in data if _is_ident_key(k, data[k])]
         if not keys:
             continue
         # The case's own menu first; cross-menu cases (E2E, common) may find their data elsewhere
@@ -1091,20 +1157,50 @@ def suggestions_for_project(project_id: str, cases: Optional[list] = None) -> di
             if not wanted or (best and len(wanted) <= len(best[1])):
                 continue
             rules = pool.get("rules") or []
-            row_idx = next((i for i, r in enumerate(pool["rows"])
-                            if row_passes(r, rules) and all(looks_like_identifier(r.get(c)) for c in wanted.values())), None)
-            if row_idx is not None:
-                best = (pool, wanted, row_idx)
+            idxs = [i for i, r in enumerate(pool["rows"])
+                    if row_passes(r, rules) and all(looks_like_identifier(r.get(c)) for c in wanted.values())]
+            if idxs:
+                best = (pool, wanted, idxs)
             if best and len(best[1]) == len(keys):
                 break
         if not best:
             continue
-        pool, wanted, row_idx = best
-        row = pool["rows"][row_idx]
-        out[tc_id] = {"menu": pool["menu"], "row": row_idx + 1,
-                      "values": {k: str(row[c]).strip() for k, c in wanted.items()},
-                      "columns": wanted, "old": {k: data[k] for k in wanted},
-                      "missing": [k for k in keys if k not in wanted],
+        pool, wanted, idxs = best
+        # "RCN ใหม่" / "RCN เดิม": the same column as "RCN", but it must be another real value
+        variants = {}
+        for k in keys:
+            base = _VARIANT_SUFFIX_RE.sub("", k).strip()
+            if k not in wanted and base and base != k:
+                c = wanted.get(next((w for w in wanted if _norm_key(w) == _norm_key(base)), ""), "") \
+                    or match_column(base, pool["columns"])
+                if c:
+                    variants[k] = c
+        cands, seen = [], set()
+        for i in idxs:   # other real rows to try when the first one does not work in a run
+            vals = {k: str(pool["rows"][i][c]).strip() for k, c in wanted.items()}
+            for k, c in variants.items():
+                used = {v for w, v in vals.items() if wanted.get(w) == c or variants.get(w) == c}
+                other = next((str(r.get(c)).strip() for j, r in enumerate(pool["rows"])
+                              if j in idxs and looks_like_identifier(r.get(c))
+                              and str(r.get(c)).strip() not in used), None)
+                if other:
+                    vals[k] = other
+            key = tuple(sorted(vals.items()))
+            if key not in seen:
+                seen.add(key)
+                cands.append({"row": i + 1, "values": vals})
+            if len(cands) >= 3:
+                break
+        values = cands[0]["values"]
+        missing = [k for k in keys if k not in values]
+        note = ""
+        if any(k in variants for k in missing):
+            note = "ข้อมูลที่สำรวจจากเมนูนี้มีค่าเดียว ไม่มีค่าอื่นให้ใช้เป็น " + ", ".join(k for k in missing if k in variants)
+        out[tc_id] = {"menu": pool["menu"], "row": cands[0]["row"], "candidates": cands,
+                      "values": values, "columns": {**wanted, **{k: c for k, c in variants.items() if k in values}},
+                      "old": {k: data.get(k, "") for k in values},
+                      "missing": missing, "missing_note": note,
+                      "changes": any(data.get(k, "") != v for k, v in values.items()),
                       "rules": describe_rules(pool.get("rules") or [])}
     return out
 
@@ -1122,6 +1218,8 @@ def apply_suggestions(project_id: str, tc_ids: list, updated_by: str = "") -> li
             continue
         s = sugg[tc_id]
         data = parse_test_data(tc.get("test_data"))
+        if s.get("missing") and not s.get("changes"):
+            continue   # nothing new to put in and a value is still missing: leave it as it is
         data.update(s["values"])
         new_text = format_test_data(data)
         ok, _ = update_project_test_case(pid, tc.get("id") or tc_id, {"test_data": new_text})
@@ -1129,9 +1227,10 @@ def apply_suggestions(project_id: str, tc_ids: list, updated_by: str = "") -> li
             continue
         tc["test_data"] = new_text
         old = ", ".join(f"{k}={v}" for k, v in s["old"].items())
-        set_readiness(pid, [tc_id], "ready", note=f"ข้อมูลจริงจากเมนู {s['menu']} แถว {s['row']} (เดิม {old})",
-                      updated_by=updated_by, source="probe", cases=cases)
-        applied.append({"tc_id": tc_id, "test_data": new_text})
+        if not s.get("missing"):   # ready only when every value the script reads is filled in
+            set_readiness(pid, [tc_id], "ready", note=f"ข้อมูลจริงจากเมนู {s['menu']} แถว {s['row']} (เดิม {old})",
+                          updated_by=updated_by, source="probe", cases=cases)
+        applied.append({"tc_id": tc_id, "test_data": new_text, "missing": s.get("missing") or []})
     return applied
 
 

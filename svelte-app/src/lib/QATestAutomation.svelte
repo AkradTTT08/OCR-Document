@@ -1,7 +1,7 @@
 <script>
   import { onMount, onDestroy, createEventDispatcher } from 'svelte';
   import { slide } from 'svelte/transition';
-  import { toast } from './toastStore.js';
+  import { toast, customConfirm } from './toastStore.js';
   import { downloadWithAuth } from './authDownload.js';
   import { authAllowedMenus, authRole, isMenuAllowedForUser } from './authStore.js';
   import { selectedProjectStore, qaRefinementFeedback } from './qaHistoryStore.js';
@@ -12,6 +12,8 @@
   import McpConnectModal from './McpConnectModal.svelte';
   import LoadingModal, { createLoadingTracker } from './LoadingModal.svelte';
   import TestDataPrepPanel from './TestDataPrepPanel.svelte';
+  import QAIcon from './QAIcon.svelte';
+  import McpLogo from './McpLogo.svelte';
   import { QA_AGENT_BY_VIEW } from './qaAgentsCatalog.js';
 
   const qaAgent = QA_AGENT_BY_VIEW.qa_automate;
@@ -51,10 +53,10 @@
   let onlyReady = true;
   let readinessBusyId = '';
   const READY_META = {
-    ready: { icon: '🟢', label: 'พร้อมรัน' },
-    needs_data: { icon: '🟡', label: 'ต้องหาข้อมูลจริง' },
-    needs_file: { icon: '🟠', label: 'ต้องเตรียมไฟล์' },
-    needs_account: { icon: '🔴', label: 'ต้องมีบัญชี/สิทธิ์อื่น' }
+    ready: { label: 'พร้อมรัน' },
+    needs_data: { label: 'ต้องหาข้อมูลจริง' },
+    needs_file: { label: 'ต้องเตรียมไฟล์' },
+    needs_account: { label: 'ต้องมีบัญชี/สิทธิ์อื่น' }
   };
   let showAddTcModal = false;
   let newTcForm = {
@@ -100,9 +102,64 @@
 
   // Phase 5: Execution, Self-Healing & Business/Flow Accuracy Evaluation state
   let activePhase = 1; // 1 | 2 | 3 | 4 | 5 | 'all'
+  let phase3Workflow = 'studio'; // 'studio' | 'express'
+  let tcToolsOpen = false;
+  const PHASE_KEYS = [1, 2, 3, 4, 5, 'all'];
+
+  function handleStepperKeydown(event, currentKey) {
+    const idx = PHASE_KEYS.indexOf(currentKey);
+    if (idx === -1) return;
+    let nextIdx = -1;
+    if (event.key === 'ArrowRight') nextIdx = (idx + 1) % PHASE_KEYS.length;
+    else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + PHASE_KEYS.length) % PHASE_KEYS.length;
+    else if (event.key === 'Home') nextIdx = 0;
+    else if (event.key === 'End') nextIdx = PHASE_KEYS.length - 1;
+    if (nextIdx === -1) return;
+    event.preventDefault();
+    const nextKey = PHASE_KEYS[nextIdx];
+    activePhase = nextKey;
+    const btn = document.getElementById(`qa-phase-tab-${nextKey}`);
+    if (btn) btn.focus();
+  }
+
+  function markSuitesClean(suites) {
+    (suites || []).forEach((s) => {
+      if (s) s._savedCode = s.code;
+    });
+  }
+
+  function isSuiteItemDirty(s) {
+    return Boolean(s && s._savedCode !== undefined && s.code !== s._savedCode);
+  }
+
+  $: isSuiteDirty = isSuiteItemDirty(selectedTestSuite);
+
+  function handleCodeEditorKeydown(event) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      saveEditedSuiteCode();
+    }
+  }
   let isRunningTest = false;
   $: suiteTotalTc = new Set((generateResult?.suites || []).flatMap(s => s.covered_test_cases || [])).size;
   let liveRun = null;
+  // a Phase 5 run paused part way: offered as "resume" (the backend keeps it, even across restarts)
+  let pausedRun = null;
+  async function loadPausedRun(pid) {
+    if (!pid) { pausedRun = null; return; }
+    try {
+      const res = await fetch(`/api/agent/live-run/paused?project_id=${encodeURIComponent(pid)}`);
+      pausedRun = res.ok ? ((await res.json()).paused || null) : null;
+    } catch { pausedRun = null; }
+  }
+  $: pausedPid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+  $: loadPausedRun(pausedPid);
+  function resumePausedRun() {
+    if (!pausedRun) return;
+    isRunningTest = true;
+    liveRun = { files: pausedRun.files || [], allFiles: false, onlyReady, resumeJobId: pausedRun.job_id,
+      title: `รันต่อจากที่พักไว้ (เหลือ ${pausedRun.remaining} test)` };
+  }
   let showMcpConnect = false;
   let showRunHistory = false;   // { files, allFiles, title } while the live run modal is open
   let runTestSuccess = null;
@@ -464,13 +521,56 @@
       const data = await res.json();
       if (!res.ok || !data.applied?.length) { toast(data.error || 'ใช้ข้อมูลไม่สำเร็จ', 'error'); return; }
       await onDataPrepChanged({ detail: { testCasesChanged: true } });
-      toast(`${tc.tc_id}: ใช้ข้อมูลจริงแล้ว`, 'success');
+      const miss = data.applied[0].missing || [];
+      if (miss.length) toast(`${tc.tc_id}: ใส่ข้อมูลจริงแล้ว แต่ยังขาด ${miss.join(', ')} — สถานะจึงยังเป็นต้องหาข้อมูลจริง`, 'warning');
+      else toast(`${tc.tc_id}: ใช้ข้อมูลจริงแล้ว`, 'success');
     } catch {
       toast('เชื่อมต่อ backend ไม่ได้', 'error');
     } finally {
       readinessBusyId = '';
     }
   }
+
+  // "Find real data and run until it passes": the backend puts real values in, runs each case and
+  // tries the next real row when the data was the problem (agent_data_verify.py).
+  let verifyJob = null;
+  let verifyTimer = null;
+  const VERIFY_STATE = {
+    pending: ['clock', 'รอคิว'], trying: ['play', 'กำลังลองรัน'], ok: ['checkCircle', 'ข้อมูลใช้ได้'],
+    failed: ['xCircle', 'ยังไม่ผ่าน'], no_candidate: ['inbox', 'ไม่มีข้อมูลให้ลอง'], error: ['alert', 'ผิดพลาด']
+  };
+  async function startVerify() {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid) return;
+    try {
+      const res = await fetch('/api/agent/test-data/verify', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_id: pid })
+      });
+      const data = await res.json();
+      if (!res.ok) { toast(data.error || 'เริ่มตรวจข้อมูลไม่สำเร็จ', 'error'); return; }
+      verifyJob = data;
+      toast('เริ่มหาข้อมูลจริงและรันยืนยันแล้ว — ระหว่างนี้อย่ากดรันอื่น (บัญชีทดสอบ login ได้ทีละที่)', 'info');
+      pollVerify(pid);
+    } catch {
+      toast('เชื่อมต่อ backend ไม่ได้', 'error');
+    }
+  }
+  function pollVerify(pid) {
+    clearTimeout(verifyTimer);
+    verifyTimer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/agent/test-data/verify/${verifyJob.job_id}?project_id=${encodeURIComponent(pid)}`);
+        if (res.ok) verifyJob = await res.json();
+      } catch { /* keep polling */ }
+      if (verifyJob?.status === 'running') pollVerify(pid);
+      else {
+        const ok = (verifyJob?.cases || []).filter(c => c.state === 'ok').length;
+        toast(`ตรวจข้อมูลเสร็จ: ใช้ได้ ${ok}/${verifyJob?.cases?.length || 0} ข้อ`, ok ? 'success' : 'warning');
+        loadProjectTestCases(pid, false);
+      }
+    }, 4000);
+  }
+  onDestroy(() => clearTimeout(verifyTimer));
 
   async function onDataPrepChanged(e) {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
@@ -562,6 +662,13 @@
   async function deleteTestCaseItem(tc) {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
     if (!pid || !tc) return;
+    const ok = await customConfirm(`ต้องการลบ Test Case ${tc.tc_id} ออกจากรายการหรือไม่?`, {
+      title: 'ยืนยันการลบ Test Case',
+      detail: 'หากต้องการข้ามเฉพาะการรันรอบนี้ สามารถเอาเครื่องหมายถูกหน้าข้อออกแทนการลบได้',
+      confirmText: 'ลบ Test Case',
+      variant: 'danger'
+    });
+    if (!ok) return;
     const tcKey = tc.id || tc.tc_id;
     try {
       const res = await fetch(`/api/agent/project-testcases/${encodeURIComponent(tcKey)}?project_id=${encodeURIComponent(pid)}`, {
@@ -737,7 +844,7 @@
   let pipelinePollTimer = null;
   let pipelinePollPid = null;
 
-  const PIPELINE_ICONS = { pending: '○', running: '⏳', done: '✅', skipped: '⏭️', failed: '❌' };
+  const PIPELINE_ICONS = { pending: 'circle', running: 'clock', done: 'checkCircle', skipped: 'skipForward', failed: 'xCircle' };
 
   function stopPipelinePolling() {
     if (pipelinePollTimer) clearTimeout(pipelinePollTimer);
@@ -779,6 +886,7 @@
     }
     if (data.test_script) {
       generateResult = data.test_script;
+      markSuitesClean(generateResult.suites);
       if (generateResult.suites && generateResult.suites.length > 0) {
         selectedTestSuite = generateResult.suites[0];
       }
@@ -832,7 +940,10 @@
       if (data?.job) {
         pipelineJob = data.job;
         // a job still running when the page opened: follow it and show its result at the end
-        if (data.job.status === 'running') pollPipelineJob(pid, data.job.job_id, true);
+        if (data.job.status === 'running') {
+          phase3Workflow = 'express';
+          pollPipelineJob(pid, data.job.job_id, true);
+        }
       }
     } catch (e) {
       console.error('Failed to read pipeline status', e);
@@ -925,7 +1036,12 @@
   async function forgetTestAccount() {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
     if (!pid || !savedAccount) return;
-    if (!window.confirm(`ลบบัญชีทดสอบที่บันทึกไว้ของ ${savedAccount.site} ?`)) return;
+    const ok = await customConfirm(`ต้องการลบบัญชีทดสอบที่บันทึกไว้ของ ${savedAccount.site} หรือไม่?`, {
+      title: 'ยืนยันการลบบัญชีทดสอบ',
+      confirmText: 'ลบบัญชี',
+      variant: 'danger'
+    });
+    if (!ok) return;
     const url = exploreUrl || projectDefaultUrl || '';
     const res = await fetch(`/api/agent/test-account?project_id=${encodeURIComponent(pid)}&url=${encodeURIComponent(url)}`, { method: 'DELETE' });
     if (res.ok) {
@@ -993,7 +1109,8 @@
   $: pipelineAccountCheck = checkTestAccount(testAccountStatus, exploreUrl);
   $: pipelineBlocked = pipelineUrlCheck.level === 'error' || (pipelineLoginCheck.level === 'warn' && !!(exploreUsername || explorePassword));
 
-  const CHECK_ICONS = { ok: '✅', warn: '⚠️', error: '⛔', muted: '–' };
+  const CHECK_ICONS = { ok: 'checkCircle', warn: 'alert', error: 'xCircle', muted: 'circle' };
+  $: isEngineBusy = Boolean(isExploring || isRunningTest || isRunningAutonomous || verifyJob?.status === 'running');
 
   async function runAutonomousPipeline() {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
@@ -1005,7 +1122,15 @@
     if (!testAccountStatus) await loadTestAccountStatus();
     const accountCheck = checkTestAccount(testAccountStatus, exploreUrl);
     const warnings = [pipelineUrlCheck, pipelineLoginCheck, accountCheck].filter(c => c.level === 'warn').map(c => '• ' + c.text);
-    if (warnings.length && !window.confirm(`เริ่ม 1-Click ทั้งที่ยังมีเรื่องต้องรู้:\n\n${warnings.join('\n')}\n\nเริ่มต่อเลยไหม?`)) return;
+    if (warnings.length) {
+      const ok = await customConfirm('ยังมีข้อควรระวังก่อนเริ่ม 1-Click ต้องการเริ่มทำงานต่อเลยหรือไม่?', {
+        title: 'ตรวจสอบข้อมูลก่อนเริ่ม 1-Click',
+        detail: warnings.join('\n'),
+        confirmText: 'เริ่มต่อเลย',
+        variant: 'warning'
+      });
+      if (!ok) return;
+    }
     isRunningAutonomous = true;
     try {
       const res = await fetch('/api/agent/autonomous-pipeline', {
@@ -1339,6 +1464,7 @@
         from_disk: true,
         message: `สคริปต์ชุดล่าสุดที่บันทึกไว้ ${data.files} ไฟล์ (${data.total_generated} test)`
       };
+      markSuitesClean(generateResult.suites);
       if (!selectedTestSuite) selectedTestSuite = data.suites[0];
     } catch { /* keep the empty state */ }
   }
@@ -1384,6 +1510,7 @@
           };
         }
         if (generateResult.suites && generateResult.suites.length > 0) {
+          markSuitesClean(generateResult.suites);
           selectedTestSuite = generateResult.suites[0];
         }
         activePhase = 4;
@@ -1401,29 +1528,40 @@
     }
   }
 
-  async function saveEditedSuiteCode() {
-    if (!selectedTestSuite) return;
+  async function saveSuiteCodeTarget(suite) {
+    if (!suite) return false;
     isSavingCode = true;
     try {
       const res = await fetch('/api/agent/save-test-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          file_name: selectedTestSuite.saved_path,
-          code: selectedTestSuite.code
+          file_name: suite.saved_path,
+          code: suite.code
         })
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        toast('บันทึกโค้ด Playwright (.spec.ts) ลงไฟล์เรียบร้อยแล้ว', 'success');
+        suite._savedCode = suite.code;
+        if (selectedTestSuite === suite) selectedTestSuite = selectedTestSuite;
+        generateResult = generateResult;
+        toast(`บันทึกโค้ด ${suite.file_name || '.spec.ts'} ลงไฟล์เรียบร้อยแล้ว`, 'success');
+        return true;
       } else {
         toast(data.error || 'บันทึกโค้ดไม่สำเร็จ', 'error');
+        return false;
       }
     } catch (e) {
       toast('ไม่สามารถบันทึกโค้ดได้', 'error');
+      return false;
     } finally {
       isSavingCode = false;
     }
+  }
+
+  async function saveEditedSuiteCode() {
+    if (!selectedTestSuite) return;
+    await saveSuiteCodeTarget(selectedTestSuite);
   }
 
   // Phase 4: ready-to-run packages (no Playwright install needed)
@@ -1473,8 +1611,8 @@
     passed: { cls: 'ok', text: '✓ ผ่าน' },
     flaky: { cls: 'ok', text: '✓ ผ่าน (รันซ้ำ)' },
     failed: { cls: 'bad', text: '✕ ล้มเหลว' },
-    skipped: { cls: 'muted', text: '⏭ ถูกข้าม' },
-    fixme: { cls: 'muted', text: '⏸ fixme' },
+    skipped: { cls: 'muted', text: '⤼ ถูกข้าม' },
+    fixme: { cls: 'muted', text: '◌ fixme' },
     not_ready: { cls: 'muted', text: '◇ ยังไม่มี Test Data จริง' },
     not_run: { cls: 'muted', text: '– ยังไม่ได้รัน' },
     unknown: { cls: 'muted', text: '? ไม่ทราบผล' }
@@ -1489,12 +1627,32 @@
   }
 
   // Phase 5 Run: opens the live run modal (page view, steps per test, error location, report)
-  function startTestExecution(allFiles = false) {
+  async function startTestExecution(allFiles = false) {
     const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
     const file = selectedTestSuite?.saved_path;
     if (!pid || (!allFiles && !file)) {
       toast('เลือกไฟล์สคริปต์ใน Phase 4 ก่อนรัน', 'warning');
       return;
+    }
+    const dirtySuites = allFiles
+      ? (generateResult?.suites || []).filter(isSuiteItemDirty)
+      : (isSuiteDirty ? [selectedTestSuite] : []);
+    if (dirtySuites.length > 0) {
+      const ok = await customConfirm(
+        `โค้ดในตัวแก้ไขมีการเปลี่ยนแปลงที่ยังไม่บันทึก (${dirtySuites.map(s => s.file_name).join(', ')})`,
+        {
+          title: 'บันทึกโค้ดก่อนรันหรือไม่?',
+          detail: 'Playwright จะรันจากไฟล์ที่บันทึกลง disk แล้วเท่านั้น กดบันทึกเพื่อรันโค้ดล่าสุดที่คุณเพิ่งแก้ไข',
+          confirmText: 'บันทึกและรันทันที',
+          cancelText: 'กลับไปตรวจโค้ด',
+          variant: 'warning'
+        }
+      );
+      if (!ok) return;
+      for (const s of dirtySuites) {
+        const saved = await saveSuiteCodeTarget(s);
+        if (!saved) return;
+      }
     }
     isRunningTest = true;
     runTestSuccess = null;
@@ -1525,6 +1683,7 @@
   function onLiveRunClose() {
     liveRun = null;
     isRunningTest = false;
+    loadPausedRun(pausedPid);
   }
 
   async function runStandaloneAccuracyEvaluation() {
@@ -1587,6 +1746,7 @@
         healResult = data.healing_result;
         if (selectedTestSuite) {
           selectedTestSuite.code = healResult.fixed_code;
+          selectedTestSuite._savedCode = healResult.fixed_code;
           selectedTestSuite = { ...selectedTestSuite };
         } else if (generateResult) {
           generateResult.code = healResult.fixed_code;
@@ -1710,8 +1870,8 @@
 
         <div class="mcp-status-cluster">
           <div class="mcp-live-pill">
-            <span class="pulse-dot"></span>
-            <span>Playwright MCP Connected</span>
+            <span class="pulse-dot" class:busy={isEngineBusy}></span>
+            <span>{mcpTransportMode === 'sse_endpoint' ? 'MCP SSE Bridge (:8000)' : (isEngineBusy ? 'Playwright Engine Running' : 'Playwright Engine Ready')}</span>
             <span class="mcp-tag">@playwright/mcp • {mcpBrowserType.toUpperCase()}</span>
           </div>
 
@@ -1721,13 +1881,13 @@
             title="เลือก Browser Engine สำหรับ Playwright MCP"
             aria-label="เลือก Browser Engine สำหรับ Playwright MCP"
           >
-            <option value="chromium">🌐 Chromium Engine</option>
-            <option value="firefox">🦊 Firefox Engine</option>
-            <option value="webkit">🧭 WebKit Engine</option>
+            <option value="chromium">Chromium Engine</option>
+            <option value="firefox">Firefox Engine</option>
+            <option value="webkit">WebKit Engine</option>
           </select>
 
           <button type="button" class="btn-mcp-config" on:click={() => (showMcpDrawer = !showMcpDrawer)}>
-            🔌 ตั้งค่า & ดู MCP Tools ({showMcpDrawer ? 'ซ่อน' : '5 Tools'})
+            <McpLogo size={14} /> ตั้งค่า & ดู MCP Tools ({showMcpDrawer ? 'ซ่อน' : '5 Tools'})
           </button>
         </div>
       </div>
@@ -1755,7 +1915,7 @@
           <div class="mcp-drawer-card" transition:slide>
             <div class="mcp-drawer-header">
               <div>
-                <h4>🔌 Playwright MCP Architecture & External Agent Bridge</h4>
+                <h4 class="ico-heading"><McpLogo size={16} /> Playwright MCP Architecture & External Agent Bridge</h4>
                 <p>เชื่อมต่อการทำงานทั้งภายในระบบ Spectra QA และเปิดให้ AI Agent ภายนอก (Claude Desktop / Cursor / Playwright MCP Client) เรียกใช้งานได้โดยตรง</p>
               </div>
               <select
@@ -1767,6 +1927,14 @@
                 <option value="sse_endpoint">Spectra MCP SSE Server (Port 8000)</option>
               </select>
             </div>
+            {#if mcpTransportMode === 'sse_endpoint'}
+              <div class="mcp-sse-banner">
+                <span><McpLogo size={14} /> โหมด SSE Server (Port 8000) ใช้เชื่อมต่อ AI Client ภายนอก (Claude Code / Cursor / Claude Desktop)</span>
+                <button type="button" class="btn-secondary-sm" on:click={() => (showMcpConnect = true)}>
+                  เปิดคู่มือเชื่อมต่อ AI Client →
+                </button>
+              </div>
+            {/if}
             <div class="mcp-tools-grid">
               <div class="mcp-tool-chip">
                 <code>analyze_automation_strategy</code>
@@ -1796,7 +1964,7 @@
         <div class="ecosystem-hub-bar">
           <div class="eco-card" class:linked={ecosystemStatus?.requirements_count > 0}>
             <div class="eco-card-top">
-              <span class="eco-icon">📋</span>
+              <span class="eco-icon"><QAIcon name="clipboard" size={15} /></span>
               <span class="eco-name">QA Consult & KB</span>
               <span class="eco-status-dot" class:on={ecosystemStatus?.kb_documents_count > 0}></span>
             </div>
@@ -1814,7 +1982,7 @@
 
           <div class="eco-card" class:linked={projectTestCases.length > 0}>
             <div class="eco-card-top">
-              <span class="eco-icon">📝</span>
+              <span class="eco-icon"><QAIcon name="fileText" size={15} /></span>
               <span class="eco-name">QA Document Creation</span>
               <span class="eco-status-dot" class:on={projectTestCases.length > 0}></span>
             </div>
@@ -1823,7 +1991,7 @@
             </div>
             <div class="eco-btn-group">
               <button type="button" class="eco-link-btn" on:click={() => loadProjectTestCases($selectedProjectStore.id || $selectedProjectStore.project_id, true)}>
-                🔄 ซิงค์ Test Case
+                <QAIcon name="refresh" size={12} /> ซิงค์ Test Case
               </button>
               {#if canOpenQaDocCreation}
                 <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_doc_creation')}>
@@ -1835,7 +2003,7 @@
 
           <div class="eco-card" class:linked={!!flowAnalysisData}>
             <div class="eco-card-top">
-              <span class="eco-icon">📊</span>
+              <span class="eco-icon"><QAIcon name="chart" size={15} /></span>
               <span class="eco-name">QA Analysis Diagram</span>
               <span class="eco-status-dot" class:on={!!flowAnalysisData}></span>
             </div>
@@ -1858,7 +2026,7 @@
           {#if canOpenQaPerformance || canOpenQaSecurity || canOpenMasterAgent}
             <div class="eco-card linked">
               <div class="eco-card-top">
-                <span class="eco-icon">💎</span>
+                <span class="eco-icon"><QAIcon name="diamond" size={15} /></span>
                 <span class="eco-name">Spectra Agents Bridge</span>
                 <span class="eco-status-dot on"></span>
               </div>
@@ -1870,17 +2038,17 @@
               <div class="eco-btn-group">
                 {#if canOpenQaPerformance}
                   <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_performance')}>
-                    ⚡ Performance
+                    <QAIcon name="zap" size={12} /> Performance
                   </button>
                 {/if}
                 {#if canOpenQaSecurity}
                   <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('qa_security')}>
-                    🛡️ Security
+                    <QAIcon name="shield" size={12} /> Security
                   </button>
                 {/if}
                 {#if canOpenMasterAgent}
                   <button type="button" class="eco-link-btn" on:click={() => navigateToOtherAgent('master_agent')}>
-                    💎 Prism Core
+                    <QAIcon name="diamond" size={12} /> Prism Core
                   </button>
                 {/if}
               </div>
@@ -1892,67 +2060,90 @@
       <!-- Stepped Phase Navigation Bar -->
       <div class="phase-stepper" role="tablist" aria-label="QA Automation Phases">
         <button
+          id="qa-phase-tab-1"
           type="button"
           role="tab"
           aria-selected={activePhase === 1}
+          aria-controls={activePhase === 'all' ? undefined : 'qa-phase-panel-1'}
+          tabindex={activePhase === 1 ? 0 : -1}
           class="phase-step-btn"
           class:active={activePhase === 1}
           class:done={requirements.length > 0 || !!strategyData}
           on:click={() => (activePhase = 1)}
+          on:keydown={(e) => handleStepperKeydown(e, 1)}
         >
           1. วิเคราะห์ Requirement & วางแผน Automate
         </button>
         <button
+          id="qa-phase-tab-2"
           type="button"
           role="tab"
           aria-selected={activePhase === 2}
+          aria-controls={activePhase === 'all' ? undefined : 'qa-phase-panel-2'}
+          tabindex={activePhase === 2 ? 0 : -1}
           class="phase-step-btn"
           class:active={activePhase === 2}
           class:done={!!alignResult}
           on:click={() => (activePhase = 2)}
+          on:keydown={(e) => handleStepperKeydown(e, 2)}
         >
           2. ตรวจความครอบคลุม & Flow
         </button>
         <button
+          id="qa-phase-tab-3"
           type="button"
           role="tab"
           aria-selected={activePhase === 3}
+          aria-controls={activePhase === 'all' ? undefined : 'qa-phase-panel-3'}
+          tabindex={activePhase === 3 ? 0 : -1}
           class="phase-step-btn"
           class:active={activePhase === 3}
           class:done={projectTestCases.length > 0 || !!(exploreResult && exploreResult.file_saved)}
           on:click={() => (activePhase = 3)}
+          on:keydown={(e) => handleStepperKeydown(e, 3)}
         >
           3. ดึง Test Case ระบบ & เล่นเว็บจริง (MCP)
         </button>
         <button
+          id="qa-phase-tab-4"
           type="button"
           role="tab"
           aria-selected={activePhase === 4}
+          aria-controls={activePhase === 'all' ? undefined : 'qa-phase-panel-4'}
+          tabindex={activePhase === 4 ? 0 : -1}
           class="phase-step-btn"
           class:active={activePhase === 4}
           class:done={!!generateResult}
           on:click={() => (activePhase = 4)}
+          on:keydown={(e) => handleStepperKeydown(e, 4)}
         >
           4. สร้าง Playwright Script (.spec.ts)
         </button>
         <button
+          id="qa-phase-tab-5"
           type="button"
           role="tab"
           aria-selected={activePhase === 5}
+          aria-controls={activePhase === 'all' ? undefined : 'qa-phase-panel-5'}
+          tabindex={activePhase === 5 ? 0 : -1}
           class="phase-step-btn"
           class:active={activePhase === 5}
           class:done={runTestSuccess === true || !!accuracyReport}
           on:click={() => (activePhase = 5)}
+          on:keydown={(e) => handleStepperKeydown(e, 5)}
         >
           5. รันทดสอบ & วัดความแม่นยำ Business/Flow
         </button>
         <button
+          id="qa-phase-tab-all"
           type="button"
           role="tab"
           aria-selected={activePhase === 'all'}
+          tabindex={activePhase === 'all' ? 0 : -1}
           class="phase-step-btn phase-all-btn"
           class:active={activePhase === 'all'}
           on:click={() => (activePhase = 'all')}
+          on:keydown={(e) => handleStepperKeydown(e, 'all')}
         >
           แสดงทุก Phase
         </button>
@@ -1962,7 +2153,7 @@
       <!-- PHASE 1: REQUIREMENT EXTRACTION & AUTOMATION STRATEGY PLANNER         -->
       <!-- ===================================================================== -->
       {#if activePhase === 'all' || activePhase === 1}
-        <div class="glass-panel">
+        <div class="glass-panel" id="qa-phase-panel-1">
           <div class="panel-header">
             <div class="header-left-cluster">
               <h3>Phase 1: วิเคราะห์ Requirement & วางแผนกลยุทธ์การทำ Automate Test</h3>
@@ -1971,7 +2162,7 @@
               {/if}
               {#if strategyData}
                 <span class="badge badge-cyan">
-                  🎯 แนะนำทำ Automate {strategyData.summary_metrics?.recommended_coverage_percent ?? 0}% (ROI {strategyData.summary_metrics?.estimated_roi_score ?? 0}%)
+                  <QAIcon name="target" size={12} /> แนะนำทำ Automate {strategyData.summary_metrics?.recommended_coverage_percent ?? 0}% (ROI {strategyData.summary_metrics?.estimated_roi_score ?? 0}%)
                 </span>
               {/if}
             </div>
@@ -1980,7 +2171,7 @@
                 {#if isSyncingReqs}
                   <div class="spinner-small"></div> กำลังสกัด Requirement...
                 {:else}
-                  🔄 สกัด Requirement จากเอกสาร ({projectDocuments.length} ไฟล์)
+                  <QAIcon name="refresh" size={13} /> สกัด Requirement จากเอกสาร ({projectDocuments.length} ไฟล์)
                 {/if}
               </button>
             </div>
@@ -1993,7 +2184,7 @@
           <div class="strategy-planner-box">
             <div class="strategy-box-top">
               <div>
-                <h4>🧠 AI Automation Feasibility, Pros/Cons & Test Strategy Planner</h4>
+                <h4 class="ico-heading"><QAIcon name="cpu" size={16} /> AI Automation Feasibility, Pros/Cons & Test Strategy Planner</h4>
                 <p>ให้ AI วิเคราะห์ความคุ้มค่า (ROI), ความซับซ้อน, ผลกระทบต่อ Business ลูกค้า และคัดแยกฟีเจอร์ที่ควรทำ vs ไม่จำเป็นต้องเขียน Automate</p>
               </div>
               <div class="strategy-controls">
@@ -2013,7 +2204,7 @@
                   {#if isAnalyzingStrategy}
                     <div class="spinner-small"></div> กำลังวิเคราะห์และวางแผน...
                   {:else}
-                    ⚡ วิเคราะห์ Requirement & วางแผน Automate
+                    <QAIcon name="zap" size={14} /> วิเคราะห์ Requirement & วางแผน Automate
                   {/if}
                 </button>
               </div>
@@ -2024,12 +2215,12 @@
                 <!-- Executive Summary Banner -->
                 <div class="exec-summary-banner">
                   <div class="exec-summary-text">
-                    <strong>📋 สรุปแผนกลยุทธ์การทำ Automate Test ของโครงการ:</strong>
+                    <strong class="ico-heading"><QAIcon name="clipboard" size={14} /> สรุปแผนกลยุทธ์การทำ Automate Test ของโครงการ:</strong>
                     <p>{strategyData.executive_summary}</p>
                   </div>
                   <div class="exec-summary-actions">
                     <button type="button" class="btn-doc-handoff" on:click={() => sendStrategyOrReportToDocCreation('strategy')}>
-                      📄 ส่งแผนไปสร้างเอกสารใน QA Doc Creation
+                      <QAIcon name="fileText" size={13} /> ส่งแผนไปสร้างเอกสารใน QA Doc Creation
                     </button>
                     <button type="button" class="btn-next-phase" on:click={() => (activePhase = 2)}>
                       นำแผนที่เลือก ({selectedStrategyReqCodes.length} ข้อ) ไปตรวจความครอบคลุม & Flow (Phase 2) →
@@ -2045,7 +2236,7 @@
                     class:active={strategyFilter === 'MUST_AUTOMATE'}
                     on:click={() => (strategyFilter = strategyFilter === 'MUST_AUTOMATE' ? 'ALL' : 'MUST_AUTOMATE')}
                   >
-                    <span class="kpi-title">🟢 ควรทำ Automate เต็มรูปแบบ (High ROI)</span>
+                    <span class="kpi-title"><span class="status-dot dot-ready" aria-hidden="true"></span> ควรทำ Automate เต็มรูปแบบ (High ROI)</span>
                     <span class="kpi-num">{strategyData.summary_metrics?.must_automate_count || 0} ข้อกำหนด</span>
                     <span class="kpi-sub">Core Business Flow & Regression หลัก</span>
                   </button>
@@ -2056,7 +2247,7 @@
                     class:active={strategyFilter === 'SELECTIVE'}
                     on:click={() => (strategyFilter = strategyFilter === 'SELECTIVE' ? 'ALL' : 'SELECTIVE')}
                   >
-                    <span class="kpi-title">🟡 ทำ Automate เฉพาะจุดหลัก (Selective)</span>
+                    <span class="kpi-title"><span class="status-dot dot-needs_data" aria-hidden="true"></span> ทำ Automate เฉพาะจุดหลัก (Selective)</span>
                     <span class="kpi-num">{strategyData.summary_metrics?.selective_count || 0} ข้อกำหนด</span>
                     <span class="kpi-sub">ทำเฉพาะ Happy Path / ตรวจร่วมกับ Manual</span>
                   </button>
@@ -2067,13 +2258,13 @@
                     class:active={strategyFilter === 'MANUAL_ONLY'}
                     on:click={() => (strategyFilter = strategyFilter === 'MANUAL_ONLY' ? 'ALL' : 'MANUAL_ONLY')}
                   >
-                    <span class="kpi-title">⚪ ไม่จำเป็นต้องเขียน Automate (Manual)</span>
+                    <span class="kpi-title"><span class="status-dot dot-muted" aria-hidden="true"></span> ไม่จำเป็นต้องเขียน Automate (Manual)</span>
                     <span class="kpi-num">{strategyData.summary_metrics?.manual_only_count || 0} ข้อกำหนด</span>
                     <span class="kpi-sub">Static UI / Visual UX / เปลี่ยนแปลงบ่อย</span>
                   </button>
 
                   <div class="strat-kpi-card roi">
-                    <span class="kpi-title">🎯 สัดส่วน Automate ที่เหมาะสม & ROI</span>
+                    <span class="kpi-title"><QAIcon name="target" size={12} /> สัดส่วน Automate ที่เหมาะสม & ROI</span>
                     <span class="kpi-num">{strategyData.summary_metrics?.recommended_coverage_percent || 75}% Coverage</span>
                     <span class="kpi-sub">ประหยัดเวลาทดสอบซ้ำ ~{strategyData.summary_metrics?.estimated_time_saved_percent || 65}%</span>
                   </div>
@@ -2082,7 +2273,7 @@
                 <!-- Phased Automation Roadmap -->
                 {#if strategyData.automation_plan_phases && strategyData.automation_plan_phases.length > 0}
                   <div class="roadmap-section">
-                    <h5>🗺️ แผนการดำเนินงาน Automate Test แบ่งตามระยะ (Automation Execution Roadmap)</h5>
+                    <h5 class="ico-heading"><QAIcon name="map" size={14} /> แผนการดำเนินงาน Automate Test แบ่งตามระยะ (Automation Execution Roadmap)</h5>
                     <div class="roadmap-grid">
                       {#each strategyData.automation_plan_phases as phase}
                         <div class="roadmap-card">
@@ -2092,8 +2283,8 @@
                           </div>
                           <p class="roadmap-goal">{phase.goal}</p>
                           <div class="roadmap-meta">
-                            <span>📌 เป้าหมาย: {(phase.target_reqs || []).join(', ') || 'Core Flows'}</span>
-                            <span>📦 ผลลัพธ์: {phase.deliverable}</span>
+                            <span class="ico-inline"><QAIcon name="pin" size={12} /> เป้าหมาย: {(phase.target_reqs || []).join(', ') || 'Core Flows'}</span>
+                            <span class="ico-inline"><QAIcon name="package" size={12} /> ผลลัพธ์: {phase.deliverable}</span>
                           </div>
                         </div>
                       {/each}
@@ -2103,12 +2294,12 @@
 
                 <!-- Detailed Requirement-by-Requirement Pros & Cons Matrix -->
                 <div class="eval-list-header">
-                  <h5>🔍 ตารางวิเคราะห์ราย Requirement: ควรทำตรงไหน ข้อดี-ข้อเสีย และส่วนไหนไม่จำเป็นต้องเขียน ({filteredStrategyEvals.length} รายการ)</h5>
+                  <h5 class="ico-heading"><QAIcon name="search" size={14} /> ตารางวิเคราะห์ราย Requirement: ควรทำตรงไหน ข้อดี-ข้อเสีย และส่วนไหนไม่จำเป็นต้องเขียน ({filteredStrategyEvals.length} รายการ)</h5>
                   <div class="filter-pills">
                     <button type="button" class="pill-btn" class:active={strategyFilter === 'ALL'} on:click={() => (strategyFilter = 'ALL')}>ทั้งหมด</button>
-                    <button type="button" class="pill-btn" class:active={strategyFilter === 'MUST_AUTOMATE'} on:click={() => (strategyFilter = 'MUST_AUTOMATE')}>🟢 ควรทำ Automate</button>
-                    <button type="button" class="pill-btn" class:active={strategyFilter === 'SELECTIVE'} on:click={() => (strategyFilter = 'SELECTIVE')}>🟡 ทำเฉพาะจุด</button>
-                    <button type="button" class="pill-btn" class:active={strategyFilter === 'MANUAL_ONLY'} on:click={() => (strategyFilter = 'MANUAL_ONLY')}>⚪ ไม่จำเป็นต้องเขียน</button>
+                    <button type="button" class="pill-btn" class:active={strategyFilter === 'MUST_AUTOMATE'} on:click={() => (strategyFilter = 'MUST_AUTOMATE')}><span class="status-dot dot-ready" aria-hidden="true"></span> ควรทำ Automate</button>
+                    <button type="button" class="pill-btn" class:active={strategyFilter === 'SELECTIVE'} on:click={() => (strategyFilter = 'SELECTIVE')}><span class="status-dot dot-needs_data" aria-hidden="true"></span> ทำเฉพาะจุด</button>
+                    <button type="button" class="pill-btn" class:active={strategyFilter === 'MANUAL_ONLY'} on:click={() => (strategyFilter = 'MANUAL_ONLY')}><span class="status-dot dot-muted" aria-hidden="true"></span> ไม่จำเป็นต้องเขียน</button>
                   </div>
                 </div>
 
@@ -2129,7 +2320,7 @@
                           <span class="priority-tag prio-{item.priority?.toLowerCase()}">{item.priority}</span>
                           <span class="roi-tag">ROI {item.roi_score}%</span>
                           {#if item.ai_evaluated === false}
-                            <span class="heuristic-tag" title="AI วิเคราะห์ข้อนี้ไม่สำเร็จ ผลนี้มาจากการประเมินด้วยคำสำคัญ ควรกดวิเคราะห์ใหม่">⚠ ประเมินอัตโนมัติ</span>
+                            <span class="heuristic-tag" title="AI วิเคราะห์ข้อนี้ไม่สำเร็จ ผลนี้มาจากการประเมินด้วยคำสำคัญ ควรกดวิเคราะห์ใหม่"><QAIcon name="alert" size={12} /> ประเมินอัตโนมัติ</span>
                           {/if}
                           <span class="decision-badge dec-{item.decision?.toLowerCase()}">
                             {item.decision_label || item.decision}
@@ -2138,12 +2329,12 @@
                       </div>
 
                       <p class="eval-why">
-                        <strong>💡 เหตุผลและผลกระทบต่อ Business ลูกค้า ({item.business_impact || 'High'}):</strong> {item.why_or_why_not}
+                        <strong class="ico-inline"><QAIcon name="lightbulb" size={13} /> เหตุผลและผลกระทบต่อ Business ลูกค้า ({item.business_impact || 'High'}):</strong> {item.why_or_why_not}
                       </p>
 
                       <div class="pros-cons-grid">
                         <div class="pros-box">
-                          <strong>✅ ข้อดีของการทำ Automate ส่วนนี้ (Pros):</strong>
+                          <strong class="ico-inline"><QAIcon name="checkCircle" size={13} /> ข้อดีของการทำ Automate ส่วนนี้ (Pros):</strong>
                           <ul>
                             {#each (item.pros || []) as pro}
                               <li>{pro}</li>
@@ -2151,7 +2342,7 @@
                           </ul>
                         </div>
                         <div class="cons-box">
-                          <strong>⚠️ ข้อเสีย / ข้อควรระวังในการดูแลรักษา (Cons & Trade-offs):</strong>
+                          <strong class="ico-inline"><QAIcon name="alert" size={13} /> ข้อเสีย / ข้อควรระวังในการดูแลรักษา (Cons & Trade-offs):</strong>
                           <ul>
                             {#each (item.cons || []) as con}
                               <li>{con}</li>
@@ -2162,7 +2353,7 @@
 
                       {#if item.recommended_approach}
                         <div class="eval-approach">
-                          <span>🛠️ <strong>แนวทางที่แนะนำ:</strong> {item.recommended_approach}</span>
+                          <span class="ico-inline"><QAIcon name="wrench" size={13} /> <strong>แนวทางที่แนะนำ:</strong> {item.recommended_approach}</span>
                           <div class="test-type-chips">
                             {#each (item.recommended_test_types || []) as tt}
                               <span class="tt-chip">{tt}</span>
@@ -2181,7 +2372,7 @@
           <div class="project-resources-box" style="margin-top: 20px;">
             <div class="res-box-header">
               <div style="display: flex; align-items: center; gap: 8px;">
-                <strong style="color: #f1f5f9; font-size: 14px;">📄 เอกสารต้นทางและ Structured Requirements ในโครงการ:</strong>
+                <strong class="ico-inline" style="color: #f1f5f9; font-size: 14px;"><QAIcon name="file" size={15} /> เอกสารต้นทางและ Structured Requirements ในโครงการ:</strong>
                 <span class="doc-count-badge">{projectDocuments.length} ไฟล์ • {requirements.length} ข้อกำหนด</span>
               </div>
             </div>
@@ -2231,17 +2422,15 @@
                 {#each filteredRequirements as req (req.req_id)}
                   {@const docInfo = getReqDocInfo(req)}
                   <div class="req-card" class:expanded={expandedReqId === req.req_id}>
-                    <div
+                    <button
+                      type="button"
                       class="req-header"
-                      role="button"
-                      tabindex="0"
                       aria-expanded={expandedReqId === req.req_id}
                       on:click={() => toggleExpand(req.req_id)}
-                      on:keydown={(e) => handleActivateKeydown(e, () => toggleExpand(req.req_id))}
                     >
                       <div class="req-title">
                         <span class="req-code">{req.req_code}</span>
-                        <h4>{req.title}</h4>
+                        <span class="req-title-text">{req.title}</span>
                         <span class="req-doc-chip">{docInfo.name}</span>
                       </div>
                       <div class="req-header-right">
@@ -2262,7 +2451,7 @@
                           <polyline points="6 9 12 15 18 9"></polyline>
                         </svg>
                       </div>
-                    </div>
+                    </button>
                     {#if expandedReqId === req.req_id}
                       <div class="req-body" transition:slide>
                         <p>{req.description}</p>
@@ -2298,7 +2487,7 @@
       <!-- PHASE 2: STLC FLOW ANALYSIS & BUSINESS GAP ANALYSIS (AGENT 3)         -->
       <!-- ===================================================================== -->
       {#if activePhase === 'all' || activePhase === 2}
-        <div class="glass-panel">
+        <div class="glass-panel" id="qa-phase-panel-2">
           <div class="panel-header">
             <div class="header-left-cluster">
               <h3>Phase 2: ตรวจความครอบคลุมของ Test Case & วิเคราะห์ Business Flow</h3>
@@ -2329,11 +2518,11 @@
               {#if isAligning}
                 <div class="spinner-small"></div> กำลังตรวจความครอบคลุมและวิเคราะห์ Flow...
               {:else if exploreResult?.file_saved}
-                🔍 ตรวจใหม่ โดยเทียบกับหน้าเว็บจริง (ผล MCP)
+                <QAIcon name="search" size={14} /> ตรวจใหม่ โดยเทียบกับหน้าเว็บจริง (ผล MCP)
               {:else if alignResult}
-                🔄 ตรวจใหม่อีกครั้ง
+                <QAIcon name="refresh" size={14} /> ตรวจใหม่อีกครั้ง
               {:else}
-                🔍 เริ่มตรวจความครอบคลุม & วิเคราะห์ Flow
+                <QAIcon name="search" size={14} /> เริ่มตรวจความครอบคลุม & วิเคราะห์ Flow
               {/if}
             </button>
             <button
@@ -2365,7 +2554,7 @@
                   <p>{alignResult.analysis_summary}</p>
                 {/if}
                 {#if alignResult.failed_batches}
-                  <p class="p2-warn">⚠️ AI วิเคราะห์ไม่สำเร็จ {alignResult.failed_batches}/{alignResult.batches} ชุด ส่วนที่ ② และ ③ อาจไม่ครบ — ควรกดตรวจใหม่</p>
+                  <p class="p2-warn"><QAIcon name="alert" size={13} /> AI วิเคราะห์ไม่สำเร็จ {alignResult.failed_batches}/{alignResult.batches} ชุด ส่วนที่ ② และ ③ อาจไม่ครบ — ควรกดตรวจใหม่</p>
                 {/if}
                 {#if alignResult.updated_at}
                   <p class="align-updated">ตรวจเมื่อ {new Date(alignResult.updated_at).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' })}</p>
@@ -2380,6 +2569,7 @@
                     <span class="p2-source p2-source-count">ระบบนับเอง · ไม่ใช้ AI</span>
                   </div>
                   <p class="p2-hint">นับจากรหัสข้อกำหนดที่ Test Case ระบุไว้ในช่อง <code>Req No.</code> ถ้า Test Case ทดสอบเรื่องนั้นแต่ระบุรหัสอื่น ระบบจะยังนับว่าไม่มี</p>
+                  <div class="coverage-table-wrap">
                   <table class="coverage-table">
                     <thead>
                       <tr><th>เอกสาร SRS</th><th>ข้อกำหนด</th><th>มี Test Case รองรับ</th><th>ครอบคลุม</th><th>จำนวน Test Case</th><th>มีแต่เคส Positive</th></tr>
@@ -2397,9 +2587,10 @@
                       {/each}
                     </tbody>
                   </table>
+                  </div>
                   {#each covPerDoc.filter(d => docsWithoutTc.has(d.source_doc)) as d}
                     <div class="p2-doc-missing">
-                      <span>📄 <strong>{shortDocName(d.source_doc)}</strong> ยังไม่มี Test Case เลย ({d.requirements} ข้อกำหนด)</span>
+                      <span class="ico-inline"><QAIcon name="file" size={13} /> <strong>{shortDocName(d.source_doc)}</strong> ยังไม่มี Test Case เลย ({d.requirements} ข้อกำหนด)</span>
                       <button type="button" class="btn-secondary-sm" on:click={() => navigateToOtherAgent('qa_doc_creation')}>สร้าง Test Case ใน QA Document Creation →</button>
                     </div>
                   {/each}
@@ -2559,7 +2750,7 @@
 
               <!-- Next steps, derived from the numbers above -->
               <div class="align-recommendation">
-                <p><strong>💡 ขั้นตอนถัดไป</strong></p>
+                <p><strong class="ico-inline"><QAIcon name="lightbulb" size={13} /> ขั้นตอนถัดไป</strong></p>
                 {#if covTotals}
                   <ol class="p2-steps">
                     {#if docsWithoutTc.size}
@@ -2594,7 +2785,7 @@
       <!-- PHASE 3: DUAL-SOURCE INPUT (SYSTEM TEST CASES & PLAYWRIGHT MCP PLAY)  -->
       <!-- ===================================================================== -->
       {#if activePhase === 'all' || activePhase === 3}
-        <div class="glass-panel">
+        <div class="glass-panel" id="qa-phase-panel-3">
           <div class="panel-header">
             <div class="header-left-cluster">
               <h3>Phase 3: เลือกแหล่งข้อมูลสร้าง Automate — จาก Test Case ของระบบ หรือ เข้าเล่นระบบบน Web จริง (Playwright MCP)</h3>
@@ -2602,27 +2793,22 @@
             </div>
           </div>
           <p class="desc-text">
-            สามารถเลือกสร้างสคริปต์จากการดู <strong>Test Case ของระบบ</strong> (ดึงจาก QA Document Creation / Knowledge Base / Diagram), หรือสั่งให้ <strong>Playwright MCP เข้าไปเล่นระบบบน Website จริง</strong> เพื่อดึง Locators และบันทึกขั้นตอนการทำงานจริง หรือใช้ทั้งสองส่วนผสานกัน (Hybrid)
+            ตั้งค่า Target URL และบัญชีทดสอบครั้งเดียวด้านบน แล้วเลือกทำงานแบบ <strong>Studio กำหนดเอง</strong> (จัดการ Test Case, เตรียมข้อมูลจริง, สั่ง MCP เล่นเว็บ) หรือ <strong>1-Click Express</strong>
           </p>
 
-          <!-- One-Click Autonomous Flow & Test Data Banner -->
-          <div class="auto-pipeline-banner">
-            <div class="auto-pipeline-info">
-              <div class="auto-pipeline-title">
-                <span>🚀 One-Click Autonomous Flow & Smart Test Data Pipeline</span>
-                <span class="badge badge-cyan">Auto Flow + Auto Test Data</span>
-              </div>
-              <p>
-                ทำ 4 ขั้นในคลิกเดียว: ① เล่นเว็บจริงและเก็บ Locator → ② เติม Test Data ให้ข้อที่ยังว่าง (ข้อที่มีอยู่แล้วไม่ถูกแก้) → ③ ตรวจความครอบคลุม Phase 2 (ใช้รายงานที่บันทึกไว้) → ④ สร้างไฟล์ <code>.spec.ts</code> จาก Test Case ที่เลือก — ทำงานเบื้องหลัง ปิดหน้านี้แล้วกลับมาดูความคืบหน้าได้
-              </p>
+          <!-- Unified Target Website & Test Account Setup Bar -->
+          <div class="p3-target-bar">
+            <div class="p3-target-head">
+              <strong><QAIcon name="globe" size={14} /> เว็บเป้าหมาย & บัญชีทดสอบของโปรเจกต์</strong>
+              <span class="p3-target-hint">ใช้ร่วมกันทั้ง 1-Click, ค้นหาข้อมูลจริง, Playwright MCP Web Play และ Phase 5</span>
             </div>
-            <div class="auto-pipeline-controls">
+            <div class="p3-target-inputs">
               <input
                 type="text"
                 bind:value={exploreUrl}
-                placeholder="ระบุ Target URL สำหรับสำรวจเว็บและสร้าง Flow อัตโนมัติ (เช่น https://staging.example.com)..."
-                aria-label="Target URL สำหรับ Autonomous Pipeline"
-                class="url-input auto-url-input"
+                placeholder="ระบุ Target URL (เช่น https://staging.example.com — ไม่อนุญาต localhost / IP ภายใน)"
+                aria-label="Target Website URL"
+                class="url-input p3-url-field"
                 list="project-target-sites"
               />
               <datalist id="project-target-sites">
@@ -2630,18 +2816,26 @@
                   <option value={site.url}>{site.env_type}{site.is_default ? ' (ค่าเริ่มต้น)' : ''}</option>
                 {/each}
               </datalist>
-              <button
-                type="button"
-                class="btn-primary-action"
-                on:click={runAutonomousPipeline}
-                disabled={isRunningAutonomous || pipelineBlocked}
-              >
-                {#if isRunningAutonomous}
-                  <div class="spinner-small"></div> กำลังทำงาน — ดูความคืบหน้าด้านล่าง
-                {:else}
-                  🚀 วิเคราะห์เว็บ + สังเคราะห์ Test Data + เจนสคริปต์อัตโนมัติ (1-Click)
-                {/if}
-              </button>
+              <input
+                type="text"
+                bind:value={exploreUsername}
+                on:change={saveTestAccount}
+                placeholder="Username สำหรับ Login เว็บทดสอบ"
+                aria-label="Username สำหรับ Login เว็บทดสอบ"
+                autocomplete="off"
+                class="url-input p3-cred-field"
+                disabled={isRunningAutonomous}
+              />
+              <input
+                type="password"
+                bind:value={explorePassword}
+                on:change={saveTestAccount}
+                placeholder={savedAccount?.password_set && savedAccount.username === exploreUsername ? '•••••••• (บันทึกไว้แล้ว — เว้นว่างได้)' : 'Password (ถ้ามี)'}
+                aria-label="Password สำหรับ Login เว็บทดสอบ"
+                autocomplete="new-password"
+                class="url-input p3-cred-field"
+                disabled={isRunningAutonomous}
+              />
             </div>
             {#if projectSites.length}
               <div class="pipeline-sites" aria-label="Target Sites ของโปรเจกต์">
@@ -2660,93 +2854,130 @@
                 {/each}
               </div>
             {/if}
-            <div class="pipeline-login-row">
-              <input
-                type="text"
-                bind:value={exploreUsername}
-                on:change={saveTestAccount}
-                placeholder="Username สำหรับ Login เว็บที่จะทดสอบ"
-                aria-label="Username สำหรับ Login (1-Click)"
-                autocomplete="off"
-                class="url-input"
-                disabled={isRunningAutonomous}
-              />
-              <input
-                type="password"
-                bind:value={explorePassword}
-                on:change={saveTestAccount}
-                placeholder={savedAccount?.password_set && savedAccount.username === exploreUsername ? '•••••••• (บันทึกไว้แล้ว — เว้นว่างได้)' : 'Password'}
-                aria-label="Password สำหรับ Login (1-Click)"
-                autocomplete="new-password"
-                class="url-input"
-                disabled={isRunningAutonomous}
-              />
-            </div>
             <div class="account-saved-line">
               {#if accountSaving}
                 <span>กำลังบันทึกบัญชี...</span>
               {:else if savedAccount}
-                <span>💾 บันทึกบัญชี <b>{savedAccount.username}</b> ของ {savedAccount.site} แล้ว (รหัสผ่านเข้ารหัส) — ใช้ตอนเล่นเว็บ, ค้นหาข้อมูลจริง และรันใน Phase 5</span>
+                <span class="ico-inline"><QAIcon name="save" size={13} /> บันทึกบัญชี <b>{savedAccount.username}</b> ของ {savedAccount.site} แล้ว (รหัสผ่านเข้ารหัส)</span>
                 <button type="button" class="tdp-link-inline" on:click={forgetTestAccount}>ลบที่บันทึก</button>
               {:else}
-                <span>กรอก Username และ Password แล้วระบบจะบันทึกไว้ให้โปรเจกต์นี้ ครั้งหน้าไม่ต้องกรอกใหม่ (ใช้บัญชีทดสอบเท่านั้น)</span>
+                <span>กรอก Username และ Password แล้วระบบจะบันทึกให้โปรเจกต์นี้ (ใช้บัญชีทดสอบเท่านั้น)</span>
               {/if}
             </div>
-            <ul class="pipeline-checklist" aria-label="ตรวจก่อนเริ่ม 1-Click">
-              <li class="chk-{pipelineUrlCheck.level}">
-                <span aria-hidden="true">{CHECK_ICONS[pipelineUrlCheck.level]}</span>
-                <b>เว็บที่จะทดสอบ:</b> {pipelineUrlCheck.text}
-              </li>
-              <li class="chk-{pipelineLoginCheck.level}">
-                <span aria-hidden="true">{CHECK_ICONS[pipelineLoginCheck.level]}</span>
-                <b>บัญชีสำหรับเล่นเว็บ (ขั้น ①):</b> {pipelineLoginCheck.text}
-              </li>
-              <li class="chk-{pipelineAccountCheck.level}">
-                <span aria-hidden="true">{CHECK_ICONS[pipelineAccountCheck.level]}</span>
-                <b>บัญชีที่ Script ใช้ตอนรัน (Phase 5):</b> {pipelineAccountCheck.text}
-              </li>
-            </ul>
-            <label class="pipeline-rerun">
-              <input type="checkbox" bind:checked={pipelineRerunAlign} disabled={isRunningAutonomous} />
-              ตรวจ Phase 2 ใหม่ด้วย (ปกติใช้รายงานที่บันทึกไว้ — ประหยัด AI)
-            </label>
-            {#if pipelineJob}
-              <div class="pipeline-progress" class:is-failed={pipelineJob.status === 'failed'} transition:slide>
-                <div class="pipeline-progress-head">
-                  <strong>
-                    {#if pipelineJob.status === 'running'}กำลังทำงาน
-                    {:else if pipelineJob.status === 'done'}รอบล่าสุดเสร็จแล้ว
-                    {:else}รอบล่าสุดไม่สำเร็จ{/if}
-                  </strong>
-                  <span>เริ่ม {new Date(pipelineJob.created_at * 1000).toLocaleTimeString('th-TH')} · ใช้เวลา {pipelineElapsed(pipelineJob)}</span>
-                </div>
-                <ol class="pipeline-steps">
-                  {#each pipelineJob.steps as st, i (st.key)}
-                    <li class="pipeline-step step-{st.status}">
-                      <span class="pipeline-step-icon" aria-hidden="true">{PIPELINE_ICONS[st.status] || '○'}</span>
-                      <div class="pipeline-step-body">
-                        <div class="pipeline-step-label">{i + 1}. {st.label}</div>
-                        {#if st.detail}<div class="pipeline-step-detail">{st.detail}</div>{/if}
-                        {#if st.key === 'scripts' && st.status === 'running' && pipelineJob.progress}
-                          <div class="pipeline-bar" role="progressbar" aria-valuemin="0" aria-valuemax={pipelineJob.progress.total} aria-valuenow={pipelineJob.progress.done}>
-                            <div class="pipeline-bar-fill" style="width: {Math.round(pipelineJob.progress.done / Math.max(1, pipelineJob.progress.total) * 100)}%"></div>
-                          </div>
-                          <div class="pipeline-step-detail">เรียก AI แล้ว {pipelineJob.progress.done}/{pipelineJob.progress.total} ครั้ง (ชุดละ 8 Test Case) · ล่าสุด: {pipelineJob.progress.label}</div>
-                        {/if}
-                      </div>
-                    </li>
-                  {/each}
-                </ol>
-                {#if pipelineJob.status === 'failed' && pipelineJob.error}
-                  <div class="pipeline-error">{pipelineJob.error}</div>
-                {/if}
-                {#if pipelineJob.status === 'done' && !generateResult && pipelineJob.result}
-                  <button type="button" class="pipeline-show" on:click={() => applyPipelineResult(pipelineJob.result)}>แสดงผลรอบนี้ใน Phase 4</button>
-                {/if}
-              </div>
-            {/if}
           </div>
 
+          <!-- Segmented Workflow Switcher: Studio vs 1-Click Express -->
+          <div class="p3-workflow-switch" role="tablist" aria-label="รูปแบบการทำงาน Phase 3">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={phase3Workflow === 'studio'}
+              class="p3-wf-btn"
+              class:active={phase3Workflow === 'studio'}
+              on:click={() => (phase3Workflow = 'studio')}
+            >
+              <QAIcon name="wrench" size={14} /> Studio กำหนดเอง (Test Case · Data Studio · MCP Play)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={phase3Workflow === 'express'}
+              class="p3-wf-btn"
+              class:active={phase3Workflow === 'express'}
+              on:click={() => (phase3Workflow = 'express')}
+            >
+              <QAIcon name="rocket" size={14} /> 1-Click Express (อัตโนมัติ 4 ขั้นในคลิกเดียว)
+              {#if pipelineJob?.status === 'running'}
+                <span class="p3-wf-pill running">กำลังทำงาน</span>
+              {:else if pipelineJob?.status === 'done'}
+                <span class="p3-wf-pill done">เสร็จแล้ว</span>
+              {:else if pipelineJob?.status === 'failed'}
+                <span class="p3-wf-pill failed">ไม่สำเร็จ</span>
+              {/if}
+            </button>
+          </div>
+
+          {#if phase3Workflow === 'express'}
+            <!-- One-Click Autonomous Flow & Test Data Banner -->
+            <div class="auto-pipeline-banner" transition:slide>
+              <div class="auto-pipeline-header">
+                <div class="auto-pipeline-info">
+                  <div class="auto-pipeline-title">
+                    <span class="ico-heading"><QAIcon name="rocket" size={15} /> One-Click Autonomous Flow & Smart Test Data Pipeline</span>
+                    <span class="badge badge-cyan">Auto Flow + Auto Test Data</span>
+                  </div>
+                  <p>
+                    ทำ 4 ขั้นในคลิกเดียว: ① เล่นเว็บจริงและเก็บ Locator → ② เติม Test Data ให้ข้อที่ยังว่าง (ข้อที่มีอยู่แล้วไม่ถูกแก้) → ③ ตรวจความครอบคลุม Phase 2 (ใช้รายงานที่บันทึกไว้) → ④ สร้างไฟล์ <code>.spec.ts</code> จาก Test Case ที่เลือก — ทำงานเบื้องหลัง ปิดหน้านี้แล้วกลับมาดูความคืบหน้าได้
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  class="btn-primary-action"
+                  on:click={runAutonomousPipeline}
+                  disabled={isRunningAutonomous || pipelineBlocked}
+                >
+                  {#if isRunningAutonomous}
+                    <div class="spinner-small"></div> กำลังทำงาน — ดูความคืบหน้าด้านล่าง
+                  {:else}
+                    <QAIcon name="rocket" size={14} /> วิเคราะห์เว็บ + สังเคราะห์ Test Data + เจนสคริปต์อัตโนมัติ (1-Click)
+                  {/if}
+                </button>
+              </div>
+              <ul class="pipeline-checklist" aria-label="ตรวจก่อนเริ่ม 1-Click">
+                <li class="chk-{pipelineUrlCheck.level}">
+                  <span class="pipeline-chk-ico" aria-hidden="true"><QAIcon name={CHECK_ICONS[pipelineUrlCheck.level] || 'checkCircle'} size={13} /></span>
+                  <b>เว็บที่จะทดสอบ:</b> {pipelineUrlCheck.text}
+                </li>
+                <li class="chk-{pipelineLoginCheck.level}">
+                  <span class="pipeline-chk-ico" aria-hidden="true"><QAIcon name={CHECK_ICONS[pipelineLoginCheck.level] || 'checkCircle'} size={13} /></span>
+                  <b>บัญชีสำหรับเล่นเว็บ (ขั้น ①):</b> {pipelineLoginCheck.text}
+                </li>
+                <li class="chk-{pipelineAccountCheck.level}">
+                  <span class="pipeline-chk-ico" aria-hidden="true"><QAIcon name={CHECK_ICONS[pipelineAccountCheck.level] || 'checkCircle'} size={13} /></span>
+                  <b>บัญชีที่ Script ใช้ตอนรัน (Phase 5):</b> {pipelineAccountCheck.text}
+                </li>
+              </ul>
+              <label class="pipeline-rerun">
+                <input type="checkbox" bind:checked={pipelineRerunAlign} disabled={isRunningAutonomous} />
+                ตรวจ Phase 2 ใหม่ด้วย (ปกติใช้รายงานที่บันทึกไว้ — ประหยัด AI)
+              </label>
+              {#if pipelineJob}
+                <div class="pipeline-progress" class:is-failed={pipelineJob.status === 'failed'} transition:slide>
+                  <div class="pipeline-progress-head">
+                    <strong>
+                      {#if pipelineJob.status === 'running'}กำลังทำงาน
+                      {:else if pipelineJob.status === 'done'}รอบล่าสุดเสร็จแล้ว
+                      {:else}รอบล่าสุดไม่สำเร็จ{/if}
+                    </strong>
+                    <span>เริ่ม {new Date(pipelineJob.created_at * 1000).toLocaleTimeString('th-TH')} · ใช้เวลา {pipelineElapsed(pipelineJob)}</span>
+                  </div>
+                  <ol class="pipeline-steps">
+                    {#each pipelineJob.steps as st, i (st.key)}
+                      <li class="pipeline-step step-{st.status}">
+                        <span class="pipeline-step-icon" aria-hidden="true"><QAIcon name={PIPELINE_ICONS[st.status] || 'circle'} size={13} /></span>
+                        <div class="pipeline-step-body">
+                          <div class="pipeline-step-label">{i + 1}. {st.label}</div>
+                          {#if st.detail}<div class="pipeline-step-detail">{st.detail}</div>{/if}
+                          {#if st.key === 'scripts' && st.status === 'running' && pipelineJob.progress}
+                            <div class="pipeline-bar" role="progressbar" aria-valuemin="0" aria-valuemax={pipelineJob.progress.total} aria-valuenow={pipelineJob.progress.done}>
+                              <div class="pipeline-bar-fill" style="width: {Math.round(pipelineJob.progress.done / Math.max(1, pipelineJob.progress.total) * 100)}%"></div>
+                            </div>
+                            <div class="pipeline-step-detail">เรียก AI แล้ว {pipelineJob.progress.done}/{pipelineJob.progress.total} ครั้ง (ชุดละ 8 Test Case) · ล่าสุด: {pipelineJob.progress.label}</div>
+                          {/if}
+                        </div>
+                      </li>
+                    {/each}
+                  </ol>
+                  {#if pipelineJob.status === 'failed' && pipelineJob.error}
+                    <div class="pipeline-error">{pipelineJob.error}</div>
+                  {/if}
+                  {#if pipelineJob.status === 'done' && !generateResult && pipelineJob.result}
+                    <button type="button" class="pipeline-show" on:click={() => applyPipelineResult(pipelineJob.result)}>แสดงผลรอบนี้ใน Phase 4</button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+          {:else}
           <!-- Mode Selector Tabs -->
           <div class="mode-selector-grid">
             <button
@@ -2755,7 +2986,7 @@
               class:active={inputSourceMode === 'testcase'}
               on:click={() => { inputSourceMode = 'testcase'; generationMode = 'testcase'; }}
             >
-              <div class="mode-card-title">📋 โหมดที่ 1: สร้างจาก Test Case ของระบบ</div>
+              <div class="mode-card-title"><QAIcon name="clipboard" size={15} /> โหมดที่ 1: สร้างจาก Test Case ของระบบ</div>
               <p>ดึงเอกสาร Test Case ของโครงการมาแตกขั้นตอน Steps & Expected Results แล้วแปลงเป็น Playwright Script พร้อมรัน</p>
             </button>
 
@@ -2765,7 +2996,7 @@
               class:active={inputSourceMode === 'web_play'}
               on:click={() => { inputSourceMode = 'web_play'; generationMode = 'web_play'; }}
             >
-              <div class="mode-card-title">🌐 โหมดที่ 2: เข้า Website และให้เล่นระบบบน Web (Playwright MCP)</div>
+              <div class="mode-card-title"><QAIcon name="globe" size={15} /> โหมดที่ 2: เข้า Website และให้เล่นระบบบน Web (Playwright MCP)</div>
               <p>ส่ง Playwright MCP เข้าหน้าเว็บจริง ทดลองคลิก กรอกข้อมูล ดึง Accessibility Locators และบันทึกเป็นสคริปต์</p>
             </button>
 
@@ -2775,7 +3006,7 @@
               class:active={inputSourceMode === 'hybrid'}
               on:click={() => { inputSourceMode = 'hybrid'; generationMode = 'hybrid'; }}
             >
-              <div class="mode-card-title">⚡ โหมดที่ 3: Hybrid (Test Case ระบบ + เล่นเว็บจริงด้วย MCP)</div>
+              <div class="mode-card-title"><QAIcon name="zap" size={15} /> โหมดที่ 3: Hybrid (Test Case ระบบ + เล่นเว็บจริงด้วย MCP)</div>
               <p>แนะนำสูงสุด: ใช้ Test Case ของระบบเป็นเกณฑ์ Business แล้วให้ Playwright MCP เข้าเว็บจริงเพื่อจับคู่ Selector ที่แม่นยำ 100%</p>
             </button>
           </div>
@@ -2785,7 +3016,7 @@
             <div class="sub-panel-box" transition:slide>
               <div class="sub-panel-header">
                 <div>
-                  <h4>📋 คลัง Test Case & Test Data Studio (เลือกแล้ว {selectedTestCasesList.length} / {projectTestCases.length} ข้อ)</h4>
+                  <h4 class="ico-heading"><QAIcon name="clipboard" size={15} /> คลัง Test Case & Test Data Studio (เลือกแล้ว {selectedTestCasesList.length} / {projectTestCases.length} ข้อ)</h4>
                   <p>รวบรวมจาก QA Document Creation, Knowledge Base, API Collection และ DOM จริง — สามารถแก้ไข Test Data (<code>key=value</code>) รายข้อ หรือให้ AI สังเคราะห์ตามฟิลด์จริงได้ทันที</p>
                 </div>
                 <div class="sub-panel-actions">
@@ -2799,51 +3030,64 @@
                   <button
                     type="button"
                     class="btn-secondary-sm"
-                    on:click={synthesizeSmartTestData}
-                    disabled={isSynthesizingData}
-                    title="เติม Test Data (key=value) เฉพาะข้อที่ยังว่าง ข้อที่มีข้อมูลจากเอกสารหรือที่แก้เองจะไม่ถูกเขียนทับ"
-                  >
-                    {#if isSynthesizingData}
-                      <div class="spinner-small"></div> กำลังเติม Test Data...
-                    {:else}
-                      ✨ AI เติม Test Data ให้ข้อที่ยังว่าง
-                    {/if}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn-secondary-sm"
-                    on:click={() => datasetFileInput && datasetFileInput.click()}
-                    title="นำเข้าชุดข้อมูลทดสอบ Data-Driven จากไฟล์ CSV หรือ JSON"
-                  >
-                    📥 นำเข้า CSV/JSON
-                  </button>
-                  <button
-                    type="button"
-                    class="btn-secondary-sm"
-                    on:click={() => exportTestDataset('csv')}
-                    title="ส่งออกรายการ Test Case และ Test Data เป็นไฟล์ CSV"
-                  >
-                    📤 ส่งออก CSV
-                  </button>
-                  <button
-                    type="button"
-                    class="btn-secondary-sm"
                     on:click={() => (showAddTcModal = !showAddTcModal)}
                   >
                     + เพิ่ม Test Case เอง
                   </button>
-                  <button
-                    type="button"
-                    class="btn-secondary-sm"
-                    on:click={() => loadProjectTestCases($selectedProjectStore.id || $selectedProjectStore.project_id, true)}
-                    disabled={isLoadingTestCases}
+                  <details
+                    class="tc-tools-dropdown"
+                    bind:open={tcToolsOpen}
+                    on:keydown={(e) => { if (e.key === 'Escape') tcToolsOpen = false; }}
                   >
-                    {#if isLoadingTestCases}
-                      <div class="spinner-small"></div> กำลังดึง Test Case...
-                    {:else}
-                      🔄 ดึง/สกัด Test Case ใหม่จากทุก Agent
-                    {/if}
-                  </button>
+                    <summary class="btn-secondary-sm"><QAIcon name="settings" size={13} /> จัดการข้อมูล & ซิงค์ ▾</summary>
+                    <div class="tc-tools-menu">
+                      <button
+                        type="button"
+                        class="tc-tools-item"
+                        on:click={() => { tcToolsOpen = false; synthesizeSmartTestData(); }}
+                        disabled={isSynthesizingData}
+                      >
+                        {#if isSynthesizingData}
+                          <QAIcon name="clock" size={13} /> กำลังเติม Test Data...
+                        {:else}
+                          <QAIcon name="sparkles" size={13} /> AI เติม Test Data ให้ข้อที่ยังว่าง
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        class="tc-tools-item"
+                        on:click={() => { tcToolsOpen = false; loadProjectTestCases($selectedProjectStore.id || $selectedProjectStore.project_id, true); }}
+                        disabled={isLoadingTestCases}
+                      >
+                        {#if isLoadingTestCases}
+                          <QAIcon name="clock" size={13} /> กำลังดึง Test Case...
+                        {:else}
+                          <QAIcon name="refresh" size={13} /> ดึง/สกัด Test Case ใหม่จากทุก Agent
+                        {/if}
+                      </button>
+                      <button
+                        type="button"
+                        class="tc-tools-item"
+                        on:click={() => { tcToolsOpen = false; datasetFileInput && datasetFileInput.click(); }}
+                      >
+                        <QAIcon name="download" size={13} /> นำเข้า CSV / JSON
+                      </button>
+                      <button
+                        type="button"
+                        class="tc-tools-item"
+                        on:click={() => { tcToolsOpen = false; exportTestDataset('csv'); }}
+                      >
+                        <QAIcon name="upload" size={13} /> ส่งออก CSV
+                      </button>
+                      <button
+                        type="button"
+                        class="tc-tools-item"
+                        on:click={() => { tcToolsOpen = false; exportTestDataset('json'); }}
+                      >
+                        <QAIcon name="upload" size={13} /> ส่งออก JSON
+                      </button>
+                    </div>
+                  </details>
                   <button
                     type="button"
                     class="btn-primary-action"
@@ -2851,16 +3095,16 @@
                     disabled={isGenerating || selectedTestCasesList.length === 0}
                   >
                     {#if isGenerating}
-                      <div class="spinner-small"></div> กำลังสร้าง {selectedTestCasesList.length} test (AI {scriptBatchCount(selectedTestCasesList)} ครั้ง อาจใช้เวลาหลายนาที)...
+                      <div class="spinner-small"></div> กำลังสร้าง {selectedTestCasesList.length} test (AI {scriptBatchCount(selectedTestCasesList)} ครั้ง)...
                     {:else}
-                      ⚡ สร้าง Playwright Script จาก Test Case ที่เลือก ({selectedTestCasesList.length})
+                      <QAIcon name="zap" size={14} /> สร้าง Playwright Script ({selectedTestCasesList.length})
                     {/if}
                   </button>
                 </div>
               </div>
 
               {#if showAddTcModal}
-                <div class="add-tc-form" transition:slide>
+                <div class="add-tc-form" transition:slide on:keydown={(e) => { if (e.key === 'Escape') showAddTcModal = false; }}>
                   <h5>+ เพิ่ม Test Case สำหรับสร้าง Automate Script</h5>
                   <div class="tc-form-grid">
                     <input type="text" bind:value={newTcForm.tc_id} placeholder="รหัส TC (เช่น TC-LOGIN-01)" aria-label="รหัส Test Case" class="url-input" />
@@ -2918,14 +3162,51 @@
                   {#each Object.entries(READY_META) as [key, meta]}
                     <button type="button" class="ready-chip chip-{key}" class:active={readinessFilter === key}
                       on:click={() => (readinessFilter = readinessFilter === key ? 'ALL' : key)}>
-                      {meta.icon} {meta.label} <b>{readiness.counts?.[key] || 0}</b>
+                      <span class="status-dot dot-{key}" aria-hidden="true"></span> {meta.label} <b>{readiness.counts?.[key] || 0}</b>
                     </button>
                   {/each}
+                  {#if readiness.counts?.needs_data}
+                    <button type="button" class="btn-verify-data" on:click={startVerify} disabled={verifyJob?.status === 'running'}
+                      title="ใส่ข้อมูลจริงจากระบบ รันข้อนั้นจริง ถ้าไม่ผ่านเพราะข้อมูลจะลองแถวถัดไป (สูงสุด 3 ชุด) — ผ่านแล้วบันทึกเป็นพร้อมรัน">
+                      {#if verifyJob?.status === 'running'}
+                        <QAIcon name="bot" size={13} /> กำลังลองรอบ {verifyJob.round || 1}…
+                      {:else}
+                        <QAIcon name="bot" size={13} /> หาข้อมูลจริง + รันยืนยันจนผ่าน ({readiness.counts.needs_data})
+                      {/if}
+                    </button>
+                  {/if}
                   <button type="button" class="btn-secondary-sm" on:click={() => (showDataPrep = !showDataPrep)}>
-                    {showDataPrep ? 'ซ่อนเครื่องมือเตรียมข้อมูล' : '🔎 หาข้อมูลจริง / 📁 ไฟล์ทดสอบ'}
+                    {#if showDataPrep}
+                      ซ่อนเครื่องมือเตรียมข้อมูล
+                    {:else}
+                      <QAIcon name="search" size={13} /> หาข้อมูลจริง / <QAIcon name="folder" size={13} /> ไฟล์ทดสอบ
+                    {/if}
                     {#if Object.keys(readiness.suggestions || {}).length}<span class="ready-sugg-dot">{Object.keys(readiness.suggestions).length}</span>{/if}
                   </button>
                 </div>
+                {#if verifyJob}
+                  <div class="verify-panel">
+                    <div class="verify-head">
+                      <b class="ico-inline"><QAIcon name="bot" size={14} /> หาข้อมูลจริง + รันยืนยัน</b>
+                      <span>{verifyJob.status === 'running' ? `กำลังทำรอบ ${verifyJob.round || 1}/3` : verifyJob.status === 'error' ? `ผิดพลาด: ${verifyJob.error}` : 'เสร็จแล้ว'}</span>
+                      <span class="verify-sum">ใช้ได้ {verifyJob.cases.filter(c => c.state === 'ok').length}/{verifyJob.cases.length}</span>
+                      {#if verifyJob.status !== 'running'}<button type="button" class="btn-secondary-sm" on:click={() => (verifyJob = null)}>ปิด</button>{/if}
+                    </div>
+                    <table class="verify-table"><tbody>
+                      {#each verifyJob.cases as c (c.tc_id)}
+                        {@const last = c.attempts[c.attempts.length - 1]}
+                        <tr class="vs-{c.state}">
+                          <td class="nw"><span class="ico-inline"><QAIcon name={VERIFY_STATE[c.state]?.[0] || 'circle'} size={13} /></span> <b>{c.tc_id}</b></td>
+                          <td class="nw">{VERIFY_STATE[c.state]?.[1]}{c.attempts.length ? ` · ลอง ${c.attempts.length}/${c.tries_planned}` : ''}</td>
+                          <td>
+                            {#if last}<code>{Object.entries(last.values).map(([k, v]) => `${k}: ${v}`).join(', ')}</code>{/if}
+                            <div class="verify-detail">{c.result || last?.detail || c.need}</div>
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody></table>
+                  </div>
+                {/if}
                 {#if showDataPrep}
                   <TestDataPrepPanel
                     projectId={$selectedProjectStore?.id || $selectedProjectStore?.project_id}
@@ -2949,7 +3230,7 @@
                     class="btn-primary-action"
                     on:click={() => loadProjectTestCases($selectedProjectStore.id || $selectedProjectStore.project_id, true)}
                   >
-                    ⚡ สกัด Test Case จากเอกสารและ Requirement ในระบบทันที
+                    <QAIcon name="zap" size={14} /> สกัด Test Case จากเอกสารและ Requirement ในระบบทันที
                   </button>
                 </div>
               {:else}
@@ -2973,7 +3254,7 @@
                           <span class="tc-src-tag">{tc.source_doc}</span>
                           {#if readyOf(tc)}
                             <span class="tc-ready-badge chip-{readyOf(tc).status}" title={readyOf(tc).reason}>
-                              {READY_META[readyOf(tc).status]?.icon} {READY_META[readyOf(tc).status]?.label}
+                              <span class="status-dot dot-{readyOf(tc).status}" aria-hidden="true"></span> {READY_META[readyOf(tc).status]?.label}
                             </span>
                           {/if}
                         </div>
@@ -2991,14 +3272,14 @@
                         <div>
                           <strong>ผลลัพธ์ที่คาดหวัง (Expected Result):</strong>
                           <p>{tc.expected_result}</p>
-                          <strong>🎯 เกณฑ์ Business ของลูกค้าที่ต้องวัดผล:</strong>
+                          <strong class="ico-inline"><QAIcon name="target" size={13} /> เกณฑ์ Business ของลูกค้าที่ต้องวัดผล:</strong>
                           <p class="biz-rule-highlight">{tc.business_rule || tc.expected_result}</p>
                         </div>
                       </div>
 
                       <!-- Inline Editable Test Data Studio Bar -->
                       <div class="tc-testdata-editor">
-                        <span class="tc-testdata-label">🧪 Test Data (<code>key=value</code>):</span>
+                        <span class="tc-testdata-label"><QAIcon name="flask" size={13} /> Test Data (<code>key=value</code>):</span>
                         <input
                           type="text"
                           class="url-input tc-testdata-input"
@@ -3012,7 +3293,11 @@
                           on:click={() => saveInlineTestCase(tc, false)}
                           disabled={savingTcId === (tc.id || tc.tc_id)}
                         >
-                          {savingTcId === (tc.id || tc.tc_id) ? 'กำลังบันทึก...' : '💾 บันทึก'}
+                          {#if savingTcId === (tc.id || tc.tc_id)}
+                            กำลังบันทึก...
+                          {:else}
+                            <QAIcon name="save" size={13} /> บันทึก
+                          {/if}
                         </button>
                         <button
                           type="button"
@@ -3020,17 +3305,21 @@
                           on:click={() => deleteTestCaseItem(tc)}
                           title="ลบ Test Case นี้"
                         >
-                          🗑️ ลบ
+                          <QAIcon name="trash" size={13} /> ลบ
                         </button>
                       </div>
                       {#if readyOf(tc)}
                         {@const r = readyOf(tc)}
                         {@const sugg = readiness?.suggestions?.[tc.tc_id]}
                         <div class="tc-ready-row chip-{r.status}">
-                          <span class="tc-ready-reason">{READY_META[r.status]?.icon} {r.reason}</span>
+                          <span class="tc-ready-reason"><span class="status-dot dot-{r.status}" aria-hidden="true"></span> {r.reason}</span>
                           {#if sugg}
-                            <span class="tc-ready-sugg">💡 ข้อมูลจริงจาก {sugg.menu}: <b>{Object.entries(sugg.values).map(([k, v]) => `${k}: ${v}`).join(', ')}</b></span>
-                            <button type="button" class="btn-secondary-sm" disabled={readinessBusyId === tc.tc_id} on:click={() => applyRealData(tc)}>ใช้ข้อมูลนี้</button>
+                            <span class="tc-ready-sugg"><span class="ico-inline"><QAIcon name="lightbulb" size={13} /></span> ข้อมูลจริงจาก {sugg.menu}: <b>{Object.entries(sugg.values).map(([k, v]) => `${k}: ${v}`).join(', ')}</b>
+                              {#if sugg.missing?.length}<span class="tc-ready-missing"><span class="ico-inline"><QAIcon name="alertTriangle" size={12} /></span> ยังขาด {sugg.missing.join(', ')}{sugg.missing_note ? ` — ${sugg.missing_note}` : ''} · ใส่ค่าที่มีจริงในระบบเองใน Test Data</span>{/if}
+                            </span>
+                            {#if sugg.changes !== false}
+                              <button type="button" class="btn-secondary-sm" disabled={readinessBusyId === tc.tc_id} on:click={() => applyRealData(tc)}>ใช้ข้อมูลนี้</button>
+                            {/if}
                           {/if}
                           {#if r.status !== 'ready'}
                             <button type="button" class="btn-secondary-sm" disabled={readinessBusyId === tc.tc_id}
@@ -3041,21 +3330,26 @@
                             value={r.source === 'auto' ? 'auto' : r.status}
                             on:change={(e) => setCaseReadiness(tc, e.currentTarget.value)}>
                             <option value="auto">อัตโนมัติ ({READY_META[r.auto_status]?.label})</option>
-                            {#each Object.entries(READY_META) as [key, meta]}<option value={key}>{meta.icon} {meta.label}</option>{/each}
+                            {#each Object.entries(READY_META) as [key, meta]}<option value={key}>{meta.label}</option>{/each}
                           </select>
                         </div>
                       {/if}
                       {#if readiness}
                         {@const rd = readiness.run_data?.[tc.tc_id]}
-                        <details class="tc-run-data" open>
+                        {@const rdHasWarn = rd && (rd.fixme || !rd.checks?.length || (rd.inputs || []).some(i => i.missing || i.differs_from))}
+                        <details class="tc-run-data">
                           <summary>
-                            🔍 ข้อมูลที่ใช้ตอนรันจริง
-                            {#if rd}<span class="rd-src">จากสคริปต์ {rd.file}:{rd.line}</span>{/if}
+                            <QAIcon name="search" size={13} /> ข้อมูลที่ใช้ตอนรันจริง
+                            {#if rd}
+                              <span class="rd-src">{rd.file}:{rd.line}</span>
+                              <span class="rd-summary-meta">{rd.inputs?.length || 0} inputs · {rd.checks?.length || 0} expects</span>
+                              {#if rdHasWarn}<span class="rd-summary-warn"><QAIcon name="alertTriangle" size={12} /> ตรวจจุดที่ต้องแก้</span>{/if}
+                            {/if}
                           </summary>
                           {#if !rd}
                             <div class="rd-empty">ยังไม่มีสคริปต์ของข้อนี้ — สร้างใน Phase 4 แล้วจะเห็นค่าที่ใช้รันจริง</div>
                           {:else}
-                            {#if rd.fixme}<div class="rd-warn">⏸ สคริปต์ทำเครื่องหมาย fixme ไว้ ข้อนี้จะไม่ถูกรันจนกว่าจะแก้หรือสร้างใหม่</div>{/if}
+                            {#if rd.fixme}<div class="rd-warn"><span class="ico-inline"><QAIcon name="pause" size={13} /></span> สคริปต์ทำเครื่องหมาย fixme ไว้ ข้อนี้จะไม่ถูกรันจนกว่าจะแก้หรือสร้างใหม่</div>{/if}
                             <div class="rd-grid">
                               <span class="rd-label">เริ่มต้น</span>
                               <span>
@@ -3089,7 +3383,7 @@
                               <span class="rd-label">ค่าที่ตรวจ</span>
                               <span>
                                 {#if !rd.checks.length}
-                                  <span class="rd-bad">⚠️ สคริปต์ไม่มีการตรวจผล (expect) — ผ่านได้แม้ระบบทำงานผิด ควรสร้างใหม่หรือเพิ่มการตรวจ</span>
+                                  <span class="rd-bad"><span class="ico-inline"><QAIcon name="alertTriangle" size={12} /></span> สคริปต์ไม่มีการตรวจผล (expect) — ผ่านได้แม้ระบบทำงานผิด ควรสร้างใหม่หรือเพิ่มการตรวจ</span>
                                 {:else}
                                   <span class="rd-checks">
                                     {#each rd.checks as c}<span class="rd-check"><i>{c.kind}</i> {c.text}</span>{/each}
@@ -3112,39 +3406,17 @@
             <div class="sub-panel-box mcp-web-box" style="margin-top: 20px;" transition:slide>
               <div class="sub-panel-header">
                 <div>
-                  <h4>🌐 ส่ง Playwright MCP เข้า Website และเล่นระบบบน Web จริง (Live Web Play & Action Recorder)</h4>
+                  <h4 class="ico-heading"><QAIcon name="globe" size={15} /> ส่ง Playwright MCP เข้า Website และเล่นระบบบน Web จริง (Live Web Play & Action Recorder)</h4>
                   <p>AI จะเปิดบราวเซอร์ผ่าน Playwright MCP เข้าไปยัง URL เป้าหมาย ทดลองเล่นตาม Flow ดึง Accessibility Tree และบันทึก Playwright Locators จริงพร้อมภาพหลักฐาน</p>
                 </div>
               </div>
 
               <div class="mcp-play-form">
-                <div class="mcp-form-row">
-                  <input
-                    type="text"
-                    bind:value={exploreUrl}
-                    placeholder="Target Website URL (เช่น https://staging.example.com — ระบบไม่อนุญาต localhost / IP ภายใน)"
-                    aria-label="Target Website URL"
-                    class="url-input"
-                    style="flex: 2.5;"
-                  />
-                  <input
-                    type="text"
-                    bind:value={exploreUsername}
-                    on:change={saveTestAccount}
-                    placeholder="Username สำหรับ Login (ถ้ามี)"
-                    aria-label="Username สำหรับ Login"
-                    class="url-input"
-                    style="flex: 1;"
-                  />
-                  <input
-                    type="password"
-                    bind:value={explorePassword}
-                    on:change={saveTestAccount}
-                    placeholder={savedAccount?.password_set && savedAccount.username === exploreUsername ? '•••••••• (บันทึกไว้แล้ว)' : 'Password (ถ้ามี)'}
-                    aria-label="Password สำหรับ Login"
-                    class="url-input"
-                    style="flex: 1;"
-                  />
+                <div class="p3-target-summary">
+                  <span><QAIcon name="target" size={13} /> เป้าหมายปัจจุบัน: <code>{exploreUrl || projectDefaultUrl || 'ยังไม่ได้ระบุ Target URL (กรอกที่แถบด้านบน)'}</code></span>
+                  {#if savedAccount}
+                    <span class="p3-acct-chip"><QAIcon name="user" size={13} /> {savedAccount.username}</span>
+                  {/if}
                 </div>
                 <div class="mcp-form-row" style="margin-top: 10px;">
                   <input
@@ -3164,7 +3436,7 @@
                     {#if isExploring}
                       <div class="spinner-small"></div> Playwright MCP กำลังเปิดเว็บและเล่นระบบ...
                     {:else}
-                      ▶️ ส่ง Playwright MCP เข้าเล่นระบบบนเว็บจริง
+                      <QAIcon name="play" size={14} /> ส่ง Playwright MCP เข้าเล่นระบบบนเว็บจริง
                     {/if}
                   </button>
                 </div>
@@ -3178,33 +3450,33 @@
                       <h4>Playwright MCP เล่นระบบบนเว็บจริงและบันทึก Locators สำเร็จ ({exploreResult.title})</h4>
                     </div>
                     <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                      <span class="saved-tag">💾 {exploreResult.file_saved}</span>
+                      <span class="saved-tag"><QAIcon name="save" size={13} /> {exploreResult.file_saved}</span>
                       <button
                         type="button"
                         class="btn-primary-action"
                         on:click={() => startTestGeneration(inputSourceMode === 'web_play' ? 'web_play' : 'hybrid')}
                         disabled={isGenerating}
                       >
-                        ⚡ นำผลการเล่นเว็บไปสร้าง Playwright Script ทันที →
+                        <QAIcon name="zap" size={14} /> นำผลการเล่นเว็บไปสร้าง Playwright Script ทันที →
                       </button>
                     </div>
                   </div>
 
                   <div class="metrics-grid">
                     <div class="metric-card">
-                      <span class="metric-label">🌐 หน้าที่สำรวจและเล่นจริง</span>
+                      <span class="metric-label"><QAIcon name="globe" size={13} /> หน้าที่สำรวจและเล่นจริง</span>
                       <span class="metric-value">{exploreResult.total_crawled_pages || 1} หน้าจอ</span>
                     </div>
                     <div class="metric-card">
-                      <span class="metric-label">🎬 ขั้นตอนที่เล่นและบันทึกได้</span>
+                      <span class="metric-label"><QAIcon name="film" size={13} /> ขั้นตอนที่เล่นและบันทึกได้</span>
                       <span class="metric-value highlight-green">{exploreResult.recorded_actions?.length || 0} Actions</span>
                     </div>
                     <div class="metric-card">
-                      <span class="metric-label">🎯 Playwright Locators ที่สกัดได้</span>
+                      <span class="metric-label"><QAIcon name="target" size={13} /> Playwright Locators ที่สกัดได้</span>
                       <span class="metric-value highlight-blue">{exploreResult.total_elements_all || 0} จุด</span>
                     </div>
                     <div class="metric-card">
-                      <span class="metric-label">🔌 โปรโตคอลเชื่อมต่อ</span>
+                      <span class="metric-label"><McpLogo size={14} /> โปรโตคอลเชื่อมต่อ</span>
                       <span class="metric-value highlight-purple">{exploreResult.browser_engine?.toUpperCase()} MCP</span>
                     </div>
                   </div>
@@ -3212,7 +3484,7 @@
                   <!-- Recorded Actions Timeline + Live Screenshot Grid -->
                   <div class="mcp-evidence-split" class:single-col={!exploreResult.screenshot_url}>
                     <div class="recorded-timeline-box">
-                      <h5>🎬 บันทึกลำดับการเล่นระบบบนเว็บจริง (Playwright MCP Recorded Actions & Locators)</h5>
+                      <h5 class="ico-heading"><QAIcon name="film" size={14} /> บันทึกลำดับการเล่นระบบบนเว็บจริง (Playwright MCP Recorded Actions & Locators)</h5>
                       <div class="recorded-steps-list">
                         {#each (exploreResult.recorded_actions || []) as act}
                           <div class="recorded-step-item">
@@ -3231,7 +3503,7 @@
 
                     {#if exploreResult.screenshot_url}
                       <div class="mcp-screenshot-box">
-                        <h5>📸 ภาพหลักฐานหน้าจอจากการเข้าเล่นระบบจริง</h5>
+                        <h5 class="ico-heading"><QAIcon name="camera" size={14} /> ภาพหลักฐานหน้าจอจากการเข้าเล่นระบบจริง</h5>
                         <img src={exploreResult.screenshot_url} alt="Playwright MCP Live Web Play Evidence" class="mcp-shot-img" />
                       </div>
                     {/if}
@@ -3239,7 +3511,7 @@
 
                   {#if exploreResult.ai_analysis}
                     <div class="ai-analysis-panel" style="margin-top: 16px; padding: 15px; background: rgba(30, 41, 59, 0.7); border-radius: 10px; border: 1px solid rgba(147, 197, 253, 0.2);">
-                      <h5 style="margin: 0 0 8px 0; color: #93c5fd;">🧠 AI วิเคราะห์การทำงานของหน้าเว็บเทียบกับ Business ลูกค้า</h5>
+                      <h5 class="ico-heading" style="margin: 0 0 8px 0; color: #93c5fd;"><QAIcon name="cpu" size={14} /> AI วิเคราะห์การทำงานของหน้าเว็บเทียบกับ Business ลูกค้า</h5>
                       <p style="margin: 0 0 8px 0; font-size: 13.5px; color: #e2e8f0;">{exploreResult.ai_analysis.system_overview}</p>
                       {#if exploreResult.ai_analysis.flow_play_summary}
                         <p style="margin: 0; font-size: 13px; color: #34d399;">✓ {exploreResult.ai_analysis.flow_play_summary}</p>
@@ -3256,6 +3528,7 @@
               {/if}
             </div>
           {/if}
+          {/if}
 
           <div style="display: flex; gap: 12px; flex-wrap: wrap; margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.08);">
             {#if exploreResult?.file_saved}
@@ -3264,7 +3537,7 @@
                 class="btn-secondary-sm"
                 on:click={() => (activePhase = 2)}
               >
-                🔍 กลับไป Phase 2 เพื่อวิเคราะห์ใหม่โดยเทียบกับหน้าเว็บจริง
+                <QAIcon name="search" size={13} /> กลับไป Phase 2 เพื่อวิเคราะห์ใหม่โดยเทียบกับหน้าเว็บจริง
               </button>
             {/if}
             <button
@@ -3282,7 +3555,7 @@
       <!-- PHASE 4: MULTI-MODE PLAYWRIGHT SCRIPT GENERATION (.spec.ts POM)       -->
       <!-- ===================================================================== -->
       {#if activePhase === 'all' || activePhase === 4}
-        <div class="glass-panel">
+        <div class="glass-panel" id="qa-phase-panel-4">
           <div class="panel-header">
             <div class="header-left-cluster">
               <h3>Phase 4: สร้าง Automate Script มาตรฐาน Playwright TypeScript (Page Object Model)</h3>
@@ -3290,11 +3563,6 @@
                 <span class="badge">✓ {generateResult.total_generated ?? ''}{generateResult.total_selected ? `/${generateResult.total_selected} test` : ''} ใน {generateResult.suites?.length || 0} ไฟล์</span>
               {/if}
             </div>
-            {#if generateResult}
-              <button type="button" class="btn-secondary-sm" on:click={downloadAllTests}>
-                📦 ดาวน์โหลดสคริปต์ทั้งหมด (.zip)
-              </button>
-            {/if}
           </div>
           <p class="desc-text">
             สร้างสคริปต์ Playwright (`.spec.ts`) ครบทุก Test Case ที่เลือก แบ่งไฟล์ตามเมนู (ชุดละไม่เกิน 8 ข้อ) ทุกไฟล์ Login ผ่าน <code>spectra_auth.ts</code> ร่วมกัน และมี Tag <code>@tc_id</code> / <code>@req_code</code> โยงกลับไปที่ Test Case · กดสร้างใหม่จะ<strong>แทนที่ชุดเดิมทั้งหมด</strong> (ชุดเก่าย้ายไปเก็บสำรอง 3 รอบล่าสุด ไม่ลบทิ้ง)
@@ -3303,15 +3571,15 @@
           <div class="gen-mode-bar">
             <label class="gen-radio">
               <input type="radio" bind:group={generationMode} value="testcase" />
-              <span>📋 สร้างจาก Test Case ระบบ ({selectedTestCasesList.length} ข้อ)</span>
+              <span><QAIcon name="clipboard" size={13} /> สร้างจาก Test Case ระบบ ({selectedTestCasesList.length} ข้อ)</span>
             </label>
             <label class="gen-radio">
               <input type="radio" bind:group={generationMode} value="web_play" />
-              <span>🌐 สร้างจากการเล่นเว็บจริงด้วย Playwright MCP ({exploreResult?.recorded_actions?.length || 0} Steps)</span>
+              <span><QAIcon name="globe" size={13} /> สร้างจากการเล่นเว็บจริงด้วย Playwright MCP ({exploreResult?.recorded_actions?.length || 0} Steps)</span>
             </label>
             <label class="gen-radio">
               <input type="radio" bind:group={generationMode} value="hybrid" />
-              <span>⚡ สร้างแบบ Hybrid (ผสาน Test Case + เล่นเว็บจริง + ผัง Diagram)</span>
+              <span><QAIcon name="zap" size={13} /> สร้างแบบ Hybrid (ผสาน Test Case + เล่นเว็บจริง + ผัง Diagram)</span>
             </label>
 
             <button
@@ -3323,33 +3591,33 @@
               {#if isGenerating}
                 <div class="spinner-small"></div> กำลังสร้าง {selectedTestCasesList.length} test (AI {scriptBatchCount(selectedTestCasesList)} ครั้ง)...
               {:else}
-                🚀 สร้าง Playwright Automate Script (.spec.ts)
+                <QAIcon name="rocket" size={14} /> สร้าง Playwright Automate Script (.spec.ts)
               {/if}
             </button>
           </div>
 
           <div class="pkg-box">
             <div class="pkg-head">
-              <strong>📦 ดาวน์โหลดไปรันที่เครื่องอื่น</strong>
+              <strong class="ico-inline"><QAIcon name="package" size={14} /> ดาวน์โหลดไปรันที่เครื่องอื่น</strong>
               <span class="p2-muted">ใช้สคริปต์ทั้งหมดของโปรเจกต์ที่สร้างไว้แล้ว · ไม่ใส่รหัสผ่านในแพ็กเกจ ผู้รันกรอกบัญชีทดสอบเองในไฟล์ <code>.env</code></span>
             </div>
             <div class="pkg-options">
               <div class="pkg-card pkg-main">
-                <div class="pkg-title">✅ ชุดพร้อมรัน (Windows) — ไม่ต้องติดตั้งอะไร</div>
+                <div class="pkg-title ico-inline"><QAIcon name="checkCircle" size={14} /> ชุดพร้อมรัน (Windows) — ไม่ต้องติดตั้งอะไร</div>
                 <div class="pkg-desc">รวม Node.js, Playwright {bundleStatus?.playwright_version || ''} และ Chromium ไว้ในไฟล์เดียว (ประมาณ 150 MB) · แตกไฟล์ → ใส่บัญชีทดสอบใน <code>.env</code> → ดับเบิลคลิก <code>run-tests.bat</code> → ได้รายงาน HTML</div>
                 {#if bundleStatus && !bundleStatus.available}
                   <div class="p4-warn">สร้างชุดนี้ไม่ได้: {bundleStatus.reasons.join(' / ')}</div>
                 {/if}
                 <button type="button" class="btn-primary-action" on:click={() => downloadPackage('full')}
                   disabled={!!packagingFlavour || (bundleStatus && !bundleStatus.available)}>
-                  {#if packagingFlavour === 'full'}<div class="spinner-small"></div> กำลังรวมไฟล์...{:else}⬇️ ดาวน์โหลดชุดพร้อมรัน (.zip){/if}
+                  {#if packagingFlavour === 'full'}<div class="spinner-small"></div> กำลังรวมไฟล์...{:else}<QAIcon name="download" size={14} /> ดาวน์โหลดชุดพร้อมรัน (.zip){/if}
                 </button>
               </div>
               <div class="pkg-card">
                 <div class="pkg-title">ชุดแบบเบา — ติดตั้งให้อัตโนมัติครั้งแรก</div>
                 <div class="pkg-desc">ไฟล์เล็ก ใช้ได้ทั้ง Windows / macOS / Linux แต่เครื่องต้องมี Node.js และต่ออินเทอร์เน็ตตอนรันครั้งแรก (<code>run-tests.bat</code> / <code>run-tests.sh</code>)</div>
                 <button type="button" class="btn-secondary-sm" on:click={() => downloadPackage('lite')} disabled={!!packagingFlavour}>
-                  {#if packagingFlavour === 'lite'}<div class="spinner-small"></div> กำลังเตรียม...{:else}⬇️ ดาวน์โหลดชุดแบบเบา (.zip){/if}
+                  {#if packagingFlavour === 'lite'}<div class="spinner-small"></div> กำลังเตรียม...{:else}<QAIcon name="download" size={13} /> ดาวน์โหลดชุดแบบเบา (.zip){/if}
                 </button>
                 <button type="button" class="btn-secondary-sm" on:click={downloadAllTests} disabled={!!packagingFlavour}>
                   เฉพาะไฟล์ .spec.ts
@@ -3371,12 +3639,14 @@
                   {#if generateResult.locator_source === 'test_case_text'}
                     <p class="p4-warn">Locator สร้างจากชื่อปุ่ม / ฟิลด์ / ข้อความใน Test Case ยังไม่ได้ตรวจกับหน้าเว็บจริง — รันครั้งแรกอาจต้องแก้ Locator บางจุด (ถ้าเล่นเว็บจริงใน Phase 3 ก่อน ระบบจะใช้ Locator ที่บันทึกได้)</p>
                   {/if}
-                  <p class="p2-muted">ก่อนรัน: ตั้งค่าบัญชีทดสอบใน <code>backend/.env</code> — <code>SPECTRA_TEST_BASE_URL</code>, <code>SPECTRA_TEST_USERNAME</code>, <code>SPECTRA_TEST_PASSWORD</code> (ถ้าไม่ตั้ง test จะถูก skip)</p>
+                  {#if !savedAccount && !testAccountStatus?.username_set}
+                    <p class="p2-muted">ก่อนรัน: ตั้งค่าบัญชีทดสอบใน <code>backend/.env</code> — <code>SPECTRA_TEST_BASE_URL</code>, <code>SPECTRA_TEST_USERNAME</code>, <code>SPECTRA_TEST_PASSWORD</code> (ถ้าไม่ตั้ง test จะถูก skip)</p>
+                  {/if}
                   {#if generateResult.not_generated?.length}
                     <details class="p4-missing">
                       <summary>ยังสร้างไม่ได้ {generateResult.not_generated.length} ข้อ</summary>
                       <button type="button" class="btn-secondary-sm p4-retry" on:click={regenerateMissingScripts} disabled={isGenerating}>
-                        🔁 สร้างใหม่เฉพาะ {generateResult.not_generated.length} ข้อนี้
+                        <QAIcon name="refresh" size={13} /> สร้างใหม่เฉพาะ {generateResult.not_generated.length} ข้อนี้
                       </button>
                       <ul>
                         {#each generateResult.not_generated as m}
@@ -3391,23 +3661,22 @@
                 {@const suiteTcCount = new Set(generateResult.suites.flatMap(s => s.covered_test_cases || [])).size}
                 {@const suiteTestCount = generateResult.suites.reduce((n, s) => n + (s.test_count || 0), 0)}
                 <div class="suite-totals" aria-label="สรุปไฟล์สคริปต์">
-                  <span>📁 ทั้งหมด <strong>{generateResult.suites.length}</strong> ไฟล์</span>
-                  <span>🧪 <strong>{suiteTcCount}</strong> Test Case</span>
-                  {#if suiteTestCount !== suiteTcCount}<span>▶ <strong>{suiteTestCount}</strong> test ในสคริปต์</span>{/if}
+                  <span><QAIcon name="folder" size={13} /> ทั้งหมด <strong>{generateResult.suites.length}</strong> ไฟล์</span>
+                  <span><QAIcon name="flask" size={13} /> <strong>{suiteTcCount}</strong> Test Case</span>
+                  {#if suiteTestCount !== suiteTcCount}<span><QAIcon name="play" size={12} /> <strong>{suiteTestCount}</strong> test ในสคริปต์</span>{/if}
                 </div>
                 <div class="suite-list">
                   {#each generateResult.suites as suite}
-                    <div
+                    <button
+                      type="button"
                       class="suite-card"
                       class:active={selectedTestSuite === suite}
-                      role="button"
-                      tabindex="0"
                       aria-pressed={selectedTestSuite === suite}
                       on:click={() => (selectedTestSuite = suite)}
-                      on:keydown={(e) => handleActivateKeydown(e, () => (selectedTestSuite = suite))}
                     >
                       <div class="suite-header">
                         <strong class="suite-title">{suite.menu_name}</strong>
+                        {#if isSuiteItemDirty(suite)}<span class="dirty-dot" title="ยังไม่ได้บันทึก">●</span>{/if}
                         <span class="test-count">{suite.test_count} Tests</span>
                       </div>
                       <div class="suite-meta">
@@ -3417,34 +3686,42 @@
                         <span>{(suite.covered_test_cases || []).slice(0, 3).join(', ')}{(suite.covered_test_cases || []).length > 3 ? ' …' : ''}</span>
                         {#if suite.fixme_count}<span>fixme: <strong>{suite.fixme_count}</strong></span>{/if}
                       </div>
-                    </div>
+                    </button>
                   {/each}
                 </div>
 
                 {#if selectedTestSuite}
                   <div class="suite-editor-box">
                     <div class="suite-editor-toolbar">
-                      <div>
-                        <strong style="color: #f8fafc;">📄 {selectedTestSuite.saved_path}</strong>
+                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <strong class="ico-inline" style="color: #f8fafc;"><QAIcon name="fileText" size={14} /> {selectedTestSuite.saved_path}</strong>
+                        {#if isSuiteDirty}
+                          <span class="dirty-badge">● ยังไม่บันทึก (Ctrl+S)</span>
+                        {/if}
                         {#if selectedTestSuite.business_flow_summary}
-                          <span style="color: #94a3b8; font-size: 12.5px; margin-left: 10px;">— {selectedTestSuite.business_flow_summary}</span>
+                          <span style="color: #94a3b8; font-size: 12.5px;">— {selectedTestSuite.business_flow_summary}</span>
                         {/if}
                       </div>
                       <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                        <button type="button" class="btn-secondary-sm" on:click={saveEditedSuiteCode} disabled={isSavingCode}>
-                          {isSavingCode ? 'กำลังบันทึก...' : '💾 บันทึกการแก้ไขโค้ด'}
+                        <button type="button" class="btn-secondary-sm" class:btn-dirty={isSuiteDirty} on:click={saveEditedSuiteCode} disabled={isSavingCode}>
+                          {#if isSavingCode}
+                            กำลังบันทึก...
+                          {:else}
+                            <QAIcon name="save" size={13} /> {isSuiteDirty ? 'บันทึกโค้ด (Ctrl+S)' : 'บันทึกการแก้ไขโค้ด'}
+                          {/if}
                         </button>
                         <button
                           type="button"
                           class="btn-primary-action"
                           on:click={() => { activePhase = 5; startTestExecution(false); }}
                         >
-                          ▶️ รันสคริปต์นี้ & วัดผลความแม่นยำ →
+                          <QAIcon name="play" size={14} /> รันสคริปต์นี้ & วัดผลความแม่นยำ →
                         </button>
                       </div>
                     </div>
                     <textarea
                       bind:value={selectedTestSuite.code}
+                      on:keydown={handleCodeEditorKeydown}
                       rows="18"
                       aria-label="โค้ดสคริปต์ Playwright (.spec.ts)"
                       class="code-editor-textarea"
@@ -3467,7 +3744,7 @@
       <!-- PHASE 5: TEST EXECUTION, SELF-HEALING & BUSINESS/FLOW ACCURACY AUDIT  -->
       <!-- ===================================================================== -->
       {#if activePhase === 'all' || activePhase === 5}
-        <div class="glass-panel" class:disabled={!generateResult}>
+        <div class="glass-panel" id="qa-phase-panel-5" class:disabled={!generateResult}>
           <div class="panel-header">
             <div class="header-left-cluster">
               <h3>Phase 5: รันทดสอบ, ซ่อมแซมอัตโนมัติ (Self-Healing) & วัดผลความแม่นยำตาม Flow และ Business ลูกค้า</h3>
@@ -3476,7 +3753,7 @@
               {:else if runTestVerdict === 'partial'}
                 <span class="badge badge-warn">◐ ผ่านจริง {runTestCounts?.passed}/{runTestCounts?.total} — ที่เหลือไม่ได้รัน</span>
               {:else if runTestVerdict === 'not_run'}
-                <span class="badge badge-warn">⚠ ยังไม่ได้ตรวจกับระบบจริง — ถูกข้ามทั้ง {runTestCounts?.total || 0} test</span>
+                <span class="badge badge-warn"><QAIcon name="alertTriangle" size={12} /> ยังไม่ได้ตรวจกับระบบจริง — ถูกข้ามทั้ง {runTestCounts?.total || 0} test</span>
               {:else if runTestVerdict === 'failed'}
                 <span class="badge badge-danger">✕ ล้มเหลว {runTestCounts?.failed} test (ซ่อมด้วย Self-Healing ได้)</span>
               {:else if runTestVerdict === 'error'}
@@ -3499,7 +3776,7 @@
               {#if isRunningTest}
                 <div class="spinner-small"></div> กำลังรัน Playwright...
               {:else}
-                ▶️ รันไฟล์ที่เลือก & วัดผลความแม่นยำ
+                <QAIcon name="play" size={14} /> รันไฟล์ที่เลือก & วัดผลความแม่นยำ
                 {#if selectedTestSuite}<span class="run-one-file">({selectedTestSuite.file_name?.replace(/\.spec\.ts$/, '')})</span>{/if}
               {/if}
             </button>
@@ -3507,7 +3784,7 @@
             <label class="only-ready-toggle" title="ข้อที่ Test Data ยังไม่พร้อม (ดูใน Phase 3) จะถูกข้ามพร้อมเหตุผล แทนที่จะรันแล้วล้มเหลวเพราะข้อมูลตัวอย่าง">
               <input type="checkbox" bind:checked={onlyReady} disabled={isRunningTest} />
               <span>รันเฉพาะข้อที่ Test Data พร้อม</span>
-              {#if readiness}<span class="only-ready-count">🟢 {readiness.counts?.ready || 0}/{Object.values(readiness.counts || {}).reduce((a, b) => a + b, 0)}</span>{/if}
+              {#if readiness}<span class="only-ready-count"><span class="status-dot dot-ready" aria-hidden="true"></span> {readiness.counts?.ready || 0}/{Object.values(readiness.counts || {}).reduce((a, b) => a + b, 0)}</span>{/if}
             </label>
 
             <button
@@ -3517,17 +3794,24 @@
               disabled={isRunningTest || !generateResult?.suites?.length}
               title="รันทุกไฟล์ทีละ test พร้อมดูหน้าจอและออกรายงานรวม"
             >
-              ▶️ รันทุกไฟล์ ({generateResult?.suites?.length || 0} ไฟล์ · {suiteTotalTc || 0} Test Case)
+              <QAIcon name="play" size={13} /> รันทุกไฟล์ ({generateResult?.suites?.length || 0} ไฟล์ · {suiteTotalTc || 0} Test Case)
             </button>
+
+            {#if pausedRun}
+              <button type="button" class="btn-secondary-sm btn-resume-run" on:click={resumePausedRun} disabled={isRunningTest}
+                title="รอบที่พักไว้ {pausedRun.paused_at ? new Date(pausedRun.paused_at).toLocaleString('th-TH') : ''}: รันแล้ว {pausedRun.done} test — รันข้อที่เหลือต่อ ผลรวมเป็นรอบเดียวกัน">
+                ▶ รันต่อจากที่พักไว้ (เหลือ {pausedRun.remaining} test)
+              </button>
+            {/if}
 
             <button type="button" class="btn-secondary-sm" on:click={() => (showRunHistory = true)}
               disabled={!($selectedProjectStore?.id || $selectedProjectStore?.project_id)} title="ผลการรัน Phase 5 รอบก่อน ๆ ที่บันทึกไว้ในระบบ">
-              🕘 ประวัติการรัน
+              <QAIcon name="history" size={13} /> ประวัติการรัน
             </button>
 
             <button type="button" class="btn-secondary-sm" on:click={() => (showMcpConnect = true)}
               title="เชื่อม Claude / Cursor ผ่าน MCP ให้ AI หา Test Data รัน และแก้สคริปต์จนผ่าน">
-              🔌 ให้ AI รันจนผ่าน (MCP)
+              <McpLogo size={14} /> ให้ AI รันจนผ่าน (MCP)
             </button>
 
             <button
@@ -3540,7 +3824,7 @@
               {#if isEvaluatingAccuracy}
                 <div class="spinner-small"></div> กำลังตรวจคุณภาพสคริปต์...
               {:else}
-                📊 ตรวจคุณภาพสคริปต์ไฟล์นี้ (ผลรัน · Assertion · Locator)
+                <QAIcon name="barChart" size={13} /> ตรวจคุณภาพสคริปต์ไฟล์นี้ (ผลรัน · Assertion · Locator)
               {/if}
             </button>
 
@@ -3554,7 +3838,7 @@
                 {#if isHealing}
                   <div class="spinner-small"></div> กำลังซ่อมแซมโค้ดอัตโนมัติ...
                 {:else}
-                  🛠️ ซ่อมแซมสคริปต์ด้วย Agent 5 (Self-Healing & Auto-Save)
+                  <QAIcon name="wrench" size={13} /> ซ่อมแซมสคริปต์ด้วย Agent 5 (Self-Healing & Auto-Save)
                 {/if}
               </button>
             {/if}
@@ -3565,12 +3849,12 @@
             <div class="accuracy-scorecard" transition:slide>
               <div class="scorecard-header">
                 <div>
-                  <h4>📊 รายงานผลการรันและความแม่นยำของสคริปต์ — {accuracyReport.verdict_label || accuracyReport.verdict_status}</h4>
+                  <h4 class="ico-heading"><QAIcon name="barChart" size={15} /> รายงานผลการรันและความแม่นยำของสคริปต์ — {accuracyReport.verdict_label || accuracyReport.verdict_status}</h4>
                   <p>{accuracyReport.summary}</p>
                 </div>
                 <div class="scorecard-actions">
                   <button type="button" class="btn-doc-handoff" on:click={() => sendStrategyOrReportToDocCreation('accuracy')}>
-                    📄 ส่งผลวัดความแม่นยำไปสร้างรายงานใน QA Doc Creation
+                    <QAIcon name="fileText" size={13} /> ส่งผลวัดความแม่นยำไปสร้างรายงานใน QA Doc Creation
                   </button>
                 </div>
               </div>
@@ -3578,21 +3862,21 @@
               <!-- 4 gauges: two from the real run, two read from the code -->
               <div class="accuracy-metrics-grid">
                 <div class="acc-gauge-card primary">
-                  <span class="acc-label">🎯 ผ่านจริงบนระบบ</span>
+                  <span class="acc-label"><QAIcon name="target" size={13} /> ผ่านจริงบนระบบ</span>
                   <span class="acc-score">{fmtPct(accuracyReport.overall_accuracy_score)}</span>
                   <div class="acc-bar"><div class="acc-fill" style="width: {barPct(accuracyReport.overall_accuracy_score)}%;"></div></div>
                   <span class="acc-sub">{accuracyReport.execution ? runCountsText(accuracyReport.execution) : accuracyReport.verdict_label}</span>
                 </div>
 
                 <div class="acc-gauge-card">
-                  <span class="acc-label">▶️ ได้รันจริง</span>
+                  <span class="acc-label"><QAIcon name="play" size={13} /> ได้รันจริง</span>
                   <span class="acc-score">{fmtPct(accuracyReport.coverage_score)}</span>
                   <div class="acc-bar"><div class="acc-fill" style="width: {barPct(accuracyReport.coverage_score)}%;"></div></div>
                   <span class="acc-sub">test ที่ถูกข้ามหรือ fixme นับว่ายังไม่ได้ตรวจ</span>
                 </div>
 
                 <div class="acc-gauge-card">
-                  <span class="acc-label">💼 Assertion ตรง Expected Result</span>
+                  <span class="acc-label"><QAIcon name="briefcase" size={13} /> Assertion ตรง Expected Result</span>
                   <span class="acc-score">{fmtPct(accuracyReport.business_compliance_score)}</span>
                   <div class="acc-bar"><div class="acc-fill" style="width: {barPct(accuracyReport.business_compliance_score)}%;"></div></div>
                   <span class="acc-sub">
@@ -3603,7 +3887,7 @@
                 </div>
 
                 <div class="acc-gauge-card">
-                  <span class="acc-label">🛡️ Locator แบบ getBy*</span>
+                  <span class="acc-label"><QAIcon name="shield" size={13} /> Locator แบบ getBy*</span>
                   <span class="acc-score">{fmtPct(accuracyReport.locator_resilience_score)}</span>
                   <div class="acc-bar"><div class="acc-fill" style="width: {barPct(accuracyReport.locator_resilience_score)}%;"></div></div>
                   <span class="acc-sub">
@@ -3617,7 +3901,7 @@
 
               {#if accuracyReport.traceability_matrix && accuracyReport.traceability_matrix.length > 0}
                 <div class="trace-matrix-section">
-                  <h5>🔗 ผลรายข้อ (Test Case ↔ ผลรันจริง ↔ Assertion ในสคริปต์)</h5>
+                  <h5 class="ico-heading"><QAIcon name="link" size={14} /> ผลรายข้อ (Test Case ↔ ผลรันจริง ↔ Assertion ในสคริปต์)</h5>
                   <div class="trace-table-wrap">
                     <table class="trace-table">
                       <thead>
@@ -3666,7 +3950,7 @@
               <!-- Improvement Recommendations -->
               {#if accuracyReport.improvement_recommendations && accuracyReport.improvement_recommendations.length > 0}
                 <div class="acc-recommendations">
-                  <strong>💡 ข้อเสนอแนะเพื่อยกระดับความแม่นยำของ Automate Test:</strong>
+                  <strong class="ico-inline"><QAIcon name="lightbulb" size={14} /> ข้อเสนอแนะเพื่อยกระดับความแม่นยำของ Automate Test:</strong>
                   <ul>
                     {#each accuracyReport.improvement_recommendations as rec}
                       <li>{rec}</li>
@@ -3693,7 +3977,7 @@
 
           {#if healResult}
             <div class="align-result" transition:slide style="margin-top: 16px; border: 1px solid rgba(245, 158, 11, 0.4);">
-              <h4>✨ Self-Healing สำเร็จ! อัปเดตและบันทึกสคริปต์ลงไฟล์เรียบร้อยแล้ว</h4>
+              <h4 class="ico-heading"><QAIcon name="sparkles" size={15} /> Self-Healing สำเร็จ! อัปเดตและบันทึกสคริปต์ลงไฟล์เรียบร้อยแล้ว</h4>
               <p><strong>สาเหตุที่ตรวจพบ (Analysis):</strong> {healResult.analysis}</p>
               <p><strong>สิ่งที่แก้ไข (Fix Applied):</strong> {healResult.fix_explanation}</p>
             </div>
@@ -3717,7 +4001,10 @@
     allFiles={liveRun.allFiles}
     onlyReady={liveRun.onlyReady}
     title={liveRun.title}
+    resumeJobId={liveRun.resumeJobId || null}
     on:done={onLiveRunDone}
+    on:paused={() => { isRunningTest = false; loadPausedRun(pausedPid); }}
+    on:resumed={() => { isRunningTest = true; pausedRun = null; }}
     on:close={onLiveRunClose}
   />
 {/if}
@@ -3732,6 +4019,12 @@
     projectId={$selectedProjectStore?.id || $selectedProjectStore?.project_id}
     projectName={$selectedProjectStore?.project_code || $selectedProjectStore?.name || ''}
     on:close={() => (showRunHistory = false)}
+    on:resume={(e) => {
+      if (isRunningTest) { toast('มีการรันกำลังทำงานอยู่ — รอให้จบหรือพักก่อน', 'warning'); return; }
+      showRunHistory = false;
+      isRunningTest = true;
+      liveRun = { files: e.detail.files, allFiles: false, onlyReady, resumeJobId: e.detail.jobId, title: 'รันต่อจากที่พักไว้' };
+    }}
   />
 {/if}
 
@@ -3745,13 +4038,15 @@
   .account-saved-line b { color: #e2e8f0; }
   .tdp-link-inline { background: none; border: none; color: #fca5a5; cursor: pointer; font-size: 12px; text-decoration: underline; padding: 0; }
 
-  .tc-run-data { margin-top: 8px; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; background: rgba(2, 6, 23, 0.35); }
-  .tc-run-data summary { cursor: pointer; color: #e2e8f0; font-weight: 600; }
-  .rd-src { margin-left: 8px; font-weight: 400; color: #64748b; font-size: 11.5px; font-family: Consolas, monospace; }
+  .tc-run-data { margin-top: 8px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-sm, 8px); padding: 6px 10px; font-size: 12.5px; background: rgba(10, 11, 18, 0.65); }
+  .tc-run-data summary { cursor: pointer; color: #e2e8f0; font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .rd-src { margin-left: 4px; font-weight: 400; color: var(--text-dim, #8494aa); font-size: 11.5px; font-family: Consolas, monospace; }
+  .rd-summary-meta { font-size: 11.5px; font-weight: 500; font-family: var(--font-en, 'Outfit', sans-serif); color: var(--text-muted, #94a3b8); background: rgba(255, 255, 255, 0.05); border-radius: 20px; padding: 1px 8px; }
+  .rd-summary-warn { font-size: 11px; font-weight: 600; color: #fcd34d; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 20px; padding: 1px 8px; }
   .rd-grid { display: grid; grid-template-columns: 88px 1fr; gap: 6px 10px; margin-top: 8px; align-items: start; }
   .rd-label { color: #94a3b8; }
   .rd-path { color: #a5b4fc; }
-  .rd-dim, .rd-empty { color: #64748b; }
+  .rd-dim, .rd-empty { color: var(--text-dim, #8494aa); }
   .rd-ok { color: #4ade80; } .rd-bad { color: #fca5a5; }
   .rd-warn { color: #fde68a; margin-top: 6px; }
   .rd-inputs, .rd-checks { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -3764,22 +4059,46 @@
 
   .readiness-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; font-size: 12.5px; }
   .readiness-title { color: #94a3b8; margin-right: 4px; }
-  .ready-chip { background: rgba(148, 163, 184, 0.1); border: 1px solid rgba(148, 163, 184, 0.25); color: #cbd5e1; border-radius: 99px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
+  .ready-chip { display: inline-flex; align-items: center; gap: 5px; background: rgba(148, 163, 184, 0.1); border: 1px solid rgba(148, 163, 184, 0.25); color: #cbd5e1; border-radius: 20px; padding: 3px 10px; cursor: pointer; font-size: 12px; }
   .ready-chip b { margin-left: 2px; }
   .ready-chip.active { border-color: rgba(99, 102, 241, 0.8); background: rgba(99, 102, 241, 0.22); color: #fff; }
   .ready-sugg-dot { margin-left: 6px; background: #f59e0b; color: #111827; border-radius: 99px; padding: 0 6px; font-size: 11px; font-weight: 700; }
-  .tc-ready-badge { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: rgba(148, 163, 184, 0.15); white-space: nowrap; }
+  .tc-ready-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-family: var(--font-en, 'Outfit', sans-serif); padding: 2px 8px; border-radius: 20px; background: rgba(148, 163, 184, 0.15); white-space: nowrap; }
   .tc-ready-badge.chip-ready { color: #4ade80; } .tc-ready-badge.chip-needs_data { color: #fbbf24; }
   .tc-ready-badge.chip-needs_file { color: #fb923c; } .tc-ready-badge.chip-needs_account { color: #f87171; }
-  .tc-ready-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; background: rgba(148, 163, 184, 0.07); border-left: 3px solid rgba(148, 163, 184, 0.4); }
-  .tc-ready-row.chip-ready { border-left-color: #22c55e; } .tc-ready-row.chip-needs_data { border-left-color: #f59e0b; }
-  .tc-ready-row.chip-needs_file { border-left-color: #fb923c; } .tc-ready-row.chip-needs_account { border-left-color: #ef4444; }
-  .tc-ready-reason { flex: 1; min-width: 200px; color: #cbd5e1; }
+  .tc-ready-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; padding: 6px 10px; border-radius: var(--radius-sm, 8px); font-size: 12.5px; background: rgba(18, 20, 28, 0.72); border: 1px solid rgba(255, 255, 255, 0.12); }
+  .tc-ready-row.chip-ready { border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.06); }
+  .tc-ready-row.chip-needs_data { border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.06); }
+  .tc-ready-row.chip-needs_file { border-color: rgba(251, 146, 60, 0.35); background: rgba(251, 146, 60, 0.06); }
+  .tc-ready-row.chip-needs_account { border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.06); }
+  .tc-ready-reason { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 200px; color: #cbd5e1; }
+  .tc-ready-missing { display: block; margin-top: 2px; color: #fbbf24; font-weight: 500; }
   .tc-ready-sugg { color: #bbf7d0; }
-  .tc-ready-select { background: #0f172a; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  .tc-ready-select { background: #0a0b12; color: #e2e8f0; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: var(--radius-sm, 8px); padding: 3px 6px; font-size: 12px; }
   .run-one-file { font-weight: 500; opacity: 0.85; font-size: 0.92em; }
   .only-ready-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #cbd5e1; cursor: pointer; }
-  .only-ready-count { color: #4ade80; font-size: 12px; }
+  .only-ready-count { display: inline-flex; align-items: center; gap: 5px; color: #4ade80; font-size: 12px; }
+
+  .ico-heading,
+  .ico-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .status-dot.dot-ready { background: #34d399; }
+  .status-dot.dot-needs_data { background: #fbbf24; }
+  .status-dot.dot-needs_file { background: #fb923c; }
+  .status-dot.dot-needs_account { background: #f87171; }
+  .status-dot.dot-muted { background: var(--text-dim, #8494aa); }
 
   .qa-automate-wrapper {
     width: 100%;
@@ -3842,7 +4161,8 @@
     padding: 4px 12px;
     background: rgba(16, 185, 129, 0.12);
     border: 1px solid rgba(16, 185, 129, 0.35);
-    border-radius: 999px;
+    border-radius: 20px;
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 12.5px;
     color: #34d399;
     font-weight: 600;
@@ -3853,14 +4173,23 @@
     height: 8px;
     border-radius: 50%;
     background: #10b981;
-    box-shadow: 0 0 8px #10b981;
     flex-shrink: 0;
   }
 
+  .pulse-dot.busy {
+    box-shadow: 0 0 8px #10b981;
+    animation: qa-dot-pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes qa-dot-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.82); }
+  }
+
   .mcp-tag {
-    background: rgba(15, 23, 42, 0.6);
+    background: rgba(10, 11, 18, 0.75);
     padding: 2px 8px;
-    border-radius: 999px;
+    border-radius: 20px;
     color: #a7f3d0;
     font-family: monospace;
     font-size: 11.5px;
@@ -3868,11 +4197,11 @@
 
   .mcp-browser-select {
     height: 34px;
-    background-color: rgba(15, 23, 42, 0.75);
-    border: 1px solid rgba(148, 163, 184, 0.25);
+    background-color: rgba(18, 20, 28, 0.85);
+    border: 1px solid rgba(168, 85, 247, 0.35);
     color: #e2e8f0;
     padding: 0 28px 0 10px;
-    border-radius: 8px;
+    border-radius: var(--radius-md, 12px);
     font-size: 12.5px;
     cursor: pointer;
   }
@@ -3939,9 +4268,9 @@
   .mcp-drawer-card {
     margin-top: 14px;
     padding: 16px;
-    background: rgba(15, 23, 42, 0.78);
-    border: 1px solid rgba(56, 189, 248, 0.3);
-    border-radius: 12px;
+    background: rgba(18, 20, 28, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
   }
 
   .mcp-drawer-header {
@@ -3963,6 +4292,21 @@
     margin: 3px 0 0;
     font-size: 12.5px;
     color: #94a3b8;
+  }
+
+  .mcp-sse-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    border-radius: var(--radius-sm, 8px);
+    background: rgba(56, 189, 248, 0.08);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    font-size: 12.5px;
+    color: #cbd5e1;
   }
 
   .mcp-tools-grid {
@@ -4003,9 +4347,9 @@
   }
 
   .eco-card {
-    background: rgba(15, 23, 42, 0.6);
-    border: 1px solid rgba(148, 163, 184, 0.16);
-    border-radius: 12px;
+    background: rgba(18, 20, 28, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
     padding: 12px 14px;
     display: flex;
     flex-direction: column;
@@ -4034,7 +4378,7 @@
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background: #64748b;
+    background: var(--text-dim, #8494aa);
   }
 
   .eco-status-dot.on {
@@ -4055,6 +4399,9 @@
   }
 
   .eco-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     background: rgba(255, 255, 255, 0.05);
     border: 1px solid rgba(255, 255, 255, 0.1);
     color: #cbd5e1;
@@ -4117,10 +4464,10 @@
   .glass-panel {
     background: var(--glass-bg);
     border: 1px solid var(--glass-border);
-    border-radius: 16px;
+    border-radius: var(--radius-lg, 20px);
     padding: 22px;
     backdrop-filter: var(--glass-blur);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.37);
   }
 
   .glass-panel.disabled {
@@ -4151,10 +4498,14 @@
   }
 
   .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     background: rgba(16, 185, 129, 0.18);
     color: #34d399;
     padding: 4px 12px;
-    border-radius: 999px;
+    border-radius: 20px;
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 12px;
     font-weight: 600;
     border: 1px solid rgba(16, 185, 129, 0.35);
@@ -4186,9 +4537,9 @@
 
   /* Strategy Planner Box */
   .strategy-planner-box {
-    background: rgba(15, 23, 42, 0.65);
-    border: 1px solid rgba(139, 92, 246, 0.3);
-    border-radius: 14px;
+    background: rgba(18, 20, 28, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
     padding: 18px;
   }
 
@@ -4224,20 +4575,20 @@
   .strategy-focus-input {
     flex: 1;
     min-width: min(220px, 100%);
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(10, 11, 18, 0.8);
     border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 8px;
+    border-radius: var(--radius-md, 12px);
     padding: 9px 12px;
-    color: #f8fafc;
+    color: var(--text-main, #f8fafc);
     font-size: 13px;
   }
 
   .btn-primary-action {
-    background: linear-gradient(90deg, #6366f1, #8b5cf6);
-    border: 1px solid rgba(167, 139, 250, 0.4);
+    background: linear-gradient(135deg, var(--primary, #6366f1), var(--secondary, #a855f7));
+    border: none;
     min-height: 36px;
-    padding: 8px 16px;
-    border-radius: 8px;
+    padding: 8px 18px;
+    border-radius: var(--radius-md, 12px);
     color: #ffffff;
     font-weight: 600;
     font-size: 13px;
@@ -4246,26 +4597,35 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    transition: all 0.2s ease;
+    box-shadow: 0 4px 15px rgba(99, 102, 241, 0.3);
+    transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
     white-space: nowrap;
   }
 
   .btn-primary-action:hover:not(:disabled) {
-    filter: brightness(1.1);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 25px rgba(99, 102, 241, 0.5);
   }
 
   .btn-primary-action:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+    box-shadow: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .btn-primary-action:hover:not(:disabled) {
+      transform: none;
+    }
   }
 
   .btn-secondary-sm {
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     color: #e2e8f0;
     min-height: 36px;
     padding: 7px 13px;
-    border-radius: 8px;
+    border-radius: var(--radius-md, 12px);
     font-size: 12.5px;
     font-weight: 500;
     cursor: pointer;
@@ -4273,11 +4633,17 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    transition: all 0.2s ease;
+    transition: background 0.18s ease, border-color 0.18s ease;
   }
 
   .btn-secondary-sm:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.1);
+  }
+
+  .btn-secondary-sm.btn-dirty {
+    border-color: rgba(245, 158, 11, 0.65);
+    background: rgba(245, 158, 11, 0.14);
+    color: #fde68a;
   }
 
   .strategy-dashboard {
@@ -4318,6 +4684,9 @@
   }
 
   .btn-doc-handoff {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     background: rgba(245, 158, 11, 0.16);
     border: 1px solid rgba(245, 158, 11, 0.4);
     color: #fcd34d;
@@ -4385,12 +4754,16 @@
   }
 
   .kpi-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: 12px;
     color: #cbd5e1;
     font-weight: 600;
   }
 
   .kpi-num {
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 20px;
     font-weight: 700;
     color: #f8fafc;
@@ -4467,6 +4840,9 @@
   }
 
   .pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.1);
     color: #cbd5e1;
@@ -4492,24 +4868,24 @@
   }
 
   .eval-item-card {
-    background: rgba(15, 23, 42, 0.75);
+    background: rgba(18, 20, 28, 0.72);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
+    border-radius: var(--radius-md, 12px);
     padding: 14px;
   }
 
   .eval-item-card.decision-must_automate {
-    border-color: rgba(16, 185, 129, 0.35);
-    background: rgba(15, 23, 42, 0.82);
+    border-color: rgba(16, 185, 129, 0.3);
+    background: rgba(18, 20, 28, 0.78);
   }
 
   .eval-item-card.decision-selective {
-    border-color: rgba(245, 158, 11, 0.35);
-    background: rgba(15, 23, 42, 0.82);
+    border-color: rgba(245, 158, 11, 0.3);
+    background: rgba(18, 20, 28, 0.78);
   }
 
   .eval-item-card.decision-manual_only {
-    border-color: rgba(100, 116, 139, 0.3);
+    border-color: rgba(255, 255, 255, 0.08);
     opacity: 0.9;
   }
 
@@ -4540,7 +4916,8 @@
 
   .priority-tag {
     padding: 2px 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm, 8px);
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 11.5px;
     font-weight: 700;
     background: rgba(239, 68, 68, 0.2);
@@ -4571,7 +4948,8 @@
     background: rgba(56, 189, 248, 0.16);
     color: #7dd3fc;
     padding: 2px 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm, 8px);
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 11.5px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
@@ -4676,14 +5054,14 @@
   }
 
   .mode-card-btn {
-    background: rgba(15, 23, 42, 0.6);
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    border-radius: 12px;
+    background: rgba(18, 20, 28, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
     padding: 14px 16px;
     text-align: left;
     color: inherit;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: border-color 0.2s ease, background 0.2s ease;
   }
 
   .mode-card-btn.active {
@@ -4693,6 +5071,9 @@
   }
 
   .mode-card-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
     font-size: 14px;
     font-weight: 700;
     color: #f8fafc;
@@ -4707,14 +5088,14 @@
   }
 
   .sub-panel-box {
-    background: rgba(15, 23, 42, 0.65);
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    border-radius: 14px;
+    background: rgba(18, 20, 28, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
     padding: 18px;
   }
 
   .mcp-web-box {
-    border-color: rgba(56, 189, 248, 0.3);
+    border-color: rgba(255, 255, 255, 0.1);
   }
 
   .sub-panel-header {
@@ -4742,6 +5123,218 @@
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
+    align-items: center;
+  }
+
+  /* Phase 3 Distilled Controls */
+  .p3-target-bar {
+    background: rgba(18, 20, 28, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .p3-target-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .p3-target-head strong {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13.5px;
+    color: var(--text-main, #f8fafc);
+  }
+
+  .p3-target-hint {
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+  }
+
+  .p3-target-inputs {
+    display: grid;
+    grid-template-columns: 2fr 1fr 1fr;
+    gap: 10px;
+  }
+
+  @media (max-width: 900px) {
+    .p3-target-inputs {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .p3-url-field,
+  .p3-cred-field {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .p3-workflow-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 6px;
+    background: rgba(10, 11, 18, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
+    margin-bottom: 16px;
+  }
+
+  @media (max-width: 720px) {
+    .p3-workflow-switch {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .p3-wf-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-radius: var(--radius-sm, 8px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted, #94a3b8);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+  }
+
+  .p3-wf-btn:hover {
+    color: var(--text-main, #f8fafc);
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  .p3-wf-btn.active {
+    background: rgba(99, 102, 241, 0.2);
+    border-color: rgba(99, 102, 241, 0.5);
+    color: var(--text-main, #f8fafc);
+  }
+
+  .p3-wf-pill {
+    font-size: 11px;
+    font-family: var(--font-en, 'Outfit', sans-serif);
+    padding: 1px 8px;
+    border-radius: 20px;
+    font-weight: 600;
+  }
+
+  .p3-wf-pill.running {
+    background: rgba(6, 182, 212, 0.18);
+    color: #22d3ee;
+  }
+
+  .p3-wf-pill.done {
+    background: rgba(16, 185, 129, 0.18);
+    color: #34d399;
+  }
+
+  .p3-wf-pill.failed {
+    background: rgba(244, 63, 94, 0.18);
+    color: #fda4af;
+  }
+
+  .tc-tools-dropdown {
+    position: relative;
+  }
+
+  .tc-tools-dropdown > summary {
+    list-style: none;
+  }
+
+  .tc-tools-dropdown > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .tc-tools-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    min-width: 240px;
+    z-index: 40;
+    background: #0a0b12;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: var(--radius-md, 12px);
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .tc-tools-item {
+    width: 100%;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    background: transparent;
+    border: none;
+    color: #e2e8f0;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm, 8px);
+    font-size: 12.5px;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+
+  .tc-tools-item:hover:not(:disabled) {
+    background: rgba(99, 102, 241, 0.18);
+    color: #ffffff;
+  }
+
+  .tc-tools-item:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .p3-target-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm, 8px);
+    background: rgba(10, 11, 18, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 12.5px;
+    color: var(--text-muted, #94a3b8);
+  }
+
+  .p3-target-summary > span:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .p3-target-summary code {
+    color: #a5b4fc;
+  }
+
+  .p3-acct-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: rgba(16, 185, 129, 0.14);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.3);
+    border-radius: 20px;
+    padding: 2px 10px;
+    font-size: 12px;
+    font-weight: 600;
   }
 
   .add-tc-form {
@@ -4766,11 +5359,11 @@
   .tc-form-grid input.url-input,
   .tc-form-grid select.url-input {
     height: 38px;
-    border-radius: 8px;
+    border-radius: var(--radius-md, 12px);
     font-size: 13px;
-    border: 1px solid var(--glass-border);
-    background-color: rgba(15, 23, 42, 0.7);
-    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background-color: rgba(10, 11, 18, 0.85);
+    color: var(--text-main, #f8fafc);
   }
 
   .tc-form-grid select.url-input {
@@ -4829,10 +5422,10 @@
     background: rgba(56, 189, 248, 0.18);
     color: #7dd3fc;
     padding: 2px 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm, 8px);
     font-size: 12px;
     font-weight: 700;
-    font-family: monospace;
+    font-family: var(--font-en, 'Outfit', monospace);
   }
 
   .tc-tags {
@@ -4844,7 +5437,8 @@
 
   .tc-type-badge {
     padding: 2px 8px;
-    border-radius: 999px;
+    border-radius: 20px;
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 11px;
     font-weight: 600;
     background: rgba(16, 185, 129, 0.18);
@@ -4910,9 +5504,9 @@
 
   .recorded-timeline-box,
   .mcp-screenshot-box {
-    background: rgba(15, 23, 42, 0.75);
+    background: rgba(10, 11, 18, 0.75);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 10px;
+    border-radius: var(--radius-md, 12px);
     padding: 14px;
     min-width: 0;
   }
@@ -5001,10 +5595,10 @@
     align-items: center;
     gap: 16px;
     flex-wrap: wrap;
-    background: rgba(15, 23, 42, 0.6);
+    background: rgba(18, 20, 28, 0.65);
     border: 1px solid rgba(255, 255, 255, 0.08);
     padding: 12px 16px;
-    border-radius: 10px;
+    border-radius: var(--radius-md, 12px);
   }
 
   .gen-radio {
@@ -5014,6 +5608,12 @@
     font-size: 13px;
     color: #e2e8f0;
     cursor: pointer;
+  }
+
+  .gen-radio span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
 
   .suite-mini-scores {
@@ -5034,9 +5634,9 @@
 
   .suite-editor-box {
     margin-top: 14px;
-    background: rgba(15, 23, 42, 0.85);
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    border-radius: 10px;
+    background: rgba(10, 11, 18, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: var(--radius-md, 12px);
     overflow: hidden;
   }
 
@@ -5047,14 +5647,30 @@
     flex-wrap: wrap;
     gap: 10px;
     padding: 10px 14px;
-    background: rgba(30, 41, 59, 0.8);
+    background: rgba(18, 20, 28, 0.9);
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .dirty-badge {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #fcd34d;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    border-radius: 20px;
+    padding: 2px 10px;
+  }
+
+  .dirty-dot {
+    color: #fbbf24;
+    font-size: 12px;
+    line-height: 1;
   }
 
   .code-editor-textarea {
     width: 100%;
     box-sizing: border-box;
-    background: #090d16;
+    background: #050505;
     color: #e2e8f0;
     border: none;
     padding: 14px;
@@ -5093,9 +5709,9 @@
   }
 
   .accuracy-scorecard {
-    background: rgba(15, 23, 42, 0.72);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    border-radius: 14px;
+    background: rgba(18, 20, 28, 0.72);
+    border: 1px solid rgba(16, 185, 129, 0.3);
+    border-radius: var(--radius-md, 12px);
     padding: 18px;
     margin-bottom: 18px;
     display: flex;
@@ -5179,16 +5795,20 @@
     overflow-wrap: anywhere;
   }
   .muted-dash {
-    color: #64748b;
+    color: var(--text-dim, #8494aa);
     font-size: 12px;
   }
   .acc-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     font-size: 12px;
     color: #cbd5e1;
     font-weight: 600;
   }
 
   .acc-score {
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 24px;
     font-weight: 800;
     color: #34d399;
@@ -5238,7 +5858,7 @@
   }
 
   .trace-table th {
-    background: rgba(30, 41, 59, 0.7);
+    background: rgba(10, 11, 18, 0.75);
     color: #94a3b8;
     font-weight: 600;
   }
@@ -5362,6 +5982,12 @@
   }
 
   .req-header {
+    width: 100%;
+    background: none;
+    border: none;
+    color: inherit;
+    font-family: inherit;
+    text-align: left;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -5406,16 +6032,17 @@
     background: rgba(167, 139, 250, 0.2);
     color: #c4b5fd;
     padding: 2px 8px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm, 8px);
     font-size: 12px;
     font-weight: 600;
-    font-family: monospace;
+    font-family: var(--font-en, 'Outfit', monospace);
   }
 
-  .req-title h4 {
+  .req-title-text {
     margin: 0;
     font-size: 14.5px;
     font-weight: 600;
+    color: var(--text-main, #f8fafc);
   }
 
   .req-doc-chip {
@@ -5465,9 +6092,9 @@
 
   .url-input,
   .search-input {
-    background: rgba(255, 255, 255, 0.05);
+    background: rgba(10, 11, 18, 0.8);
     border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 8px;
+    border-radius: var(--radius-md, 12px);
     padding: 10px 14px;
     color: #ffffff;
     font-size: 13px;
@@ -5493,9 +6120,9 @@
   .align-result {
     margin-top: 18px;
     padding: 18px;
-    background: rgba(15, 23, 42, 0.65);
-    border: 1px solid rgba(16, 185, 129, 0.28);
-    border-radius: 12px;
+    background: rgba(18, 20, 28, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
   }
 
   /* Phase 3 Alignment Report Styles */
@@ -5536,10 +6163,18 @@
     margin-top: 4px;
   }
 
+  .coverage-table-wrap {
+    width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    margin-bottom: 14px;
+  }
+
   .coverage-table {
     width: 100%;
+    min-width: 580px;
     border-collapse: collapse;
-    margin: 0 0 14px 0;
+    margin: 0;
     font-size: 13px;
     color: #cbd5e1;
   }
@@ -6061,11 +6696,15 @@
   }
 
   .metric-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     font-size: 12px;
     color: #94a3b8;
   }
 
   .metric-value {
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 16px;
     font-weight: 700;
     color: #f8fafc;
@@ -6077,9 +6716,9 @@
   .highlight-purple { color: #c084fc; }
 
   .project-resources-box {
-    background: rgba(15, 23, 42, 0.5);
-    border: 1px solid rgba(148, 163, 184, 0.18);
-    border-radius: 12px;
+    background: rgba(18, 20, 28, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
     padding: 14px 16px;
   }
 
@@ -6154,9 +6793,13 @@
   }
 
   .suite-card {
-    background: rgba(30, 41, 59, 0.7);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 10px;
+    width: 100%;
+    text-align: left;
+    color: inherit;
+    font-family: inherit;
+    background: rgba(18, 20, 28, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
     padding: 14px;
     cursor: pointer;
     min-width: 0;
@@ -6185,7 +6828,8 @@
     background: rgba(16, 185, 129, 0.2);
     color: #34d399;
     padding: 2px 8px;
-    border-radius: 999px;
+    border-radius: 20px;
+    font-family: var(--font-en, 'Outfit', sans-serif);
     font-size: 11.5px;
     flex-shrink: 0;
   }
@@ -6232,6 +6876,12 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .suite-totals span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
   .code-preview-container {
     margin-top: 12px;
     background: #090d16;
@@ -6262,14 +6912,27 @@
   }
 
   .auto-pipeline-banner {
-    background: rgba(15, 23, 42, 0.72);
-    border: 1px solid rgba(56, 189, 248, 0.32);
-    border-radius: 12px;
+    background: rgba(18, 20, 28, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: var(--radius-md, 12px);
     padding: 16px;
     margin-bottom: 18px;
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+
+  .auto-pipeline-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .auto-pipeline-info {
+    flex: 1;
+    min-width: min(280px, 100%);
   }
 
   .auto-pipeline-title {
@@ -6301,9 +6964,9 @@
   }
   .pipeline-site {
     padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid rgba(148, 163, 184, 0.3);
-    background: rgba(15, 23, 42, 0.6);
+    border-radius: 20px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(10, 11, 18, 0.75);
     color: #cbd5e1;
     font-size: 12px;
     cursor: pointer;
@@ -6321,24 +6984,13 @@
     background: rgba(56, 189, 248, 0.14);
     color: #e0f2fe;
   }
-  .pipeline-login-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-    margin-top: 10px;
-  }
-  @media (max-width: 720px) {
-    .pipeline-login-row {
-      grid-template-columns: 1fr;
-    }
-  }
   .pipeline-checklist {
     list-style: none;
-    margin: 10px 0 0;
+    margin: 6px 0 0;
     padding: 10px 12px;
-    border-radius: 10px;
-    background: rgba(2, 6, 23, 0.45);
-    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: var(--radius-md, 12px);
+    background: rgba(10, 11, 18, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -6351,10 +7003,13 @@
     align-items: baseline;
     overflow-wrap: anywhere;
   }
-  .pipeline-checklist li > span {
+  .pipeline-checklist li > span,
+  .pipeline-chk-ico {
     width: 18px;
     flex-shrink: 0;
-    text-align: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .pipeline-checklist b {
     color: #e2e8f0;
@@ -6368,7 +7023,7 @@
     color: #fca5a5;
   }
   .pipeline-checklist .chk-muted {
-    color: #64748b;
+    color: var(--text-dim, #8494aa);
   }
   .pipeline-rerun {
     display: flex;
@@ -6417,9 +7072,12 @@
   }
   .pipeline-step-icon {
     width: 20px;
-    text-align: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 2px;
     flex-shrink: 0;
-    color: #64748b;
+    color: var(--text-dim, #8494aa);
   }
   .pipeline-step-body {
     flex: 1;
@@ -6430,7 +7088,7 @@
     color: #e2e8f0;
   }
   .pipeline-step.step-pending .pipeline-step-label {
-    color: #64748b;
+    color: var(--text-dim, #8494aa);
   }
   .pipeline-step.step-running .pipeline-step-label {
     color: #38bdf8;
@@ -6472,17 +7130,6 @@
     color: #e0f2fe;
     cursor: pointer;
   }
-  .auto-pipeline-controls {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    align-items: center;
-  }
-
-  .auto-url-input {
-    flex: 1;
-    min-width: 240px;
-  }
 
   .tc-testdata-editor {
     margin-top: 12px;
@@ -6495,6 +7142,9 @@
   }
 
   .tc-testdata-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     font-size: 12.5px;
     font-weight: 600;
     color: #93c5fd;
@@ -6582,12 +7232,24 @@
       max-width: 150px;
     }
   }
-  .pkg-box { margin-top: 14px; padding: 14px 16px; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 12px; background: rgba(15, 23, 42, 0.45); }
+  .pkg-box { margin-top: 14px; padding: 14px 16px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-md, 12px); background: rgba(18, 20, 28, 0.55); }
   .pkg-head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; color: #e2e8f0; }
   .pkg-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
-  .pkg-card { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(148, 163, 184, 0.14); background: rgba(2, 6, 23, 0.35); }
+  .pkg-card { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; padding: 12px 14px; border-radius: var(--radius-md, 12px); border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(10, 11, 18, 0.65); }
   .pkg-card.pkg-main { border-color: rgba(52, 211, 153, 0.35); }
   .pkg-card button { margin-top: 2px; }
   .pkg-title { font-weight: 600; color: #f8fafc; }
   .pkg-desc { font-size: 12.5px; color: #94a3b8; line-height: 1.55; }
+  .btn-verify-data { display: inline-flex; align-items: center; gap: 6px; background: linear-gradient(135deg, #6366f1, #a855f7); color: #fff; border: none; border-radius: 20px; padding: 6px 14px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+  .btn-verify-data:disabled { opacity: 0.75; cursor: progress; }
+  .verify-panel { margin: 8px 0 12px; border: 1px solid rgba(99, 102, 241, 0.35); background: rgba(99, 102, 241, 0.07); border-radius: var(--radius-md, 12px); padding: 10px 12px; font-size: 12.5px; }
+  .verify-head { display: flex; gap: 12px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+  .verify-sum { margin-left: auto; font-weight: 700; }
+  .verify-table { width: 100%; border-collapse: collapse; }
+  .verify-table td { padding: 5px 6px; border-top: 1px solid rgba(148, 163, 184, 0.15); vertical-align: top; }
+  .verify-table td.nw { white-space: nowrap; }
+  .verify-table code { font-size: 11.5px; }
+  .verify-detail { color: #94a3b8; margin-top: 2px; }
+  tr.vs-ok b { color: #34d399; } tr.vs-failed b { color: #f87171; } tr.vs-no_candidate b { color: #fbbf24; }
+  .btn-resume-run { border-color: #fbbf24 !important; color: #fde68a !important; }
 </style>

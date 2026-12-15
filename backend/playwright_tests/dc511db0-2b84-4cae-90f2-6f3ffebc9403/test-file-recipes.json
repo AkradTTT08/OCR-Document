@@ -19,11 +19,12 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQAI98TG14001",
-      "SQAI98TG14002"
+      "SQAI98WGK8001",
+      "SQAI98WGK8002"
     ],
-    "made_at": "2026-12-15T16:21:40+07:00"
+    "made_at": "2026-12-15T20:16:05+07:00"
   },
   {
     "name": "MMAN-Import-Duplicate-Container.xlsx",
@@ -46,10 +47,11 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQAD98TG17001"
+      "SQAD98WGKA001"
     ],
-    "made_at": "2026-12-15T16:21:40+07:00"
+    "made_at": "2026-12-15T20:16:05+07:00"
   },
   {
     "name": "MMAN-Import-Incomplete.xlsx",
@@ -71,10 +73,11 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQAM98TG1A001"
+      "SQAM98WGKC001"
     ],
-    "made_at": "2026-12-15T16:21:40+07:00"
+    "made_at": "2026-12-15T20:16:06+07:00"
   },
   {
     "name": "MMAN-Import-Invalid.xlsx",
@@ -96,10 +99,11 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQAV98TG1D001"
+      "SQAV98WGKF001"
     ],
-    "made_at": "2026-12-15T16:21:41+07:00"
+    "made_at": "2026-12-15T20:16:06+07:00"
   },
   {
     "name": "TIFFA-MMAN-Export-Template.xlsx",
@@ -126,11 +130,12 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQAE98TG1F001",
-      "SQAE98TG1F002"
+      "SQAE98WGKH001",
+      "SQAE98WGKH002"
     ],
-    "made_at": "2026-12-15T16:21:41+07:00"
+    "made_at": "2026-12-15T20:16:06+07:00"
   },
   {
     "name": "CLIS-Import-Valid.xlsx",
@@ -147,11 +152,12 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQCU2650132",
-      "SQCU2650148"
+      "SQCU4056691",
+      "SQCU4056705"
     ],
-    "made_at": "2026-12-15T16:21:41+07:00"
+    "made_at": "2026-12-15T20:16:07+07:00"
   },
   {
     "name": "CLIS-Import-Duplicate-Container.xlsx",
@@ -168,10 +174,11 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQDU2650162"
+      "SQDU4056720"
     ],
-    "made_at": "2026-12-15T16:21:41+07:00"
+    "made_at": "2026-12-15T20:16:07+07:00"
   },
   {
     "name": "CLIS-Import-Invalid-Size.xlsx",
@@ -188,10 +195,11 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQEU2650192"
+      "SQEU4056750"
     ],
-    "made_at": "2026-12-15T16:21:41+07:00"
+    "made_at": "2026-12-15T20:16:07+07:00"
   },
   {
     "name": "CLIS-Import-Missing-Size.xlsx",
@@ -208,10 +216,11 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQFU2650215"
+      "SQFU4056774"
     ],
-    "made_at": "2026-12-15T16:21:41+07:00"
+    "made_at": "2026-12-15T20:16:07+07:00"
   },
   {
     "name": "CLIS-Import-Clean.xlsx",
@@ -229,10 +238,240 @@
     },
     "keep_children": false,
     "clear_hint": false,
+    "bad_rows": 1,
     "last_keys": [
-      "SQCU2650235",
-      "SQCU2650240"
+      "SQCU4056794",
+      "SQCU4056808"
     ],
-    "made_at": "2026-12-15T16:21:42+07:00"
+    "made_at": "2026-12-15T20:16:07+07:00"
+  },
+  {
+    "name": "template-CLIS-Inbound-valid.xlsx",
+    "template": "template-MMAN-Outbound.xlsx",
+    "variant": "valid",
+    "rows": 2,
+    "prefix": "SQA",
+    "column": "",
+    "overrides": {},
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQA98WGKY001",
+      "SQA98WGKY002"
+    ],
+    "made_at": "2026-12-15T20:16:08+07:00"
+  },
+  {
+    "name": "CLIS_Import_Duplicate.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "duplicate_key",
+    "rows": 2,
+    "prefix": "SQG",
+    "column": "",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQGU4056839"
+    ],
+    "made_at": "2026-12-15T20:16:08+07:00"
+  },
+  {
+    "name": "CLIS_Import_Template.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "valid",
+    "rows": 2,
+    "prefix": "SQH",
+    "column": "",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQHU4056869",
+      "SQHU4056874"
+    ],
+    "made_at": "2026-12-15T20:16:08+07:00"
+  },
+  {
+    "name": "CLIS_Import_Test.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "valid",
+    "rows": 2,
+    "prefix": "SQJ",
+    "column": "",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQJU4056892",
+      "SQJU4056906"
+    ],
+    "made_at": "2026-12-15T20:16:08+07:00"
+  },
+  {
+    "name": "container_template_v1.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "valid",
+    "rows": 2,
+    "prefix": "SQK",
+    "column": "",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQKU4056920",
+      "SQKU4056936"
+    ],
+    "made_at": "2026-12-15T20:16:09+07:00"
+  },
+  {
+    "name": "Import_Test_Error.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "invalid",
+    "rows": 10,
+    "prefix": "SQL",
+    "column": "Container Size and Type Code",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 2,
+    "last_keys": [
+      "SQLU4056954",
+      "SQLU4056960",
+      "SQLU4056975",
+      "SQLU4056980",
+      "SQLU4056996",
+      "SQLU4057009",
+      "SQLU4057014",
+      "SQLU4057020",
+      "SQLU4057035",
+      "SQLU4057040"
+    ],
+    "made_at": "2026-12-15T20:16:09+07:00"
+  },
+  {
+    "name": "Import_Valid_5.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "valid",
+    "rows": 5,
+    "prefix": "SQN",
+    "column": "",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQNU4057069",
+      "SQNU4057074",
+      "SQNU4057080",
+      "SQNU4057095",
+      "SQNU4057109"
+    ],
+    "made_at": "2026-12-15T20:16:09+07:00"
+  },
+  {
+    "name": "MMAN_Error_Test.xlsx",
+    "template": "template-MMAN-Inbound.xlsx",
+    "variant": "duplicate_child",
+    "rows": 1,
+    "prefix": "SQAX",
+    "column": "",
+    "overrides": {
+      "Port of Discharge": "THBKK — กรุงเทพ",
+      "Shed Number / Release Port": "",
+      "Shipper Name": "SPECTRA QA SHIPPER CO., LTD.",
+      "Consignee Name": "SPECTRA QA CONSIGNEE CO., LTD.",
+      "Total Gross Weight": "1000",
+      "Total Package Amount": "10",
+      "Package Unit Code": "PK — Package",
+      "Measurement": "",
+      "Measurement Unit": "",
+      "Container Number": "MIEU4768270"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQAX98WGLS001"
+    ],
+    "made_at": "2026-12-15T20:16:09+07:00"
+  },
+  {
+    "name": "TIFFAS-CLIS-Import-Template_EmptyMandatory.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "missing",
+    "rows": 1,
+    "prefix": "SQP",
+    "column": "Container Size and Type Code",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQPU4057132"
+    ],
+    "made_at": "2026-12-15T20:16:09+07:00"
+  },
+  {
+    "name": "TIFFAS-CLIS-Import-Template.xlsx",
+    "template": "template-CLIS-Inbound.xlsx",
+    "variant": "valid",
+    "rows": 2,
+    "prefix": "SQR",
+    "column": "",
+    "overrides": {
+      "Remark": "",
+      "Port of Discharge": "THLCH — แหลมฉบัง",
+      "Container Operator Tax No.": "099300001060",
+      "Container Operator Branch": "000000"
+    },
+    "keep_children": false,
+    "clear_hint": false,
+    "bad_rows": 1,
+    "last_keys": [
+      "SQRU4057150",
+      "SQRU4057166"
+    ],
+    "made_at": "2026-12-15T20:16:10+07:00"
   }
 ]
