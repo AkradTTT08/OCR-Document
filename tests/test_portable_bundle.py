@@ -53,6 +53,11 @@ class PortableBundleTests(unittest.TestCase):
             self.assertNotIn(b"\r\r\n", bat)
             auth = zf.read(root + "tests/spectra_auth.ts").decode()
             self.assertIn("ของแพ็กเกจนี้", auth)
+            readme = zf.read(root + "README.txt").decode("utf-8-sig")
+            year = pb.date.today().year
+            self.assertIn(f"ลิขสิทธิ์ © {year} Spectra QA สงวนลิขสิทธิ์", readme)
+            self.assertIn(f"Copyright © {year} Spectra QA. All rights reserved.", readme)
+            self.assertIn('"สร้างโดยระบบ Spectra QA"', readme)
 
     def test_package_runs_like_spectra_and_again(self):
         # the recipes let every run give the import files new keys; data files travel with the specs

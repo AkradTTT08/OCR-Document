@@ -26,6 +26,7 @@ import shutil
 import sys
 import threading
 import zipfile
+from datetime import date
 from typing import Optional
 
 from agent_5_test_runner import PLAYWRIGHT_TESTS_DIR
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 BUNDLE_CACHE_DIR = os.path.join(PLAYWRIGHT_TESTS_DIR, ".spectra_bundles")
 NODE_MODULES_DIR = os.path.join(PLAYWRIGHT_TESTS_DIR, "node_modules")
 _BUILD_LOCK = threading.Lock()
+SYSTEM_NAME = "Spectra QA"
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _URL_RE = re.compile(r"^https?://[^\s\"'<>`^%]+$", re.IGNORECASE)
@@ -349,6 +351,12 @@ def _readme(flavour: str, base_url: str, spec_count: int, pw_version: str) -> st
         "รันเฉพาะข้อที่ Test Data พร้อม: ใส่ SPECTRA_ONLY_READY=1 ในไฟล์ .env\r\n"
         "\r\n"
         "ความปลอดภัย: ใช้บัญชีทดสอบเท่านั้น และอย่าส่งต่อไฟล์ .env ที่ใส่รหัสผ่านแล้ว\r\n"
+        "\r\n"
+        "----------------------------------\r\n"
+        f"สร้างโดยระบบ {SYSTEM_NAME} (QA Test Automation)\r\n"
+        f"ลิขสิทธิ์ © {date.today().year} {SYSTEM_NAME} สงวนลิขสิทธิ์\r\n"
+        f"Copyright © {date.today().year} {SYSTEM_NAME}. All rights reserved.\r\n"
+        f"เมื่อนำไปใช้หรือเผยแพร่ต่อ กรุณาอ้างอิงที่มา: \"สร้างโดยระบบ {SYSTEM_NAME}\"\r\n"
     )
 
 
@@ -380,7 +388,7 @@ def _add_tree(zf: zipfile.ZipFile, src_dir: str, arc_prefix: str, compress: bool
 
 def _cache_key(flavour: str, specs: list, base_url: str, folder: str) -> str:
     h = hashlib.sha256()
-    h.update(f"v2|{flavour}|{base_url}|{folder}|{playwright_version()}|{_headless_shell_revision()}".encode())
+    h.update(f"v3|{date.today().year}|{flavour}|{base_url}|{folder}|{playwright_version()}|{_headless_shell_revision()}".encode())
     for arc, real in specs:
         st = os.stat(real)
         h.update(f"|{arc}|{st.st_size}|{st.st_mtime_ns}".encode())
