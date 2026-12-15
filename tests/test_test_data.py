@@ -126,6 +126,10 @@ class FilesAndDataFileTests(unittest.TestCase):
         patcher = mock.patch.object(td, "project_tests_dir", return_value=self.pdir)
         patcher.start()
         self.addCleanup(patcher.stop)
+        for name, value in (("_db_put_file", None), ("_db_delete_file", None), ("sync_test_files", {})):
+            p = mock.patch.object(td, name, return_value=value)   # unit tests never write to the shared database
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_safe_file_names(self):
         self.assertEqual(td.safe_test_file_name("../../x/tpl v1.xlsx"), "tpl v1.xlsx")
@@ -181,7 +185,7 @@ class HelperAndRunnerTests(unittest.TestCase):
         prompt = pa.build_script_batch_prompt("Container List", [tc("C-16", "Vessel: MV-TEST")], "https://x.example.com")
         self.assertIn('"test_data_keys"', prompt)
         self.assertIn("td('<Test Case ID>', '<key>')", prompt)
-        self.assertIn("import { login, openApp, BASE_URL, td, tdFile } from './spectra_auth';", prompt)
+        self.assertIn("import { login, openApp, BASE_URL, td, tdFile, ownRecord } from './spectra_auth';", prompt)
         # good automation is re-runnable, and a failure says whether the system or the script is wrong
         self.assertIn("Re-runnable, always", prompt)
         self.assertIn("${td('<Test Case ID>', '<key>')}-${Date.now()}", prompt)

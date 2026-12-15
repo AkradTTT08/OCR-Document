@@ -136,6 +136,10 @@ class RecipeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.patch = mock.patch.object(td, "project_tests_dir", lambda pid: self.tmp.name)
         self.patch.start()
+        for name, value in (("_db_put_file", None), ("_db_delete_file", None), ("sync_test_files", {})):
+            p = mock.patch.object(td, name, return_value=value)   # unit tests never write to the shared database
+            p.start()
+            self.addCleanup(p.stop)
         td.save_test_file(PID, "template-X.xlsx", template_bytes())
 
     def tearDown(self):

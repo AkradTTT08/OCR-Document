@@ -332,14 +332,143 @@ def safe_test_file_name(name: str) -> str:
     return base
 
 
+# Test files live in the shared database too, so a file uploaded on one machine is there for the
+# backend on every other machine (the test-files/ folder is not in git). The folder is a local copy:
+# it is brought in step with the database before files are listed and before every run.
+# A deleted file keeps a row (deleted = TRUE) so a machine that still has it does not upload it again.
+
+_files_table_ready = False
+
+
+def _ensure_files_table(cur) -> None:
+    global _files_table_ready
+    if _files_table_ready:
+        return
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS qa_test_files (
+            project_id UUID NOT NULL,
+            name TEXT NOT NULL,
+            data BYTEA,
+            size INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT NOT NULL DEFAULT '',
+            deleted BOOLEAN NOT NULL DEFAULT FALSE,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (project_id, name)
+        )""")
+    _files_table_ready = True
+
+
+def _sha(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def _db_put_file(project_id: str, name: str, data: bytes) -> None:
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        _ensure_files_table(cur)
+        cur.execute("""
+            INSERT INTO qa_test_files (project_id, name, data, size, sha256, deleted, updated_at)
+            VALUES (%s::uuid, %s, %s, %s, %s, FALSE, NOW())
+            ON CONFLICT (project_id, name) DO UPDATE SET data = EXCLUDED.data, size = EXCLUDED.size,
+                sha256 = EXCLUDED.sha256, deleted = FALSE, updated_at = NOW()
+        """, (_canonical(project_id), name, data, len(data), _sha(data)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _db_delete_file(project_id: str, name: str) -> None:
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        _ensure_files_table(cur)
+        cur.execute("""
+            INSERT INTO qa_test_files (project_id, name, data, size, sha256, deleted, updated_at)
+            VALUES (%s::uuid, %s, NULL, 0, '', TRUE, NOW())
+            ON CONFLICT (project_id, name) DO UPDATE SET data = NULL, size = 0, sha256 = '', deleted = TRUE, updated_at = NOW()
+        """, (_canonical(project_id), name))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def sync_test_files(project_id: str) -> dict:
+    """Bring test-files/ in step with the database: files in the database are written here, files
+    deleted there are removed here, and files only this machine has (uploaded before the database
+    kept them) are uploaded. Never raises: without the database the folder is used as it is."""
+    stats = {"downloaded": 0, "removed": 0, "uploaded": 0}
+    try:
+        d = _files_dir(project_id)
+        pid = _canonical(project_id)
+        conn = get_db_connection()
+        try:
+            cur = conn.cursor()
+            _ensure_files_table(cur)
+            conn.commit()
+            cur.execute("SELECT name, sha256, deleted FROM qa_test_files WHERE project_id = %s::uuid", (pid,))
+            rows = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+            local = {}
+            if os.path.isdir(d):
+                for name in os.listdir(d):
+                    path = os.path.join(d, name)
+                    if os.path.isfile(path) and not os.path.islink(path):
+                        local[name] = path
+            for name, (sha, deleted) in rows.items():
+                path = os.path.join(d, name)
+                if deleted:
+                    if name in local:
+                        os.remove(path)
+                        stats["removed"] += 1
+                    continue
+                if name in local:
+                    with open(path, "rb") as fh:
+                        if _sha(fh.read()) == sha:
+                            continue
+                cur.execute("SELECT data FROM qa_test_files WHERE project_id = %s::uuid AND name = %s", (pid, name))
+                row = cur.fetchone()
+                if row and row[0] is not None:
+                    os.makedirs(d, exist_ok=True)
+                    tmp = path + ".tmp"
+                    with open(tmp, "wb") as fh:
+                        fh.write(bytes(row[0]))
+                    os.replace(tmp, path)
+                    stats["downloaded"] += 1
+            for name, path in local.items():
+                if name in rows or name.endswith(".tmp"):
+                    continue
+                try:
+                    safe_test_file_name(name)
+                except ValueError:
+                    continue
+                with open(path, "rb") as fh:
+                    data = fh.read()
+                if len(data) <= MAX_TEST_FILE_BYTES:
+                    cur.execute("""
+                        INSERT INTO qa_test_files (project_id, name, data, size, sha256, deleted, updated_at)
+                        VALUES (%s::uuid, %s, %s, %s, %s, FALSE, NOW()) ON CONFLICT (project_id, name) DO NOTHING
+                    """, (pid, name, data, len(data), _sha(data)))
+                    stats["uploaded"] += 1
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.warning(f"Test files not synced with the database for {project_id}: {e}")
+    if any(stats.values()):
+        logger.info(f"Test files synced for {project_id}: {stats}")
+    return stats
+
+
 def list_test_files(project_id: str) -> list:
+    sync_test_files(project_id)
     d = _files_dir(project_id)
     if not os.path.isdir(d):
         return []
     out = []
     for name in sorted(os.listdir(d)):
         p = os.path.join(d, name)
-        if os.path.isfile(p) and not os.path.islink(p):
+        if os.path.isfile(p) and not os.path.islink(p) and not name.endswith(".tmp"):
             out.append({"name": name, "size": os.path.getsize(p)})
     return out
 
@@ -354,16 +483,26 @@ def save_test_file(project_id: str, name: str, data: bytes) -> str:
         raise ValueError(f"มีไฟล์ทดสอบครบ {MAX_TEST_FILES} ไฟล์แล้ว")
     with open(os.path.join(d, fname), "wb") as fh:
         fh.write(data)
+    try:
+        _db_put_file(project_id, fname, data)
+    except Exception as e:   # the run still has the local copy
+        logger.warning(f"Test file {fname} saved on this machine only (database unavailable): {e}")
     return fname
 
 
 def delete_test_file(project_id: str, name: str) -> bool:
     fname = safe_test_file_name(name)
     p = os.path.join(_files_dir(project_id), fname)
+    removed = False
     if os.path.isfile(p):
         os.remove(p)
-        return True
-    return False
+        removed = True
+    try:
+        _db_delete_file(project_id, fname)
+        removed = True
+    except Exception as e:
+        logger.warning(f"Test file {fname} not removed from the database: {e}")
+    return removed
 
 
 _SPEC_TEST_RE = re.compile(r"""^\s*test(?:\.\w+)?\s*\(\s*(['"`])\s*([A-Za-z0-9][A-Za-z0-9._-]*?-\d+[A-Za-z]?)\s*:""", re.M)
@@ -456,6 +595,7 @@ def write_test_data_file(project_id: str, cases: Optional[list] = None) -> str:
     os.makedirs(d, exist_ok=True)
     from agent_playwright_automation import ensure_live_auth_helper
     ensure_live_auth_helper(d)
+    sync_test_files(pid)   # files uploaded on another machine
     try:   # files made from import templates get new keys for every run
         from agent_test_files import refresh_generated_files
         refresh_generated_files(pid)

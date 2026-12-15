@@ -2440,7 +2440,7 @@ def playwright_mcp_interactive_play(
 # Script generation helpers (no I/O, unit-tested)
 # ------------------------------------------------------------------------------
 AUTH_HELPER_FILE = "spectra_auth.ts"
-AUTH_HELPER_VERSION = "spectra-auth v4"   # bump when build_auth_helper changes; older files are rewritten
+AUTH_HELPER_VERSION = "spectra-auth v5"   # bump when build_auth_helper changes; older files are rewritten
 NOT_READY_MARK = "[ยังไม่พร้อมรัน]"         # same as agent_test_data.NOT_READY_PREFIX
 
 
@@ -2656,8 +2656,95 @@ export async function startLiveView(page: Page) {{
   }} catch {{ /* live view is optional (non-Chromium browsers) */ }}
 }}
 
+// Delete guard: a test never deletes data it did not create. Every request that deletes
+// (HTTP DELETE, or a POST/PUT/PATCH to a .../delete, /remove, /destroy, /purge address, or with
+// "action": "delete" in its body) is checked:
+//   - it names a record this test created (an id from a response to the test's own create/save
+//     request, or a value passed to ownRecord()) -> sent to the system for real;
+//   - otherwise it never reaches the system. SPECTRA_DELETE_MODE=simulate (default) answers it with
+//     success so the screen goes on as after a delete; block makes it fail; allow turns the guard off.
+// Each stopped request is written in the test's notes ("delete-guard").
+const DELETE_PATH_RE = /(?:(?:^|[\\/_.\\-?=&])(?:delete|remove|destroy|purge|erase|trash|DELETE|REMOVE)|[a-z0-9](?:Delete|Remove|Destroy|Purge|Erase|Trash))(?=[\\/_.\\-?=&A-Z0-9]|$)/;
+const DELETE_BODY_RE = /["']?(?:action|operation|op|mode|method)["']?\\s*[:=]\\s*["']?(?:delete|remove|destroy)\\b/i;
+const ID_KEY_RE = /(^id$|_id$|Id$|ID$|^uuid$|^key$|^code$|No$|_no$|Number$)/;
+const ownValues = new WeakMap<Page, Set<string>>();
+const guarded = new WeakSet<Page>();
+
+export function isDeleteRequest(method: string, url: string, body: string | null): boolean {{
+  const m = String(method || '').toUpperCase();
+  if (m === 'DELETE') return true;
+  if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return false;
+  let path = url;
+  try {{ const u = new URL(url); path = u.pathname + u.search; }} catch {{ /* keep url */ }}
+  return DELETE_PATH_RE.test(path) || DELETE_BODY_RE.test(String(body || '').slice(0, 4000));
+}}
+
+function owned(page: Page): Set<string> {{
+  let set = ownValues.get(page);
+  if (!set) {{ set = new Set(); ownValues.set(page, set); }}
+  return set;
+}}
+
+// Mark a value (the unique name or number of a record this test created) as safe to delete.
+export function ownRecord(page: Page, value: string): string {{
+  const v = String(value ?? '').trim();
+  if (v.length >= 3) owned(page).add(v);
+  return value;
+}}
+
+function harvestIds(obj: any, out: Set<string>, depth = 0) {{
+  if (!obj || depth > 4 || out.size > 200) return;
+  if (Array.isArray(obj)) {{ for (const x of obj.slice(0, 20)) harvestIds(x, out, depth + 1); return; }}
+  if (typeof obj !== 'object') return;
+  for (const [k, v] of Object.entries(obj)) {{
+    if ((typeof v === 'string' || typeof v === 'number') && ID_KEY_RE.test(k) && String(v).length >= 3) out.add(String(v));
+    else if (v && typeof v === 'object') harvestIds(v, out, depth + 1);
+  }}
+}}
+
+function note(text: string) {{
+  try {{ test.info().annotations.push({{ type: 'delete-guard', description: text }}); }} catch {{ /* outside a test */ }}
+}}
+
+export async function guardDeletes(page: Page) {{
+  const mode = String(process.env.SPECTRA_DELETE_MODE || 'simulate').toLowerCase();
+  if (mode === 'allow' || guarded.has(page)) return;
+  guarded.add(page);
+  await page.route('**/*', async (route) => {{
+    const req = route.request();
+    const body = req.postData();
+    if (!isDeleteRequest(req.method(), req.url(), body)) {{
+      if (!['POST', 'PUT', 'PATCH'].includes(req.method())) return route.fallback();
+      // a create / save: remember the ids the system returns, before the page sees the answer
+      // (the page may delete the new record straight away)
+      let res;
+      try {{ res = await route.fetch(); }} catch {{ return route.fallback(); }}
+      try {{
+        if (/json/i.test(res.headers()['content-type'] || '')) harvestIds(await res.json(), owned(page));
+      }} catch {{ /* not JSON */ }}
+      return route.fulfill({{ response: res }});
+    }}
+    const hay = decodeURIComponent(req.url()) + ' ' + String(body || '');
+    const mine = [...owned(page)].find(v => hay.includes(v));
+    let where = req.url();
+    try {{ where = new URL(req.url()).pathname; }} catch {{ /* keep url */ }}
+    if (mine) {{
+      note(`ลบจริง: ${{req.method()}} ${{where}} (รายการที่ test นี้สร้างเอง: ${{mine}})`);
+      return route.fallback();
+    }}
+    if (mode === 'block') {{
+      note(`กันการลบ: ${{req.method()}} ${{where}} — ไม่ได้ส่งไปที่ระบบ (รายการนี้ test ไม่ได้สร้างเอง)`);
+      return route.abort('blockedbyclient');
+    }}
+    note(`จำลองการลบ: ${{req.method()}} ${{where}} — ไม่ได้ส่งไปที่ระบบ ตอบว่าสำเร็จแทน ข้อมูลจริงไม่ถูกลบ`);
+    return route.fulfill({{ status: 200, contentType: 'application/json',
+      body: JSON.stringify({{ success: true, status: 'success', code: 200, message: 'Deleted', data: null }}) }});
+  }});
+}}
+
 export async function openApp(page: Page) {{
   skipIfNotReady();
+  await guardDeletes(page);
   await startLiveView(page);
   await page.goto(BASE_URL, {{ waitUntil: 'domcontentloaded' }});
 }}
@@ -2723,7 +2810,7 @@ Write ONE Playwright spec file for the menu "{menu}" of a web system at {target_
 # Rules (mandatory)
 1. Start with:
    import {{ test, expect }} from '@playwright/test';
-   import {{ login, openApp, BASE_URL, td, tdFile }} from './spectra_auth';
+   import {{ login, openApp, BASE_URL, td, tdFile, ownRecord }} from './spectra_auth';
 2. Write exactly one test per test case above, none skipped, titled exactly '<Test Case ID>: <title>'.
 3. Inside test.describe('{menu}', ...) use test.beforeEach(async ({{ page }}) => {{ await login(page); }}).
    Test cases about the login screen itself go in a separate test.describe that calls openApp(page) instead.
@@ -2758,6 +2845,18 @@ Write ONE Playwright spec file for the menu "{menu}" of a web system at {target_
    expected system behaviour (expect(x, 'ระบบต้องแสดงข้อความ ...')), and assert what the system shows rather than
    what the script did. Never loosen an assertion, add a catch or make it optional to make a test pass: a system
    that behaves differently from the Expected Result must fail the test, because it is a defect to report.
+12. Deleting (the system under test holds real data): a test must never delete a record it did not create.
+   - A test that checks a delete works: first create its own record with a unique value
+     (const name = ownRecord(page, `${{td('<Test Case ID>', '<key>')}}-${{Date.now()}}`)), find that row by the
+     unique value, delete it, then assert it is gone. ownRecord() tells the delete guard this record may really
+     be deleted.
+   - A test that checks only the Delete button, its permission, the confirmation dialog or its message: open the
+     dialog, assert it, then click the dialog's Cancel / ยกเลิก / No button and assert the row is still there.
+   - A test whose record cannot be created by the test (a status set by another system, e.g. Partial Accept):
+     select the row from Test Data, confirm the delete and assert what the screen shows. The delete guard in
+     login() stops the request before it reaches the system and answers it with success, so the test checks
+     the screen only; write a comment: // ลบจำลอง: ตรวจเฉพาะหน้าจอ ข้อมูลจริงไม่ถูกลบ
+   - Never call the system's delete API directly (page.request / fetch) and never remove page routes.
 
 Return only the complete file in one ```typescript code block.
 """
