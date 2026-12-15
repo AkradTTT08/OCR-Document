@@ -617,6 +617,14 @@
   let showProfileMenu = false;
   let showMyProfileModal = false;
   let showTutorial = false;
+  // "Spectra QA Doc" (full-screen docs site), loaded on first open
+  let showDocs = false;
+  let SpectraDocs = null;
+  async function openDocs() {
+    if (!SpectraDocs) SpectraDocs = (await import("./lib/SpectraDocs.svelte")).default;
+    showDocs = true;
+  }
+  if (typeof window !== "undefined" && window.location.hash.startsWith("#docs")) openDocs();
   let legalModalType = null;
   let myProfileFormData = {
     display_name: "",
@@ -2511,6 +2519,30 @@
 
         <div class="sidebar-footer">
           <button
+            class="btn-docs"
+            on:click={openDocs}
+            title="เอกสารระบบ Spectra QA (Spectra QA Doc)"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              width="18"
+              height="18"
+            >
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              <line x1="8" y1="7" x2="16" y2="7" />
+              <line x1="8" y1="11" x2="14" y2="11" />
+            </svg>
+            {#if !isSidebarCollapsed}
+              <span class="footer-btn-text">Spectra QA Doc</span>
+              <span class="docs-badge">Docs</span>
+            {/if}
+          </button>
+
+          <button
             class="btn-tutorial"
             on:click={() => (showTutorial = true)}
             title="เปิดคู่มือการใช้งาน (Tutorial Guide)"
@@ -2942,6 +2974,10 @@
     on:confirm={() => resolveConfirmDialog(true)}
     on:cancel={() => resolveConfirmDialog(false)}
   />
+{/if}
+
+{#if showDocs && SpectraDocs && !$showLogin}
+  <svelte:component this={SpectraDocs} on:close={() => (showDocs = false)} />
 {/if}
 
 <!-- Tutorial Overlay -->
@@ -4761,6 +4797,61 @@
   .sidebar.collapsed .sidebar-footer {
     padding: 10px 8px;
     align-items: center;
+  }
+
+  /* ── Spectra QA Doc Button ── */
+  .btn-docs {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 12px;
+    background: linear-gradient(90deg, rgba(6, 182, 212, 0.08), rgba(99, 102, 241, 0.06));
+    border: 1px solid rgba(34, 211, 238, 0.22);
+    color: rgba(103, 232, 249, 0.92);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    border-radius: var(--radius-md);
+    transition: all 0.25s ease;
+    position: relative;
+    overflow: hidden;
+  }
+  .btn-docs::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 35%, rgba(255, 255, 255, 0.08) 50%, transparent 65%);
+    transform: translateX(-100%);
+    animation: docs-shine 4s ease-in-out infinite;
+  }
+  @keyframes docs-shine {
+    55%, 100% { transform: translateX(100%); }
+  }
+  .sidebar.collapsed .btn-docs {
+    width: 44px;
+    height: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+  .btn-docs:hover {
+    background: linear-gradient(90deg, rgba(6, 182, 212, 0.16), rgba(99, 102, 241, 0.12));
+    border-color: rgba(34, 211, 238, 0.42);
+    color: #a5f3fc;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 14px rgba(6, 182, 212, 0.16);
+  }
+  .docs-badge {
+    margin-left: auto;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.5px;
+    padding: 2px 7px;
+    background: rgba(6, 182, 212, 0.16);
+    border: 1px solid rgba(34, 211, 238, 0.3);
+    border-radius: 20px;
+    color: #67e8f9;
+    font-family: var(--font-en);
   }
 
   /* ── Tutorial Button ── */
