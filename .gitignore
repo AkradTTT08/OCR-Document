@@ -59,3 +59,4 @@ backend/playwright_tests/spectra-live.config.ts
 backend/playwright_tests/spectra_live_reporter.js
 backend/playwright_tests/*/test-data.json
 backend/playwright_tests/*/test-files/
+backend/playwright_tests/test-results/

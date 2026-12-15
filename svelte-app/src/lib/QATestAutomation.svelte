@@ -3365,6 +3365,13 @@
                 </div>
               {/if}
               {#if generateResult.suites}
+                {@const suiteTcCount = new Set(generateResult.suites.flatMap(s => s.covered_test_cases || [])).size}
+                {@const suiteTestCount = generateResult.suites.reduce((n, s) => n + (s.test_count || 0), 0)}
+                <div class="suite-totals" aria-label="สรุปไฟล์สคริปต์">
+                  <span>📁 ทั้งหมด <strong>{generateResult.suites.length}</strong> ไฟล์</span>
+                  <span>🧪 <strong>{suiteTcCount}</strong> Test Case</span>
+                  {#if suiteTestCount !== suiteTcCount}<span>▶ <strong>{suiteTestCount}</strong> test ในสคริปต์</span>{/if}
+                </div>
                 <div class="suite-list">
                   {#each generateResult.suites as suite}
                     <div
@@ -3377,11 +3384,11 @@
                       on:keydown={(e) => handleActivateKeydown(e, () => (selectedTestSuite = suite))}
                     >
                       <div class="suite-header">
-                        <strong>{suite.menu_name}</strong>
+                        <strong class="suite-title">{suite.menu_name}</strong>
                         <span class="test-count">{suite.test_count} Tests</span>
                       </div>
                       <div class="suite-meta">
-                        <span>{suite.file_name}</span>
+                        <span class="suite-file" title={suite.file_name}>{suite.file_name}</span>
                       </div>
                       <div class="suite-mini-scores">
                         <span>{(suite.covered_test_cases || []).slice(0, 3).join(', ')}{(suite.covered_test_cases || []).length > 3 ? ' …' : ''}</span>
@@ -4957,6 +4964,9 @@
 
   .suite-mini-scores {
     display: flex;
+    flex-wrap: wrap;
+    min-width: 0;
+    overflow-wrap: anywhere;
     gap: 10px;
     font-size: 11.5px;
     color: #94a3b8;
@@ -6133,6 +6143,39 @@
     gap: 6px;
     font-size: 12px;
     color: #94a3b8;
+    min-width: 0;
+  }
+
+  /* long menu titles and file names wrap inside the card instead of running past its edge */
+  .suite-title {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .suite-file {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-all;
+  }
+
+  .suite-totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 18px;
+    margin: 4px 0 12px;
+    padding: 9px 14px;
+    border-radius: 10px;
+    background: rgba(99, 102, 241, 0.1);
+    border: 1px solid rgba(99, 102, 241, 0.3);
+    font-size: 13px;
+    color: #cbd5e1;
+  }
+
+  .suite-totals strong {
+    color: #f8fafc;
+    font-variant-numeric: tabular-nums;
   }
 
   .code-preview-container {
