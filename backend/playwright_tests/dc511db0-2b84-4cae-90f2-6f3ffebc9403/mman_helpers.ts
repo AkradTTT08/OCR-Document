@@ -147,8 +147,26 @@ export async function createDraft(page: Page, rcn: string, dir: Dir = 'inbound')
   await page.waitForTimeout(1500);
   const late = page.getByText(/เกินกำหนด 48 ชั่วโมง/).first();
   if (await late.isVisible()) throw new Error(`RCN ${rcn} เกินกรอบ 48 ชม. หลัง ETA/ETD แล้ว ระบบไม่ให้บันทึก — ต้องใช้ RCN ที่ยังอยู่ในกรอบเวลา`);
+  // The system fills Container Operator Tax Number / Branch (required) from the logged-in company;
+  // when it is slow they are still empty, and saving then is refused. Wait for the system to fill
+  // them (as a user would see) instead of typing values, so a real gap in the system still fails.
+  for (const field of ['container-oper-tax', 'container-oper-branch']) {
+    const box = page.locator(`#mscm-${dir}-${field}`);
+    if (await box.count()) {
+      await expect(box, `ระบบต้องเติม ${field === 'container-oper-tax' ? 'Container Operator Tax Number' : 'Container Operator Branch'} `
+        + 'จากบริษัทที่ login อยู่ให้อัตโนมัติก่อนบันทึก').not.toHaveValue('', { timeout: 30000 });
+    }
+  }
   await page.getByRole('button', { name: 'บันทึก', exact: true }).first().click();
-  await page.waitForURL(/\/mgt\/edit\//, { timeout: 30000 });
+  await page.waitForURL(/\/mgt\/edit\//, { timeout: 30000 }).catch(() => {});
+  if (!/\/mgt\/edit\//.test(page.url())) {
+    // say why the system refused, so the failure shows whether the system or the input is wrong
+    const shown = (await page.locator('.ant-message, .ant-notification, .ant-form-item-explain-error, .alert-overlay:visible, '
+      + '[role="alert"], [role="dialog"]:visible, .swal2-popup').allInnerTexts())
+      .map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    test.info().annotations.push({ type: 'evidence', description: `กดบันทึกแล้วยังอยู่ที่ ${page.url()} · ข้อความ: ${shown.join(' / ') || '-'}` });
+    expect(page.url(), `บันทึก Draft MMAN แล้วต้องไปหน้า Edit (ข้อความจากระบบ: ${shown.join(' / ') || '-'})`).toMatch(/\/mgt\/edit\//);
+  }
   await settle(page, 1200);
   const ref = await fixedRef(page);
   return { ref, url: page.url() };

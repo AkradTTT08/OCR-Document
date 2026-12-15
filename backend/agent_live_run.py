@@ -81,7 +81,11 @@ const TC_RE = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*?-\d+[A-Za-z]?)\s*:/;
 const MAX_STEPS = 80;
 const NOT_READY = '[ยังไม่พร้อมรัน]';
 
-function clean(s, n) { return String(s || '').replace(ANSI, '').slice(0, n || 4000); }
+// The test account's password never reaches the run state, the report or the history (a Fill step's
+// title carries the typed value).
+const SECRETS = [process.env.SPECTRA_TEST_PASSWORD].filter(v => v && String(v).length >= 4).map(String);
+function mask(text) { let t = text; for (const v of SECRETS) t = t.split(v).join('••••••'); return t; }
+function clean(s, n) { return mask(String(s || '').replace(ANSI, '')).slice(0, n || 4000); }
 function rel(file) { try { return path.relative(process.cwd(), file).split(path.sep).join('/'); } catch { return String(file || ''); } }
 function loc(l) { return l ? { file: rel(l.file), line: l.line, column: l.column } : null; }
 
@@ -196,6 +200,11 @@ class SpectraLiveReporter {
     } else if (status === 'timedOut' || status === 'interrupted') status = 'failed';
     row.status = status;
     row.duration_ms = result.duration;
+    // evidence and known-defect notes, for the Test Case result export
+    row.expected_fail = test.expectedStatus === 'failed';
+    row.notes = ann.filter(a => a.description && !['skip', 'fixme'].includes(String(a.type || '').toLowerCase()))
+      .map(a => ({ type: String(a.type || ''), text: clean(String(a.description), 800) }))
+      .filter((n, i, all) => all.findIndex(m => m.type === n.type && m.text === n.text) === i).slice(0, 10);
     if (note) row.reason = clean(String(note.description).replace(NOT_READY, '').trim(), 500);
     const err = (result.errors || [])[0] || result.error;
     if (err) {
@@ -374,6 +383,9 @@ def _run_job(job: dict, cmd: list, tests_dir: str, env: dict, timeout_s: int) ->
             job.pop("_proc", None)
             if _ACTIVE["job_id"] == job["job_id"]:
                 _ACTIVE["job_id"] = None
+        if job.get("status") in ("done", "stopped"):   # kept for the run history (Phase 5)
+            from agent_run_history import save_run
+            save_run(job, read_state(job))
 
 
 def start_live_run(project_id: str, files: list, test_cases: Optional[list] = None,
@@ -476,8 +488,10 @@ def job_status(job: dict) -> dict:
     """What the modal polls: the job, the reporter state and the Test Case behind each test."""
     state = read_state(job)
     tcs = job.get("test_cases") or {}
+    from agent_failure_cause import classify
     for t in state.get("tests") or []:
         t["test_case"] = tcs.get(t.get("tc_id") or "")
+        t["cause"] = classify(t)   # whose fault: system under test, script, environment or data
     frame = os.path.join(job["run_dir"], "frame.jpg")
     try:
         frame_version = int(os.path.getmtime(frame) * 1000)
@@ -490,6 +504,51 @@ def job_status(job: dict) -> dict:
     if job["status"] != "running":
         out["output"] = _output_tail(job)
     return out
+
+
+STREAM_MAX_FPS = 15
+STREAM_IDLE_SECONDS = 1800
+
+
+def _read_jpeg(path: str) -> Optional[bytes]:
+    """The frame, if it is a whole JPEG (the writer may be part-way through on Windows)."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    return data if len(data) > 4 and data[:2] == b"\xff\xd8" and data[-2:] == b"\xff\xd9" else None
+
+
+def frame_stream(job: dict):
+    """Live screen as a stream: every new frame, as 4-byte big-endian length + JPEG bytes.
+
+    The modal reads it with fetch (so the login header goes with it) and draws each frame as it
+    arrives, instead of polling one picture every 0.7 s. Ends when the run ends; a zero-length
+    record is sent about every 10 s with no new frame, so a closed tab is noticed."""
+    path = os.path.join(job["run_dir"], "frame.jpg")
+    last_mtime, last_sent, idle_since = None, 0.0, time.time()
+    gap = 1.0 / STREAM_MAX_FPS
+    while True:
+        running = job.get("status") == "running"
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            mtime = None
+        if mtime is not None and mtime != last_mtime:
+            data = _read_jpeg(path)
+            if data:
+                last_mtime = mtime
+                last_sent = idle_since = time.time()
+                yield len(data).to_bytes(4, "big") + data
+        if not running:
+            return
+        if time.time() - last_sent > 10:
+            last_sent = time.time()
+            yield b"\x00\x00\x00\x00"
+        if time.time() - idle_since > STREAM_IDLE_SECONDS:
+            return
+        time.sleep(gap)
 
 
 def image_path(job: dict, name: str) -> Optional[str]:
@@ -547,10 +606,13 @@ def build_report_html(job: dict, project_name: str = "") -> str:
         err = t.get("error") or {}
         if err.get("location"):
             where = f"{err['location'].get('file')}:{err['location'].get('line')}"
+        name = tc.get('title') or re.sub(r"^[A-Z0-9]+-[A-Z0-9]+-\d+:?\s*", "", t.get('title', ''))
+        short_where = where.split('/')[-1] if where else ''
         rows.append(
-            f"<tr><td><a href='#{anchor}'>{e(t.get('tc_id') or '-')}</a></td><td>{e(tc.get('title') or t.get('title', ''))}</td>"
-            f"<td>{e(tc.get('req_code') or '')}</td><td>{pill(t.get('status', ''))}</td>"
-            f"<td>{round((t.get('duration_ms') or 0) / 1000, 1)} s</td><td class='mono'>{e(where)}</td></tr>")
+            f"<tr><td class='nw'><a href='#{anchor}'>{e(t.get('tc_id') or '-')}</a></td><td>{e(name)}</td>"
+            f"<td>{e(tc.get('req_code') or '-')}</td><td>{pill(t.get('status', ''))}"
+            + (f"<div class='who'>{e(t['cause']['icon'])} {e(t['cause']['label'])}</div>" if t.get('cause') else "") + "</td>"
+            f"<td class='nw'>{round((t.get('duration_ms') or 0) / 1000, 1)} s</td><td class='mono' title='{e(where)}'>{e(short_where)}</td></tr>")
 
         steps_html = []
         for s in t.get("steps") or []:
@@ -571,6 +633,12 @@ def build_report_html(job: dict, project_name: str = "") -> str:
             shot = ""
         failed_step = next((s for s in t.get("steps") or [] if s.get("n") == err.get("step")), None)
         err_html = ""
+        cause = t.get("cause")
+        cause_html = ""
+        if cause:
+            cause_html = (f"<div class='cause {e(cause['who'])}'><b>{e(cause['icon'])} {e(cause['label'])}"
+                          f"{'' if cause.get('sure') else ' (น่าจะเป็น)'}</b><div>{e(cause['explain'])}</div>"
+                          f"<div class='advice'>ควรทำ: {e(cause['advice'])}</div></div>")
         if err:
             err_html = (
                 "<div class='err'><b>Error ที่เกิดขึ้น</b>"
@@ -600,59 +668,203 @@ def build_report_html(job: dict, project_name: str = "") -> str:
             f"<h3>{e(t.get('tc_id') or '')} {e(t.get('title', ''))} {pill(t.get('status', ''))}</h3>"
             f"<div class='muted'>ไฟล์ {e(t.get('file', ''))}:{t.get('line', '')} · {round((t.get('duration_ms') or 0) / 1000, 1)} วินาที"
             + (f" · เหตุผล: {e(t.get('reason', ''))}" if t.get("reason") and not err else "") + "</div>"
-            + tc_html + err_html
+            + cause_html + tc_html + err_html
             + (f"<details {'open' if err else ''}><summary>ขั้นตอนที่รัน ({len(t.get('steps') or [])})</summary><ul class='steps'>{''.join(steps_html)}</ul></details>" if steps_html else "")
             + (f"<figure><img src='{shot}' alt='screenshot'><figcaption>หน้าจอเมื่อจบ test</figcaption></figure>" if shot else "")
             + "</section>")
 
-    started = st.get("started_at") or ""
-    files = ", ".join(st.get("files") or [])
+    return _report_page(st, counts, verdict, rows, details, project_name)
+
+
+SYSTEM_NAME = "Spectra QA"
+_LOGO_CACHE: dict = {}
+
+
+def _logo_data_uri() -> str:
+    """The Spectra QA logo (svelte-app/public/spectra-logo.png), shrunk for the report; '' if missing."""
+    if "uri" in _LOGO_CACHE:
+        return _LOGO_CACHE["uri"]
+    uri = ""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "svelte-app", "public", "spectra-logo.png")
+    try:
+        try:
+            from io import BytesIO
+            from PIL import Image
+            with Image.open(path) as im:
+                im.thumbnail((160, 160))
+                out = BytesIO()
+                im.save(out, format="PNG", optimize=True)
+                data = out.getvalue()
+        except ImportError:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        uri = "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    except OSError:
+        uri = ""
+    _LOGO_CACHE["uri"] = uri
+    return uri
+
+
+def _fmt_when(iso: str) -> str:
+    try:
+        d = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        if d.tzinfo:
+            d = d.astimezone()
+        return d.strftime("%d/%m/%Y %H:%M:%S")
+    except (ValueError, TypeError):
+        return str(iso or "-")
+
+
+def _duration(a: str, b: str) -> str:
+    try:
+        sec = int((datetime.fromisoformat(str(b)) - datetime.fromisoformat(str(a))).total_seconds())
+    except (ValueError, TypeError):
+        return "-"
+    if sec < 0:
+        return "-"
+    return f"{sec // 3600} ชม. {sec % 3600 // 60} นาที" if sec >= 3600 else f"{sec // 60} นาที {sec % 60} วินาที"
+
+
+def _report_page(st: dict, counts: dict, verdict: str, rows: list, details: list, project_name: str) -> str:
+    e = html.escape
+    year = datetime.now().year
+    logo = _logo_data_uri()
+    passed = counts.get("passed", 0) + counts.get("flaky", 0)
+    failed = counts.get("failed", 0)
+    skipped = counts.get("skipped", 0) + counts.get("fixme", 0)
+    not_ready = counts.get("not_ready", 0)
+    ran = passed + failed
+    rate = round(100 * passed / ran) if ran else None
+    files = st.get("files") or []
+    file_list = "".join(f"<li>{e(f.split('/')[-1])}</li>" for f in files[:60]) + (f"<li>… อีก {len(files) - 60} ไฟล์</li>" if len(files) > 60 else "")
+    verdict_th = VERDICT_TH.get(verdict, verdict)
+    tone = "bad" if failed else ("ok" if passed else "warn")
+    logo_html = f"<img class='logo' src='{logo}' alt='{SYSTEM_NAME}'>" if logo else "<div class='logo logo-text'>S</div>"
     return f"""<!DOCTYPE html>
-<html lang="th"><head><meta charset="utf-8"><title>รายงานผลรันทดสอบ Playwright {e(project_name)}</title>
+<html lang="th"><head><meta charset="utf-8"><title>{SYSTEM_NAME} · รายงานผลการทดสอบ {e(project_name)}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
- body {{ font-family: 'Sarabun','Noto Sans Thai','Segoe UI',sans-serif; margin: 0; background: #f6f7fb; color: #1e293b; }}
- main {{ max-width: 1100px; margin: 0 auto; padding: 28px 24px 60px; }}
- h1 {{ font-size: 24px; margin: 0 0 4px; }} h2 {{ font-size: 18px; margin: 28px 0 10px; }} h3 {{ font-size: 15.5px; margin: 0 0 6px; }}
- .muted {{ color: #64748b; font-size: 13px; }}
- .cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 16px; }}
- .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; }}
- .card b {{ display: block; font-size: 22px; }}
- table {{ width: 100%; border-collapse: collapse; background: #fff; font-size: 13.5px; }}
- th, td {{ border-bottom: 1px solid #e2e8f0; padding: 7px 9px; text-align: left; vertical-align: top; }}
- th {{ background: #f1f5f9; }}
+ :root {{ --primary: #6366f1; --secondary: #a855f7; --accent: #06b6d4; --ok: #10b981; --bad: #f43f5e; --warn: #f59e0b;
+   --ink: #0f172a; --muted: #64748b; --line: #e2e8f0; --navy: #050814; }}
+ * {{ box-sizing: border-box; }}
+ body {{ font-family: 'Sarabun','Noto Sans Thai','Segoe UI',sans-serif; margin: 0; background: #f4f6fb; color: var(--ink); }}
+ .brand {{ background: radial-gradient(circle at 12% 20%, rgba(99,102,241,.55), transparent 55%), radial-gradient(circle at 88% 10%, rgba(168,85,247,.45), transparent 50%), var(--navy); color: #f8fafc; }}
+ .brand-in {{ max-width: 1160px; margin: 0 auto; padding: 26px 28px 30px; }}
+ .brand-top {{ display: flex; align-items: center; gap: 14px; }}
+ .logo {{ width: 54px; height: 54px; border-radius: 14px; object-fit: contain; background: rgba(255,255,255,.06); padding: 4px; }}
+ .logo-text {{ display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 800; background: linear-gradient(135deg, var(--primary), var(--secondary)); }}
+ .sys {{ font-size: 20px; font-weight: 800; letter-spacing: .02em; }}
+ .sys small {{ display: block; font-size: 12px; font-weight: 500; color: #a5b4fc; letter-spacing: .08em; text-transform: uppercase; }}
+ .doc-tag {{ margin-left: auto; font-size: 12px; padding: 5px 12px; border: 1px solid rgba(165,180,252,.35); border-radius: 999px; color: #c7d2fe; }}
+ h1 {{ font-size: 27px; margin: 22px 0 6px; }}
+ .sub {{ color: #cbd5e1; font-size: 14px; }}
+ .meta {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 18px; }}
+ .meta div {{ background: rgba(255,255,255,.06); border: 1px solid rgba(148,180,255,.16); border-radius: 10px; padding: 9px 12px; font-size: 13px; color: #cbd5e1; }}
+ .meta b {{ display: block; color: #f8fafc; font-size: 14.5px; margin-top: 2px; }}
+ main {{ max-width: 1160px; margin: -14px auto 0; padding: 0 28px 40px; position: relative; }}
+ .summary {{ display: grid; grid-template-columns: 240px 1fr; gap: 14px; }}
+ .verdict {{ background: #fff; border-radius: 14px; border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(15,23,42,.08); padding: 18px; display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }}
+ .ring {{ width: 128px; height: 128px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+   background: conic-gradient(var(--ok) calc(var(--p) * 1%), #fee2e2 0); }}
+ .ring span {{ width: 98px; height: 98px; border-radius: 50%; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 26px; font-weight: 800; }}
+ .ring small {{ font-size: 11px; font-weight: 500; color: var(--muted); }}
+ .verdict .v {{ font-weight: 700; font-size: 15px; }}
+ .verdict.ok .v {{ color: #047857; }} .verdict.bad .v {{ color: #be123c; }} .verdict.warn .v {{ color: #b45309; }}
+ .cards {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }}
+ .card {{ background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; box-shadow: 0 10px 30px rgba(15,23,42,.06); border-top: 4px solid #cbd5e1; }}
+ .card span {{ font-size: 13px; color: var(--muted); }}
+ .card b {{ display: block; font-size: 30px; line-height: 1.15; margin-top: 4px; }}
+ .card.total {{ border-top-color: var(--primary); }} .card.ok {{ border-top-color: var(--ok); }} .card.ok b {{ color: #047857; }}
+ .card.bad {{ border-top-color: var(--bad); }} .card.bad b {{ color: #be123c; }} .card.warn {{ border-top-color: var(--warn); }} .card.warn b {{ color: #b45309; }}
+ .card.nodata {{ border-top-color: var(--accent); }} .card.nodata b {{ color: #0e7490; }}
+ .files {{ margin-top: 12px; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; font-size: 13px; }}
+ .files ul {{ margin: 6px 0 0; padding-left: 18px; columns: 2; color: #334155; }}
+ h2 {{ font-size: 18px; margin: 30px 0 12px; display: flex; align-items: center; gap: 10px; }}
+ h2::before {{ content: ''; width: 5px; height: 20px; border-radius: 3px; background: linear-gradient(var(--primary), var(--secondary)); }}
+ h3 {{ font-size: 15.5px; margin: 0 0 6px; }}
+ .muted {{ color: var(--muted); font-size: 13px; }}
+ table {{ width: 100%; border-collapse: separate; border-spacing: 0; background: #fff; font-size: 13.5px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }}
+ th, td {{ border-bottom: 1px solid var(--line); padding: 9px 11px; text-align: left; vertical-align: top; }}
+ th {{ background: linear-gradient(135deg, #eef2ff, #f5f3ff); color: #3730a3; font-weight: 700; }}
+ tbody tr:nth-child(even) td {{ background: #fafbff; }}
+ tbody tr:last-child td {{ border-bottom: none; }}
+ a {{ color: #4f46e5; text-decoration: none; font-weight: 600; }}
+ .nw {{ white-space: nowrap; }}
  .mono, code, pre {{ font-family: Consolas, 'Cascadia Code', monospace; font-size: 12.5px; }}
- .pill {{ display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e2e8f0; }}
- .pill.passed, .pill.flaky {{ background: #dcfce7; color: #166534; }} .pill.failed {{ background: #fee2e2; color: #991b1b; }}
- .pill.not_ready {{ background: #e0e7ff; color: #3730a3; }}
+ .pill {{ display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: #e2e8f0; white-space: nowrap; }}
+ .pill.passed, .pill.flaky {{ background: #d1fae5; color: #065f46; }} .pill.failed {{ background: #ffe4e6; color: #9f1239; }}
+ .pill.not_ready {{ background: #cffafe; color: #155e75; }}
  .pill.skipped, .pill.fixme {{ background: #fef3c7; color: #92400e; }}
- .test {{ background: #fff; border: 1px solid #e2e8f0; border-left: 5px solid #94a3b8; border-radius: 10px; padding: 14px 16px; margin: 12px 0; page-break-inside: avoid; }}
- .test.passed {{ border-left-color: #22c55e; }} .test.failed {{ border-left-color: #ef4444; }} .test.skipped, .test.fixme {{ border-left-color: #f59e0b; }} .test.not_ready {{ border-left-color: #6366f1; }}
- .tc {{ background: #f8fafc; border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13.5px; }}
- .err {{ background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 13.5px; }}
- .err pre {{ white-space: pre-wrap; margin: 6px 0 0; }} .snippet {{ background: #1e293b; color: #e2e8f0; padding: 8px; border-radius: 6px; }}
- .steps {{ list-style: none; padding-left: 4px; }} .steps li {{ margin: 3px 0; font-size: 13px; }} .steps li.failed code {{ color: #b91c1c; font-weight: 700; }}
- .sn {{ display: inline-block; min-width: 20px; color: #64748b; }} .hook {{ font-size: 11px; background: #e0e7ff; color: #3730a3; border-radius: 4px; padding: 0 5px; }}
- .err-line {{ color: #b91c1c; white-space: pre-wrap; font-size: 12.5px; margin-left: 24px; }}
- figure {{ margin: 10px 0 0; }} figure img {{ max-width: 100%; border: 1px solid #e2e8f0; border-radius: 6px; }}
- figcaption {{ font-size: 12px; color: #64748b; }}
- @media print {{ body {{ background: #fff; }} details {{ display: block; }} details > summary {{ display: none; }} }}
-</style></head><body><main>
-<h1>รายงานผลรันทดสอบ Playwright</h1>
-<div class="muted">{e(project_name)} · เริ่ม {e(started)} · จบ {e(st.get('finished_at') or '-')} · ไฟล์: {e(files)}</div>
-<div class="cards">
- <div class="card">ผลรวม<b>{e(VERDICT_TH.get(verdict, verdict))}</b></div>
- <div class="card">ทั้งหมด<b>{counts.get('total', 0)}</b></div>
- <div class="card">ผ่าน<b>{counts.get('passed', 0)}</b></div>
- <div class="card">ล้มเหลว<b>{counts.get('failed', 0)}</b></div>
- <div class="card">ถูกข้าม<b>{counts.get('skipped', 0) + counts.get('fixme', 0)}</b></div>
- <div class="card">ยังไม่มี Test Data จริง<b>{counts.get('not_ready', 0)}</b></div>
+ .test {{ background: #fff; border: 1px solid var(--line); border-left: 5px solid #94a3b8; border-radius: 12px; padding: 14px 18px; margin: 12px 0; page-break-inside: avoid; box-shadow: 0 6px 18px rgba(15,23,42,.04); }}
+ .test.passed {{ border-left-color: var(--ok); }} .test.failed {{ border-left-color: var(--bad); }} .test.skipped, .test.fixme {{ border-left-color: var(--warn); }} .test.not_ready {{ border-left-color: var(--accent); }}
+ .tc {{ background: #f8fafc; border: 1px solid #eef2f7; border-radius: 10px; padding: 9px 13px; margin: 9px 0; font-size: 13.5px; }}
+ .err {{ background: #fff1f2; border: 1px solid #fecdd3; border-radius: 10px; padding: 9px 13px; margin: 9px 0; font-size: 13.5px; }}
+ .err pre {{ white-space: pre-wrap; margin: 6px 0 0; }} .snippet {{ background: #0f172a; color: #e2e8f0; padding: 9px; border-radius: 8px; }}
+ details summary {{ cursor: pointer; color: #4f46e5; font-weight: 600; font-size: 13.5px; }}
+ .steps {{ list-style: none; padding-left: 4px; }} .steps li {{ margin: 3px 0; font-size: 13px; }} .steps li.failed code {{ color: #be123c; font-weight: 700; }}
+ .sn {{ display: inline-block; min-width: 22px; color: var(--muted); }} .hook {{ font-size: 11px; background: #e0e7ff; color: #3730a3; border-radius: 4px; padding: 0 5px; }}
+ .err-line {{ color: #be123c; white-space: pre-wrap; font-size: 12.5px; margin-left: 26px; }}
+ figure {{ margin: 10px 0 0; }} figure img {{ max-width: 100%; border: 1px solid var(--line); border-radius: 8px; }}
+ figcaption {{ font-size: 12px; color: var(--muted); }}
+ .cause {{ border-radius: 10px; padding: 9px 13px; margin: 9px 0; font-size: 13.5px; border: 1px solid #e2e8f0; background: #f8fafc; }}
+ .cause.system {{ background: #fff1f2; border-color: #fecdd3; }} .cause.system b {{ color: #be123c; }}
+ .cause.script {{ background: #f5f3ff; border-color: #ddd6fe; }} .cause.script b {{ color: #6d28d9; }}
+ .cause.environment {{ background: #ecfeff; border-color: #a5f3fc; }} .cause.environment b {{ color: #0e7490; }}
+ .cause.data {{ background: #fffbeb; border-color: #fde68a; }} .cause.data b {{ color: #b45309; }}
+ .cause.spec {{ background: #fff7ed; border-color: #fdba74; }} .cause.spec b {{ color: #c2410c; }}
+ .cause .advice {{ color: #475569; margin-top: 3px; }}
+ .who {{ font-size: 12px; color: #475569; white-space: nowrap; }}
+ .note {{ background: #fffbeb; border: 1px solid #fde68a; color: #92400e; border-radius: 10px; padding: 9px 13px; margin-top: 12px; font-size: 13.5px; }}
+ footer {{ background: var(--navy); color: #94a3b8; margin-top: 30px; }}
+ .foot {{ max-width: 1160px; margin: 0 auto; padding: 18px 28px; display: flex; align-items: center; gap: 14px; font-size: 12.5px; flex-wrap: wrap; }}
+ .foot img {{ width: 30px; height: 30px; object-fit: contain; }}
+ .foot b {{ color: #e2e8f0; }}
+ .foot .right {{ margin-left: auto; text-align: right; }}
+ @media (max-width: 760px) {{ .summary {{ grid-template-columns: 1fr; }} .files ul {{ columns: 1; }} }}
+ @media print {{
+   body {{ background: #fff; }} .brand, footer {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+   details {{ display: block; }} details > summary {{ display: none; }} main {{ margin-top: 12px; }}
+   .card, .verdict, .test {{ box-shadow: none; }}
+ }}
+</style></head><body>
+<header class="brand"><div class="brand-in">
+ <div class="brand-top">{logo_html}<div class="sys">{SYSTEM_NAME}<small>QA Test Automation</small></div>
+  <div class="doc-tag">Test Execution Report</div></div>
+ <h1>รายงานผลการทดสอบอัตโนมัติ</h1>
+ <div class="sub">{e(project_name) + ' · ' if project_name else ''}รันจริงด้วย Playwright บนระบบเป้าหมาย</div>
+ <div class="meta">
+  <div>เริ่มรัน<b>{e(_fmt_when(st.get('started_at')))}</b></div>
+  <div>จบการรัน<b>{e(_fmt_when(st.get('finished_at')) if st.get('finished_at') else '-')}</b></div>
+  <div>ใช้เวลา<b>{e(_duration(st.get('started_at'), st.get('finished_at')))}</b></div>
+  <div>ไฟล์สคริปต์<b>{len(files)} ไฟล์</b></div>
+ </div>
+</div></header>
+<main>
+<div class="summary">
+ <div class="verdict {tone}">
+  <div class="ring" style="--p:{rate if rate is not None else 0}"><span>{f'{rate}%' if rate is not None else '-'}<small>ผ่าน (ข้อที่ทดสอบได้)</small></span></div>
+  <div class="v">{e(verdict_th)}</div>
+ </div>
+ <div class="cards">
+  <div class="card total"><span>ทั้งหมด</span><b>{counts.get('total', 0)}</b></div>
+  <div class="card ok"><span>ผ่าน</span><b>{passed}</b></div>
+  <div class="card bad"><span>ไม่ผ่าน</span><b>{failed}</b></div>
+  <div class="card warn"><span>Blocked / ถูกข้าม</span><b>{skipped}</b></div>
+  <div class="card nodata"><span>Test Data ยังไม่พร้อม</span><b>{not_ready}</b></div>
+ </div>
 </div>
-{f"<p class='err'>{e(st.get('note') or '')}</p>" if st.get('note') else ''}
+{f"<div class='note'>{e(st.get('note') or '')}</div>" if st.get('note') else ''}
+<div class="files"><b>ไฟล์ที่รันในรอบนี้</b><ul>{file_list}</ul></div>
 <h2>สรุปรายข้อ</h2>
 <table><thead><tr><th>TC</th><th>Test Case</th><th>Requirement</th><th>ผล</th><th>เวลา</th><th>Error ที่</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table>
 <h2>รายละเอียด</h2>
 {''.join(details)}
-<p class="muted">สร้างโดย Spectra QA · ผลนี้มาจากการรัน Playwright จริง (test ที่ถูกข้ามไม่ได้ตรวจกับระบบ)</p>
-</main></body></html>"""
+<p class="muted">ผลนี้มาจากการรัน Playwright จริง — test ที่ถูกข้ามหรือ Test Data ยังไม่พร้อมไม่ได้ตรวจกับระบบ</p>
+</main>
+<footer><div class="foot">
+ {f"<img src='{logo}' alt=''>" if logo else ''}
+ <div><b>สร้างโดยระบบ {SYSTEM_NAME}</b> (QA Test Automation)<br>เมื่อนำไปใช้หรือเผยแพร่ต่อ กรุณาอ้างอิงที่มา: "สร้างโดยระบบ {SYSTEM_NAME}"</div>
+ <div class="right">ลิขสิทธิ์ © {year} {SYSTEM_NAME} สงวนลิขสิทธิ์<br>Copyright © {year} {SYSTEM_NAME}. All rights reserved.</div>
+</div></footer>
+</body></html>"""

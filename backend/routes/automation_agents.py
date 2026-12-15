@@ -873,6 +873,21 @@ def live_run_image(job_id, name):
     return resp
 
 
+@bp.route('/api/agent/live-run/<job_id>/stream', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_stream(job_id):
+    """The live screen, frame by frame as it changes (see agent_live_run.frame_stream)."""
+    job, err = _live_job_or_404(job_id)
+    if err:
+        return err
+    from agent_live_run import frame_stream
+    resp = Response(frame_stream(job), mimetype='application/octet-stream', direct_passthrough=True)
+    resp.headers['Cache-Control'] = 'no-store'
+    resp.headers['X-Accel-Buffering'] = 'no'
+    return resp
+
+
 @bp.route('/api/agent/live-run/<job_id>/report', methods=['GET'])
 @menu_required('qa_automate')
 @project_access_required(required=True, validate_uuid=True)
@@ -887,6 +902,68 @@ def live_run_report(job_id):
     resp = Response(body, mimetype='text/html; charset=utf-8')
     resp.headers['Content-Disposition'] = f'attachment; filename="playwright-report-{stamp or job["job_id"][:8]}.html"'
     return resp
+
+
+@bp.route('/api/agent/live-run/history', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_history():
+    """Earlier Phase 5 runs of the project, newest first (no per-test detail)."""
+    from agent_run_history import list_runs
+    try:
+        return jsonify({'runs': list_runs(request.args.get('project_id', ''))})
+    except Exception as e:
+        logger.error(f"Run history failed: {e}", exc_info=True)
+        return jsonify({'error': 'โหลดประวัติการรันไม่สำเร็จ'}), 500
+
+
+@bp.route('/api/agent/live-run/history/<job_id>', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_history_detail(job_id):
+    from agent_run_history import get_run
+    run = get_run(request.args.get('project_id', ''), job_id)
+    if not run:
+        return jsonify({'error': 'ไม่พบประวัติการรันนี้'}), 404
+    return jsonify(run)
+
+
+@bp.route('/api/agent/live-run/<job_id>/testcase-excel', methods=['GET'])
+@menu_required('qa_automate')
+@project_access_required(required=True, validate_uuid=True)
+def live_run_testcase_excel(job_id):
+    """The project's Test Case document, in its Excel template, with this run's Status and Actual Result.
+    A run no longer in memory (backend restarted, older run) is taken from the run history."""
+    from agent_live_run import get_job, read_state
+    from agent_run_history import get_run, state_of
+    from agent_testcase_result_export import ExportError, export_run_to_excel
+    project_id = request.args.get('project_id', '')
+    job = get_job(job_id, project_id)
+    if job and job.get('status') == 'running':
+        return jsonify({'error': 'รอให้การรันจบก่อน แล้วค่อยออกไฟล์ผลการทดสอบ'}), 409
+    if job:
+        pid, state = job['project_id'], read_state(job)
+    else:
+        run = get_run(project_id, job_id)
+        if not run:
+            return jsonify({'error': 'ไม่พบการรันนี้'}), 404
+        pid, state = run['project_id'], state_of(run)
+    name = re.sub(r'[^\w\- ]', '', str(request.args.get('name') or ''))[:60]
+    try:
+        path, download_name, _ = export_run_to_excel(pid, state, name)
+    except ExportError as ee:
+        return jsonify({'error': str(ee)}), 404
+    except Exception as e:
+        logger.error(f"Test Case result export failed: {e}", exc_info=True)
+        return jsonify({'error': 'ออกไฟล์ผลการทดสอบไม่สำเร็จ'}), 500
+    with open(path, 'rb') as fh:
+        data = fh.read()
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return send_file(io.BytesIO(data), as_attachment=True, download_name=download_name,
+                     mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 
 # ------------------------------------------------------------------------------------------

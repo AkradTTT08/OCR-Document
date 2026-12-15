@@ -8,6 +8,9 @@
   import ProjectSelection from './ProjectSelection.svelte';
   import QAAgentBadge from './QAAgentBadge.svelte';
   import LiveRunModal from './LiveRunModal.svelte';
+  import RunHistoryModal from './RunHistoryModal.svelte';
+  import McpConnectModal from './McpConnectModal.svelte';
+  import LoadingModal, { createLoadingTracker } from './LoadingModal.svelte';
   import TestDataPrepPanel from './TestDataPrepPanel.svelte';
   import { QA_AGENT_BY_VIEW } from './qaAgentsCatalog.js';
 
@@ -98,7 +101,10 @@
   // Phase 5: Execution, Self-Healing & Business/Flow Accuracy Evaluation state
   let activePhase = 1; // 1 | 2 | 3 | 4 | 5 | 'all'
   let isRunningTest = false;
-  let liveRun = null;   // { files, allFiles, title } while the live run modal is open
+  $: suiteTotalTc = new Set((generateResult?.suites || []).flatMap(s => s.covered_test_cases || [])).size;
+  let liveRun = null;
+  let showMcpConnect = false;
+  let showRunHistory = false;   // { files, allFiles, title } while the live run modal is open
   let runTestSuccess = null;
   let runTestOutput = null;
   let runTestVerdict = null;   // passed | partial | not_run | failed | error (from the real run)
@@ -122,7 +128,10 @@
   let savingTcId = '';
   let datasetFileInput = null;
 
-  onMount(async () => {
+  // loading modal shown while the menu reads its data (see LoadingModal.svelte)
+  const menuLoader = createLoadingTracker();
+
+  async function loadProjects() {
     try {
       const res = await fetch('/api/projects');
       if (res.ok) {
@@ -132,6 +141,12 @@
     } catch (e) {
       console.error('Failed to load projects', e);
     }
+  }
+
+  onMount(() => {
+    // with a project already chosen its own load shows the modal; the list loads alongside
+    if ($selectedProjectStore) loadProjects();
+    else menuLoader.run([['รายชื่อโปรเจกต์', loadProjects]]);
   });
 
   onDestroy(() => stopPipelinePolling());
@@ -166,11 +181,19 @@
       exploreUrl = '';
       projectSites = [];
       projectDefaultUrl = '';
-      loadProjectSites(pid);
-      loadProjectWorkspace(pid);
-      resumePipelineJob(pid);
-      loadTestAccountStatus();
-      loadCurrentSuites(pid);
+      menuLoader.run([
+        ['เว็บไซต์ของโปรเจกต์', () => loadProjectSites(pid)],
+        ['Requirement', () => loadRequirements(pid)],
+        ['เอกสารโปรเจกต์', () => loadProjectDocuments(pid)],
+        ['Flow ของระบบ', () => loadFlowAnalysis(pid)],
+        ['สถานะเครื่องมือ', () => loadEcosystemStatus(pid)],
+        ['กลยุทธ์ (Phase 1)', () => loadSavedStrategy(pid)],
+        ['Coverage (Phase 2)', () => loadSavedAlignment(pid)],
+        ['Test Case', () => loadProjectTestCases(pid, false)],
+        ['งานที่รันค้างอยู่', () => resumePipelineJob(pid)],
+        ['บัญชีทดสอบ', () => loadTestAccountStatus()],
+        ['สคริปต์ (Phase 4)', () => loadCurrentSuites(pid)],
+      ]);
     }
   }
 
@@ -1509,7 +1532,7 @@
     if (!pid || (!selectedTestSuite && !generateResult)) return;
     isEvaluatingAccuracy = true;
     try {
-      toast('กำลังวิเคราะห์ความแม่นยำของสคริปต์เทียบกับ Flow การทำงานและ Business ของลูกค้า...', 'info');
+      toast('กำลังตรวจคุณภาพสคริปต์ไฟล์นี้ (ผลรัน · Assertion เทียบ Expected · Locator)...', 'info');
       const res = await fetch('/api/agent/evaluate-automation-accuracy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3476,7 +3499,8 @@
               {#if isRunningTest}
                 <div class="spinner-small"></div> กำลังรัน Playwright...
               {:else}
-                ▶️ รันสคริปต์ทดสอบ & วัดผลความแม่นยำ (Run & Evaluate)
+                ▶️ รันไฟล์ที่เลือก & วัดผลความแม่นยำ
+                {#if selectedTestSuite}<span class="run-one-file">({selectedTestSuite.file_name?.replace(/\.spec\.ts$/, '')})</span>{/if}
               {/if}
             </button>
 
@@ -3493,19 +3517,30 @@
               disabled={isRunningTest || !generateResult?.suites?.length}
               title="รันทุกไฟล์ทีละ test พร้อมดูหน้าจอและออกรายงานรวม"
             >
-              ▶️ รันทุกไฟล์ ({generateResult?.suites?.length || 0})
+              ▶️ รันทุกไฟล์ ({generateResult?.suites?.length || 0} ไฟล์ · {suiteTotalTc || 0} Test Case)
+            </button>
+
+            <button type="button" class="btn-secondary-sm" on:click={() => (showRunHistory = true)}
+              disabled={!($selectedProjectStore?.id || $selectedProjectStore?.project_id)} title="ผลการรัน Phase 5 รอบก่อน ๆ ที่บันทึกไว้ในระบบ">
+              🕘 ประวัติการรัน
+            </button>
+
+            <button type="button" class="btn-secondary-sm" on:click={() => (showMcpConnect = true)}
+              title="เชื่อม Claude / Cursor ผ่าน MCP ให้ AI หา Test Data รัน และแก้สคริปต์จนผ่าน">
+              🔌 ให้ AI รันจนผ่าน (MCP)
             </button>
 
             <button
               type="button"
               class="btn-secondary-sm"
               on:click={runStandaloneAccuracyEvaluation}
+              title="ไฟล์ที่เลือกใน Phase 4: % test ที่ผ่านจริงจากการรันล่าสุด, AI อ่านโค้ดว่า Assertion ตรง Expected Result หรือไม่, และความทนทานของ Locator — ควรกดหลังรันไฟล์นี้แล้ว"
               disabled={isEvaluatingAccuracy || !generateResult}
             >
               {#if isEvaluatingAccuracy}
-                <div class="spinner-small"></div> กำลังวัดผลความแม่นยำ...
+                <div class="spinner-small"></div> กำลังตรวจคุณภาพสคริปต์...
               {:else}
-                📊 วัดผลความแม่นยำเทียบ Flow & Business ลูกค้า
+                📊 ตรวจคุณภาพสคริปต์ไฟล์นี้ (ผลรัน · Assertion · Locator)
               {/if}
             </button>
 
@@ -3686,6 +3721,24 @@
     on:close={onLiveRunClose}
   />
 {/if}
+{#if showMcpConnect}
+  <McpConnectModal projectId={$selectedProjectStore?.id || $selectedProjectStore?.project_id || ''}
+    projectName={$selectedProjectStore?.name || $selectedProjectStore?.project_name || ''}
+    on:close={() => (showMcpConnect = false)} />
+{/if}
+
+{#if showRunHistory}
+  <RunHistoryModal
+    projectId={$selectedProjectStore?.id || $selectedProjectStore?.project_id}
+    projectName={$selectedProjectStore?.project_code || $selectedProjectStore?.name || ''}
+    on:close={() => (showRunHistory = false)}
+  />
+{/if}
+
+<LoadingModal
+  tracker={menuLoader}
+  title="กำลังโหลด QA Test Automation"
+/>
 
 <style>
   .account-saved-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: #94a3b8; margin: 6px 0 2px; }
@@ -3724,6 +3777,7 @@
   .tc-ready-reason { flex: 1; min-width: 200px; color: #cbd5e1; }
   .tc-ready-sugg { color: #bbf7d0; }
   .tc-ready-select { background: #0f172a; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 6px; padding: 3px 6px; font-size: 12px; }
+  .run-one-file { font-weight: 500; opacity: 0.85; font-size: 0.92em; }
   .only-ready-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: #cbd5e1; cursor: pointer; }
   .only-ready-count { color: #4ade80; font-size: 12px; }
 

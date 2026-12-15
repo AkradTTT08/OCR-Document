@@ -1583,6 +1583,11 @@ def run_and_evaluate_playwright_script(project_id: str, file_name: str) -> str:
         return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
 
 
+# Phase 5 automation loop (find Test Data, run, read failures, fix scripts) with the caller's API key
+import mcp_automation  # noqa: E402
+mcp_automation.register(mcp, _resolve_project)
+
+
 # ==========================================
 # OWASP ZAP Headless DAST Security MCP Tools
 # Guardrails Enforced at MCP Server Layer:

@@ -1,0 +1,241 @@
+<script>
+  // Earlier Phase 5 runs of a project (kept in the database when each run ends): when, who, which
+  // files, Pass / Fail / Blocked per Test Case, and each test's result. Any run can be exported
+  // as the Test Case document in Excel with its results.
+  import { onMount, createEventDispatcher } from 'svelte';
+  import { toast } from './toastStore.js';
+  import { downloadWithAuth } from './authDownload.js';
+
+  export let projectId;
+  export let projectName = '';
+  export let openJobId = '';     // show this run's detail first
+
+  const dispatch = createEventDispatcher();
+  let runs = [];
+  let loading = true;
+  let error = '';
+  let detail = null;
+  let detailLoading = false;
+  let filter = 'all';
+  let exporting = '';
+
+  const q = () => `project_id=${encodeURIComponent(projectId)}`;
+  const fmtDate = (iso) => iso ? new Date(iso).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '-';
+  const fmtDur = (a, b) => {
+    if (!a || !b) return '-';
+    const s = Math.max(0, Math.round((new Date(b) - new Date(a)) / 1000));
+    return s >= 3600 ? `${Math.floor(s / 3600)} ชม. ${Math.round((s % 3600) / 60)} นาที`
+      : s >= 60 ? `${Math.floor(s / 60)} นาที ${s % 60} วิ` : `${s} วิ`;
+  };
+  const pct = (c) => {
+    const ran = (c?.passed || 0) + (c?.failed || 0);
+    return ran ? Math.round((100 * (c.passed || 0)) / ran) : null;
+  };
+  const STATUS = {
+    passed: ['ผ่าน', 'ok'], flaky: ['ผ่าน (รันซ้ำ)', 'ok'], failed: ['ไม่ผ่าน', 'bad'],
+    skipped: ['Blocked', 'warn'], fixme: ['Blocked', 'warn'], not_ready: ['Test Data ไม่พร้อม', 'nodata'],
+    pending: ['ไม่ได้รัน', 'dim'], running: ['ไม่ได้รัน', 'dim']
+  };
+  const short = (f) => String(f || '').split('/').pop();
+
+  async function load() {
+    loading = true;
+    error = '';
+    try {
+      const res = await fetch(`/api/agent/live-run/history?${q()}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      runs = data.runs || [];
+      if (openJobId) openRun(openJobId);
+    } catch (e) {
+      error = `โหลดประวัติการรันไม่สำเร็จ: ${e.message}`;
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function openRun(jobId) {
+    detailLoading = true;
+    filter = 'all';
+    try {
+      const res = await fetch(`/api/agent/live-run/history/${jobId}?${q()}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      detail = data;
+    } catch (e) {
+      toast(`เปิดผลการรันไม่สำเร็จ: ${e.message}`, 'error');
+    } finally {
+      detailLoading = false;
+    }
+  }
+
+  async function exportExcel(jobId) {
+    exporting = jobId;
+    try {
+      await downloadWithAuth(`/api/agent/live-run/${jobId}/testcase-excel?${q()}&name=${encodeURIComponent(projectName)}`,
+        'Test_Case_Result.xlsx');
+    } catch (e) {
+      toast(`ออกไฟล์ผลการทดสอบไม่สำเร็จ: ${e.message}`, 'error');
+    } finally {
+      exporting = '';
+    }
+  }
+
+  // the previous run with the same files, to show what changed
+  $: previous = detail ? runs.find(r => r.started_at < detail.started_at
+      && JSON.stringify([...(r.files || [])].sort()) === JSON.stringify([...(detail.files || [])].sort())) : null;
+  $: detailTests = (detail?.tests || []).filter(t => filter === 'all'
+      || (filter === 'passed' && ['passed', 'flaky'].includes(t.status))
+      || (filter === 'failed' && t.status === 'failed')
+      || (filter === 'blocked' && !['passed', 'flaky', 'failed'].includes(t.status)));
+
+  function onKey(e) { if (e.key === 'Escape') { if (detail) detail = null; else dispatch('close'); } }
+  onMount(() => { load(); });
+</script>
+
+<svelte:window on:keydown={onKey} />
+
+<div class="rh-backdrop" role="presentation" on:click|self={() => dispatch('close')}>
+  <div class="rh-modal" role="dialog" aria-modal="true" aria-label="ประวัติการรัน">
+    <header class="rh-head">
+      {#if detail}
+        <button type="button" class="rh-back" on:click={() => (detail = null)}>← ทุกรอบ</button>
+        <strong>ผลการรัน {fmtDate(detail.started_at)}</strong>
+      {:else}
+        <strong>🕘 ประวัติการรัน Phase 5</strong>
+        <span class="rh-sub">{projectName} · เก็บไว้ทุกรอบที่รันจบ (ล่าสุดอยู่บน)</span>
+      {/if}
+      <button type="button" class="rh-close" on:click={() => dispatch('close')} aria-label="ปิด">✕</button>
+    </header>
+
+    <div class="rh-body">
+      {#if loading || detailLoading}
+        <div class="rh-empty">กำลังโหลด...</div>
+      {:else if error}
+        <div class="rh-empty rh-error">{error}</div>
+      {:else if detail}
+        {@const c = detail.tc_counts || {}}
+        <div class="rh-summary">
+          <div class="rh-card ok"><span>ผ่าน</span><b>{c.passed || 0}</b></div>
+          <div class="rh-card bad"><span>ไม่ผ่าน</span><b>{c.failed || 0}</b></div>
+          <div class="rh-card warn"><span>Blocked / ข้าม</span><b>{c.blocked || 0}</b></div>
+          <div class="rh-card"><span>Test Case ทั้งหมด</span><b>{c.total || 0}</b></div>
+          <div class="rh-card"><span>% ผ่าน (ข้อที่ทดสอบได้)</span><b>{pct(c) ?? '-'}{pct(c) !== null ? '%' : ''}</b></div>
+        </div>
+        <div class="rh-meta">
+          <span>📁 {detail.files?.length || 0} ไฟล์</span>
+          <span>⏱ {fmtDur(detail.started_at, detail.finished_at)}</span>
+          {#if detail.started_by}<span>👤 {detail.started_by}</span>{/if}
+          {#if detail.only_ready}<span>◇ รันเฉพาะข้อที่ Test Data พร้อม</span>{/if}
+          {#if detail.status === 'stopped'}<span class="rh-stopped">⏹ หยุดก่อนจบ</span>{/if}
+          {#if previous}
+            {@const pc = previous.tc_counts || {}}
+            <span class="rh-delta" title="เทียบกับรอบก่อนหน้าที่รันไฟล์ชุดเดียวกัน ({fmtDate(previous.started_at)})">
+              เทียบรอบก่อน: ผ่าน {(c.passed || 0) - (pc.passed || 0) >= 0 ? '+' : ''}{(c.passed || 0) - (pc.passed || 0)}
+              · ไม่ผ่าน {(c.failed || 0) - (pc.failed || 0) >= 0 ? '+' : ''}{(c.failed || 0) - (pc.failed || 0)}
+            </span>
+          {/if}
+          <button type="button" class="rh-btn" on:click={() => exportExcel(detail.job_id)} disabled={!!exporting}>
+            {exporting ? '⏳ กำลังออกไฟล์...' : '📊 Test Case + ผลทดสอบ (Excel)'}
+          </button>
+        </div>
+        <div class="rh-filters">
+          {#each [['all', 'ทั้งหมด'], ['passed', 'ผ่าน'], ['failed', 'ไม่ผ่าน'], ['blocked', 'Blocked / ข้าม']] as [k, label]}
+            <button type="button" class:active={filter === k} on:click={() => (filter = k)}>{label}</button>
+          {/each}
+        </div>
+        <table class="rh-table">
+          <thead><tr><th>Test Case</th><th>ผล</th><th>รายละเอียด</th><th>ไฟล์</th></tr></thead>
+          <tbody>
+            {#each detailTests as t}
+              {@const st = STATUS[t.status] || [t.status, 'dim']}
+              <tr>
+                <td><b>{t.tc_id || '-'}</b><div class="rh-title">{t.title.replace(/^[A-Z0-9]+-[A-Z0-9]+-\d+:?\s*/, '')}</div></td>
+                <td><span class="rh-pill {st[1]}">{st[0]}</span>
+                  {#if t.cause && t.status === 'failed'}<div class="rh-who {t.cause.who}">{t.cause.icon} {t.cause.label}</div>{/if}</td>
+                <td class="rh-why">
+                  {#if t.status === 'failed'}
+                    {(t.notes || []).find(n => n.type === 'fail')?.text?.replace(/^(KNOWN DEFECT|NEEDS CONFIRMATION):\s*/, '') || (t.error?.message || '').split('\n')[0]}
+                  {:else if ['passed', 'flaky'].includes(t.status)}
+                    {(t.steps || []).filter(s => s.status === 'passed' && !s.title.startsWith('Expect "')).map(s => '✓ ' + s.title).slice(0, 3).join('  ') || 'ผ่านตาม Expected Result'}
+                  {:else}
+                    {(t.reason || '').replace(/^BLOCKED:\s*/, '')}
+                  {/if}
+                </td>
+                <td class="rh-file" title={t.file}>{short(t.file)}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else if !runs.length}
+        <div class="rh-empty">ยังไม่มีประวัติ — รอบที่รันจบใน Phase 5 จะถูกเก็บไว้ที่นี่</div>
+      {:else}
+        <table class="rh-table rh-runs">
+          <thead><tr><th>วันเวลา</th><th>ไฟล์</th><th>ผ่าน</th><th>ไม่ผ่าน</th><th>Blocked</th><th>% ผ่าน</th><th>ใช้เวลา</th><th></th></tr></thead>
+          <tbody>
+            {#each runs as r}
+              {@const c = r.tc_counts || {}}
+              <tr class="rh-row" on:click={() => openRun(r.job_id)}>
+                <td>{fmtDate(r.started_at)}{#if r.status === 'stopped'}<span class="rh-stopped"> ⏹</span>{/if}
+                  {#if r.started_by}<div class="rh-title">{r.started_by}</div>{/if}</td>
+                <td title={(r.files || []).map(short).join('\n')}>{(r.files || []).length === 1 ? short(r.files[0]) : `${(r.files || []).length} ไฟล์`}
+                  <div class="rh-title">{c.total || 0} Test Case</div></td>
+                <td class="num ok">{c.passed || 0}</td>
+                <td class="num bad">{c.failed || 0}</td>
+                <td class="num warn">{c.blocked || 0}</td>
+                <td class="num">{pct(c) ?? '-'}{pct(c) !== null ? '%' : ''}</td>
+                <td>{fmtDur(r.started_at, r.finished_at)}</td>
+                <td><button type="button" class="rh-link" on:click|stopPropagation={() => exportExcel(r.job_id)} disabled={!!exporting}
+                  title="ออกเอกสาร Test Case พร้อมผลของรอบนี้">{exporting === r.job_id ? '⏳' : '📊 Excel'}</button></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .rh-backdrop { position: fixed; inset: 0; z-index: 1300; background: rgba(2, 6, 23, 0.72); display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .rh-modal { width: min(1100px, 100%); max-height: 88vh; display: flex; flex-direction: column; background: #0b1220; color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 14px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5); }
+  .rh-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-bottom: 1px solid rgba(148, 163, 184, 0.16); }
+  .rh-sub { color: #94a3b8; font-size: 12.5px; }
+  .rh-close { margin-left: auto; background: none; border: 1px solid rgba(148, 163, 184, 0.3); color: #cbd5e1; border-radius: 8px; width: 32px; height: 32px; cursor: pointer; }
+  .rh-back { background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(129, 140, 248, 0.4); color: #c7d2fe; border-radius: 8px; padding: 5px 10px; cursor: pointer; }
+  .rh-body { overflow: auto; padding: 14px 18px 18px; }
+  .rh-empty { padding: 40px; text-align: center; color: #94a3b8; }
+  .rh-error { color: #fca5a5; }
+  .rh-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .rh-card { background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .rh-card span { font-size: 12px; color: #94a3b8; }
+  .rh-card b { font-size: 22px; }
+  .rh-card.ok b { color: #4ade80; } .rh-card.bad b { color: #f87171; } .rh-card.warn b { color: #fbbf24; }
+  .rh-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 12.5px; color: #cbd5e1; margin-bottom: 10px; }
+  .rh-delta { color: #a5b4fc; }
+  .rh-stopped { color: #fbbf24; }
+  .rh-btn { margin-left: auto; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(74, 222, 128, 0.4); color: #bbf7d0; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  .rh-filters { display: flex; gap: 6px; margin-bottom: 8px; }
+  .rh-filters button { background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(148, 163, 184, 0.2); color: #cbd5e1; border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 12.5px; }
+  .rh-filters button.active { background: rgba(99, 102, 241, 0.25); border-color: rgba(129, 140, 248, 0.6); color: #e0e7ff; }
+  .rh-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .rh-table th { text-align: left; color: #94a3b8; font-weight: 600; padding: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.2); position: sticky; top: -14px; background: #0b1220; }
+  .rh-table td { padding: 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); vertical-align: top; }
+  .rh-row { cursor: pointer; }
+  .rh-row:hover td { background: rgba(99, 102, 241, 0.08); }
+  .rh-title { color: #94a3b8; font-size: 12px; margin-top: 2px; }
+  .rh-why { max-width: 460px; color: #cbd5e1; font-size: 12.5px; overflow-wrap: anywhere; }
+  .rh-file { color: #94a3b8; font-size: 12px; overflow-wrap: anywhere; max-width: 200px; }
+  .num { text-align: center; font-weight: 700; }
+  .num.ok { color: #4ade80; } .num.bad { color: #f87171; } .num.warn { color: #fbbf24; }
+  .rh-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .rh-pill.ok { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+  .rh-pill.bad { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+  .rh-pill.warn { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+  .rh-pill.nodata { background: rgba(99, 102, 241, 0.18); color: #c7d2fe; }
+  .rh-pill.dim { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
+  .rh-who { font-size: 11.5px; margin-top: 4px; white-space: nowrap; color: #cbd5e1; }
+  .rh-who.system { color: #fda4af; } .rh-who.script { color: #c4b5fd; } .rh-who.environment { color: #67e8f9; } .rh-who.data { color: #fcd34d; } .rh-who.spec { color: #fdba74; }
+  .rh-link { background: none; border: 1px solid rgba(74, 222, 128, 0.35); color: #bbf7d0; border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+  @media (max-width: 760px) { .rh-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
