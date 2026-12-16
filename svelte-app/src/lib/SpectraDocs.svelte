@@ -6,6 +6,11 @@
   import { cubicOut } from 'svelte/easing';
   import { DOC_GROUPS, DOC_SECTIONS } from './docs/spectraDocsContent.js';
   import { SPECTRUM_AGENTS, QA_AGENT_BY_VIEW } from './qaAgentsCatalog.js';
+  import LegalModal from './LegalModal.svelte';
+  import McpLogo from './McpLogo.svelte';
+
+  const YEAR = new Date().getFullYear();
+  let legal = null;   // 'privacy' | 'terms' | 'security'
 
   export let startAt = 'overview';
   const dispatch = createEventDispatcher();
@@ -72,6 +77,7 @@
   }
 
   function onKey(e) {
+    if (legal) return;   // the legal window handles its own keys
     if (e.key === 'Escape') { if (query) query = ''; else close(); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); document.getElementById('docs-search')?.focus(); }
     if (e.target?.tagName === 'INPUT') return;
@@ -111,7 +117,7 @@
   <header class="topbar">
     <button type="button" class="hamb" on:click={() => (navOpen = !navOpen)} aria-label="เมนูเอกสาร">☰</button>
     <div class="brand">
-      <span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="logo"><img src="/spectra-logo.png" alt="Spectra QA Logo" /><i aria-hidden="true"></i></span>
       <span class="brand-name">Spectra QA</span>
       <span class="brand-tag">Docs</span>
     </div>
@@ -184,6 +190,17 @@
                     <li style="--n:{n}"><span class="step-n">{n + 1}</span><div><b>{@html md(st.title)}</b><p>{@html md(st.text)}</p></div></li>
                   {/each}
                 </ol>
+              {:else if b.t === 'ui'}
+                <div class="ui-ref">
+                  <div class="ui-ref-title"><span>🖱</span>{b.title || 'ปุ่มและช่องบนหน้าจอ'}</div>
+                  {#each b.items as u, n}
+                    <div class="ui-row" style="--n:{n}">
+                      <span class="ui-n">{n + 1}</span>
+                      <span class="ui-chip {u.k || 'btn'}">{u.b}</span>
+                      <span class="ui-does">{@html md(u.d)}</span>
+                    </div>
+                  {/each}
+                </div>
               {:else if b.t === 'callout'}
                 <div class="callout {b.kind}">
                   <span class="callout-ico">{b.kind === 'warn' ? '⚠' : b.kind === 'tip' ? '💡' : 'ℹ'}</span>
@@ -306,6 +323,46 @@
           <div class="foot">ใช้ปุ่มลูกศร ← → เพื่อเปลี่ยนหน้า · Esc เพื่อปิด</div>
         </article>
       {/key}
+
+      <footer class="site-foot">
+        <div class="sf-top">
+          <div class="sf-brand">
+            <img src="/spectra-logo.png" alt="Spectra QA Logo" />
+            <div>
+              <b>Spectra QA</b>
+              <span>Unified AI QA Automation &amp; Document Verification</span>
+            </div>
+          </div>
+          <div class="sf-col">
+            <h4>Learn</h4>
+            <button type="button" on:click={() => go('overview')}>Overview</button>
+            <button type="button" on:click={() => go('architecture')}>สถาปัตยกรรมระบบ</button>
+            <button type="button" on:click={() => go('quickstart')}>เริ่มต้นใช้งาน</button>
+          </div>
+          <div class="sf-col">
+            <h4>Menus</h4>
+            <button type="button" on:click={() => go('qa-consult')}>QA Consult</button>
+            <button type="button" on:click={() => go('qa-automation')}>QA Test Automation</button>
+            <button type="button" on:click={() => go('qa-security')}>QA Security</button>
+          </div>
+          <div class="sf-col">
+            <h4>MCP</h4>
+            <button type="button" on:click={() => go('mcp-overview')}>MCP คืออะไร</button>
+            <button type="button" on:click={() => go('mcp-connect')}>การเชื่อมต่อ</button>
+            <button type="button" on:click={() => go('mcp-usage')}>ใช้กับแต่ละเมนู</button>
+          </div>
+          <div class="sf-col">
+            <h4>Legal</h4>
+            <button type="button" on:click={() => (legal = 'privacy')}>Privacy Policy</button>
+            <button type="button" on:click={() => (legal = 'terms')}>Terms of Service</button>
+            <button type="button" on:click={() => (legal = 'security')}>Security Architecture</button>
+          </div>
+        </div>
+        <div class="sf-bottom">
+          <span>&copy; {YEAR} Spectra QA System. All rights reserved.</span>
+          <span class="sf-meta">v1.0.4 <i>·</i> Powered by Prism AI <i>·</i> <span class="sf-mcp"><McpLogo size={13} /> MCP Compatible</span></span>
+        </div>
+      </footer>
     </main>
 
     <!-- ── On this page ── -->
@@ -325,6 +382,10 @@
   </div>
 </div>
 
+{#if legal}
+  <LegalModal type={legal} on:close={() => (legal = null)} />
+{/if}
+
 <style>
   .docs {
     position: fixed; inset: 0; z-index: 3000; display: flex; flex-direction: column;
@@ -343,11 +404,10 @@
     background: rgba(10, 11, 18, 0.82); backdrop-filter: blur(14px); border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   }
   .brand { display: flex; align-items: center; gap: 10px; font-family: var(--font-en, 'Outfit', sans-serif); }
-  .logo { position: relative; width: 26px; height: 26px; }
-  .logo i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid; animation: spin 6s linear infinite; }
-  .logo i:nth-child(1) { border-color: #6366f1 transparent transparent; }
-  .logo i:nth-child(2) { border-color: transparent #a855f7 transparent; animation-duration: 4s; animation-direction: reverse; inset: 4px; }
-  .logo i:nth-child(3) { border-color: transparent transparent #06b6d4; animation-duration: 3s; inset: 8px; }
+  .logo { position: relative; display: grid; place-items: center; width: 34px; height: 34px; }
+  .logo img { position: relative; z-index: 1; width: 30px; height: 30px; object-fit: contain; filter: drop-shadow(0 0 6px rgba(129, 140, 248, 0.55)); animation: logoGlow 3.2s ease-in-out infinite; }
+  .logo i { position: absolute; inset: -2px; border-radius: 50%; background: conic-gradient(from 0deg, #6366f1, #a855f7, #06b6d4, #6366f1); opacity: 0.22; filter: blur(6px); animation: spin 6s linear infinite; }
+  @keyframes logoGlow { 50% { filter: drop-shadow(0 0 12px rgba(168, 85, 247, 0.75)); transform: scale(1.04); } }
   @keyframes spin { to { transform: rotate(360deg); } }
   .brand-name { font-weight: 700; font-size: 17px; color: #f1f5f9; letter-spacing: 0.2px; }
   .brand-tag { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 20px; color: #c4b5fd; background: rgba(99, 102, 241, 0.16); border: 1px solid rgba(129, 140, 248, 0.35); }
@@ -415,6 +475,19 @@
   .step-n { flex: none; position: relative; z-index: 1; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font: 700 13px var(--font-en, 'Outfit', sans-serif); color: #fff; background: linear-gradient(135deg, #6366f1, #a855f7); box-shadow: 0 0 0 4px #050505, 0 0 16px rgba(129, 140, 248, 0.45); }
   .steps b { display: block; color: #f1f5f9; font-size: 15px; margin: 5px 0 3px; }
   .steps p { margin: 0; color: #94a3b8; font-size: 14px; }
+
+  /* button reference */
+  .ui-ref { margin: 8px 0 22px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.07); background: rgba(10, 11, 18, 0.6); overflow: hidden; }
+  .ui-ref-title { display: flex; gap: 8px; align-items: center; padding: 10px 14px; font: 600 13px var(--font-en, 'Outfit', sans-serif); color: #c4b5fd; background: linear-gradient(90deg, rgba(99, 102, 241, 0.14), transparent); border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
+  .ui-row { display: grid; grid-template-columns: 26px minmax(150px, max-content) 1fr; gap: 12px; align-items: start; padding: 9px 14px; border-top: 1px solid rgba(255, 255, 255, 0.04); animation: stepIn .4s ease-out both; animation-delay: calc(var(--n) * 35ms); transition: background .2s; }
+  .ui-row:first-of-type { border-top: 0; }
+  .ui-row:hover { background: rgba(99, 102, 241, 0.06); }
+  .ui-n { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 600 11px var(--font-en, 'Outfit', sans-serif); color: #a5b4fc; border: 1px solid rgba(129, 140, 248, 0.4); margin-top: 1px; }
+  .ui-chip { justify-self: start; max-width: 260px; font-size: 12.5px; line-height: 1.45; padding: 3px 10px; border-radius: 7px; color: #e0e7ff; background: linear-gradient(135deg, rgba(99, 102, 241, 0.28), rgba(168, 85, 247, 0.16)); border: 1px solid rgba(129, 140, 248, 0.45); box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35); }
+  .ui-chip.field { background: rgba(255, 255, 255, 0.04); border: 1px dashed rgba(148, 163, 184, 0.5); color: #cbd5e1; box-shadow: none; }
+  .ui-chip.tab { background: rgba(6, 182, 212, 0.12); border-color: rgba(34, 211, 238, 0.45); color: #a5f3fc; border-radius: 7px 7px 2px 2px; }
+  .ui-chip.danger { background: rgba(244, 63, 94, 0.12); border-color: rgba(251, 113, 133, 0.45); color: #fecdd3; }
+  .ui-does { font-size: 13.5px; line-height: 1.65; color: #cbd5e1; }
 
   /* callout */
   .callout { display: flex; gap: 12px; padding: 13px 16px; margin: 14px 0 18px; border-radius: 12px; border: 1px solid; position: relative; overflow: hidden; }
@@ -549,6 +622,23 @@
   .pg b { color: #a5b4fc; font-family: var(--font-en, 'Outfit', sans-serif); }
   .foot { text-align: center; color: #475569; font-size: 12px; margin-top: 22px; }
 
+  /* site footer */
+  .site-foot { margin-top: 30px; border-top: 1px solid rgba(255, 255, 255, 0.07); background: linear-gradient(180deg, rgba(10, 11, 18, 0.2), rgba(10, 11, 18, 0.85)); position: relative; }
+  .site-foot::before { content: ''; position: absolute; top: -1px; left: 0; right: 0; height: 1px; background: linear-gradient(90deg, transparent, #6366f1, #a855f7, #06b6d4, transparent); background-size: 200% 100%; animation: sweep 6s linear infinite; }
+  @keyframes sweep { to { background-position: -200% 0; } }
+  .sf-top { max-width: 940px; margin: 0 auto; padding: 30px 40px 20px; display: grid; grid-template-columns: 1.6fr repeat(4, 1fr); gap: 24px; }
+  .sf-brand { display: flex; gap: 12px; align-items: flex-start; }
+  .sf-brand img { width: 42px; height: 42px; object-fit: contain; filter: drop-shadow(0 0 8px rgba(129, 140, 248, 0.45)); }
+  .sf-brand b { display: block; color: #f1f5f9; font: 700 16px var(--font-en, 'Outfit', sans-serif); }
+  .sf-brand span { color: #64748b; font-size: 12.5px; line-height: 1.6; }
+  .sf-col h4 { margin: 0 0 8px; font: 600 12px var(--font-en, 'Outfit', sans-serif); text-transform: uppercase; letter-spacing: .8px; color: #a5b4fc; }
+  .sf-col button { display: block; background: none; border: 0; padding: 3px 0; color: #94a3b8; font: inherit; font-size: 13px; cursor: pointer; text-align: left; transition: color .2s, transform .2s; }
+  .sf-col button:hover { color: #e2e8f0; transform: translateX(3px); }
+  .sf-bottom { max-width: 940px; margin: 0 auto; padding: 14px 40px 22px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; border-top: 1px solid rgba(255, 255, 255, 0.05); font: 12.5px var(--font-en, 'Outfit', sans-serif); color: #64748b; }
+  .sf-meta { display: flex; align-items: center; gap: 8px; }
+  .sf-meta i { font-style: normal; color: #334155; }
+  .sf-mcp { display: inline-flex; align-items: center; gap: 5px; color: #94a3b8; }
+
   /* right toc */
   .toc { overflow-y: auto; padding: 26px 16px; border-left: 1px solid rgba(255, 255, 255, 0.05); }
   .toc-title { font: 600 12px var(--font-en, 'Outfit', sans-serif); text-transform: uppercase; letter-spacing: .8px; color: #64748b; margin-bottom: 10px; }
@@ -567,6 +657,9 @@
     .article { padding: 20px 18px 50px; }
     .title { font-size: 26px; }
     .engine { grid-template-columns: 1fr; } .engine span { grid-column: 1; grid-row: auto; }
+    .ui-row { grid-template-columns: 26px 1fr; } .ui-does { grid-column: 2; }
+    .sf-top { grid-template-columns: 1fr 1fr; padding: 24px 18px 16px; } .sf-brand { grid-column: 1 / -1; }
+    .sf-bottom { padding: 12px 18px 20px; }
   }
   @media (prefers-reduced-motion: reduce) {
     .docs *, .docs *::before, .docs *::after { animation: none !important; transition: none !important; }
