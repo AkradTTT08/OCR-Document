@@ -97,5 +97,23 @@ class StuckCause(unittest.TestCase):
         self.assertEqual(c["who"], "environment")
 
 
+
+class CrashBeforeCheck(unittest.TestCase):
+    """A BA / known-defect note does not apply when the test crashed before its check (MMAN-060)."""
+    NOTE = [{"type": "fail", "text": "NEEDS CONFIRMATION: Expected Result ให้แจ้ง 'Payload size exceeds limit'"}]
+
+    def test_missing_test_file_is_data_not_ba(self):
+        c = classify({"status": "failed", "notes": self.NOTE, "error": {"message":
+            "Error: ENOENT: no such file or directory, open '/app/backend/playwright_tests/x/test-files/TIFFA-MMAN-Import-Template.xlsx'"}})
+        self.assertEqual(c["who"], "data")
+        self.assertIn("TIFFA-MMAN-Import-Template.xlsx", c["explain"])
+        self.assertIn("Phase 3", c["advice"])
+
+    def test_real_check_failure_still_goes_to_the_ba(self):
+        c = classify({"status": "failed", "notes": self.NOTE, "error": {"message":
+            "Error: ต้องแสดง \"Payload size exceeds limit\"\n\nExpected: visible\nReceived: <element(s) not found>"}})
+        self.assertEqual(c["who"], "spec")
+
+
 if __name__ == "__main__":
     unittest.main()

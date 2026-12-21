@@ -61,7 +61,8 @@
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || res.statusText);
-      fix = { ...fix, loading: false, current: d.current_expected, previous: d.previous_expected, text: d.suggestion, ai: d.ai };
+      fix = { ...fix, loading: false, current: d.current_expected, previous: d.previous_expected, text: d.suggestion, ai: d.ai,
+        whyEmpty: d.why_empty || '' };
     } catch (e) {
       fix = { ...fix, loading: false, error: e.message };
     }
@@ -88,8 +89,10 @@
 
   // BA decision on an adjusted Expected Result: confirm (written into the Knowledge Management
   // Test Case document) or not (the Test Case gets its previous Expected Result back)
-  let deciding = '';
+  // rows being saved (tc_id → action): each row waits only for itself, others stay clickable
+  let deciding = {};
   async function decide(t, action) {
+    if (deciding[t.tc_id]) return;
     const ok = await customConfirm(action === 'confirm'
       ? `ยืนยัน Expected Result ใหม่ของ ${t.tc_id} และแก้ในเอกสาร Test Case ของคลังความรู้?`
       : `ไม่ยืนยัน — คืน Expected Result เดิมของ ${t.tc_id}?`, {
@@ -101,7 +104,7 @@
       variant: action === 'confirm' ? 'primary' : 'warning'
     });
     if (!ok) return;
-    deciding = `${t.tc_id}-${action}`;
+    deciding = { ...deciding, [t.tc_id]: action };
     try {
       const res = await fetch(`/api/agent/testcase-expected/${action}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -113,9 +116,10 @@
       detail = detail;
       toast(action === 'confirm' ? `แก้ ${t.tc_id} ในเอกสาร ${d.doc_name || ''} แล้ว` : `คืน Expected Result เดิมของ ${t.tc_id} แล้ว`, 'success', 6000);
     } catch (e) {
-      toast(e.message, 'error');
+      toast(`${t.tc_id}: ${e.message}`, 'error');
     } finally {
-      deciding = '';
+      const { [t.tc_id]: _done, ...rest } = deciding;
+      deciding = rest;
     }
   }
 
@@ -283,11 +287,11 @@
                       {:else if t.adjusted}
                         <div class="rh-pending">✎ ปรับใน QA Automation แล้ว · รอ BA ยืนยัน (เอกสารในคลังความรู้ยังไม่เปลี่ยน)</div>
                         <div class="rh-decide">
-                          <button type="button" class="rh-ok" on:click={() => decide(t, 'confirm')} disabled={!!deciding}>
-                            {deciding === `${t.tc_id}-confirm` ? 'กำลังแก้เอกสาร…' : '✓ BA ยืนยัน & แก้เอกสาร'}</button>
-                          <button type="button" class="rh-no" on:click={() => decide(t, 'reject')} disabled={!!deciding}>
-                            {deciding === `${t.tc_id}-reject` ? '…' : '✕ ไม่ยืนยัน (คืนค่าเดิม)'}</button>
-                          <button type="button" class="rh-ev" on:click={() => openFix(t)} disabled={!!deciding}>แก้ข้อความ</button>
+                          <button type="button" class="rh-ok" on:click={() => decide(t, 'confirm')} disabled={!!deciding[t.tc_id]}>
+                            {deciding[t.tc_id] === 'confirm' ? 'กำลังแก้เอกสาร…' : '✓ BA ยืนยัน & แก้เอกสาร'}</button>
+                          <button type="button" class="rh-no" on:click={() => decide(t, 'reject')} disabled={!!deciding[t.tc_id]}>
+                            {deciding[t.tc_id] === 'reject' ? 'กำลังคืนค่า…' : '✕ ไม่ยืนยัน (คืนค่าเดิม)'}</button>
+                          <button type="button" class="rh-ev" on:click={() => openFix(t)} disabled={!!deciding[t.tc_id]}>แก้ข้อความ</button>
                         </div>
                       {:else}<button type="button" class="rh-fix" on:click={() => openFix(t)}>✎ ปรับ Test Case ตามระบบจริง</button>{/if}
                     {/if}
@@ -360,6 +364,7 @@
           <label class="rh-fix-label" for="rh-fix-text">Expected Result ใหม่ {#if fix.ai}<span class="rh-title">(AI เสนอ — แก้ได้ก่อนบันทึก)</span>{/if}</label>
           <textarea id="rh-fix-text" rows="4" bind:value={fix.text} disabled={fix.loading || fix.saving}
             placeholder={fix.loading ? 'AI กำลังเสนอข้อความ…' : 'พิมพ์ Expected Result ที่ตรงกับระบบจริง'}></textarea>
+          {#if fix.whyEmpty && !fix.loading}<div class="rh-fix-why">ℹ️ {fix.whyEmpty}</div>{/if}
           {#if fix.error}<div class="rh-error">{fix.error}</div>{/if}
           <div class="rh-title">บันทึกแล้วใช้ใน QA Automation ทันที สถานะ "รอ BA ยืนยัน" — เอกสาร Test Case ในคลังความรู้จะถูกแก้เมื่อ BA กดยืนยัน ·
             ต้องสร้างสคริปต์ข้อนี้ใหม่ใน Phase 4 ให้ตรวจตามข้อความใหม่</div>
@@ -461,4 +466,5 @@
   .rh-media-close { background: none; border: 1px solid rgba(148, 163, 184, 0.4); color: #e2e8f0; border-radius: 6px; padding: 2px 9px; cursor: pointer; }
   .rh-media img, .rh-media video { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #000; border-radius: 8px; }
   .rh-resume.sm { margin: 0 6px 0 0; padding: 2px 8px; }
+  .rh-fix-why { margin-top: 6px; font-size: 12px; color: #fbbf24; }
 </style>

@@ -1,7 +1,9 @@
 <script>
-  import { onMount } from "svelte";
+  import { onMount, createEventDispatcher } from "svelte";
   import { fade } from "svelte/transition";
   import { selectedProjectStore } from "./qaHistoryStore.js";
+
+  const dispatch = createEventDispatcher();
   import ProjectSelection from "./ProjectSelection.svelte";
   import QAAgentBadge from "./QAAgentBadge.svelte";
   import { QA_AGENT_BY_VIEW } from "./qaAgentsCatalog.js";
@@ -67,6 +69,17 @@
   let isSavingSelected = false;
   let liveLoadError = "";
   let cardSearchQuery = "";
+  let cardSearchInputEl = null;
+
+  function formatPoints(card) {
+    const pts = parseFloat(card?.story_points);
+    return !isNaN(pts) && pts > 0 ? `${card.story_points} pts` : "— pts";
+  }
+
+  function handleCardSurfaceClick(card, e) {
+    if (e.target?.closest?.("button, a, input, select, textarea")) return;
+    openCardDetail(card);
+  }
 
   // Selection state for Live Board
   let selectedCardIds = new Set();
@@ -360,11 +373,22 @@
         ...selectedCard,
         test_result: result.test_result_markdown,
         verdict: result.verdict,
+        execution_mode: result.resolved_mode || result.execution_mode || selectedCard.execution_mode,
+        saved_script: result.saved_script || selectedCard.saved_script,
+        automated_tc_map: result.automated_tc_map || selectedCard.automated_tc_map,
+        last_findings: result.findings || selectedCard.last_findings,
+        last_recommendation: result.recommendation || selectedCard.last_recommendation,
         isTesting: false
       };
     }
     fetchCards();
     toast(`รันการทดสอบเสร็จสิ้น: ${result.verdict}`, result.is_passed ? "success" : "warning");
+  }
+
+  function handleOpenAutomation() {
+    showDetailModal = false;
+    isTestModalOpen = false;
+    dispatch("navigate", { view: "qa_automate" });
   }
 
   async function fetchBoardIntegration() {
@@ -674,6 +698,16 @@
   $: totalFilteredSavedCardsCount = Object.values(savedCardsByCol).reduce((acc, list) => acc + list.length, 0);
   $: totalFilteredCardsCount = activeTab === "live" ? totalFilteredLiveCardsCount : totalFilteredSavedCardsCount;
   $: flatFilteredSavedCards = Object.values(savedCardsByCol).flat();
+  $: qaCoverageStats = (() => {
+    let passed = 0, failed = 0, untested = 0;
+    for (const c of validSavedCards) {
+      const v = getCardVerdict(c);
+      if (v === "passed") passed++;
+      else if (v === "failed") failed++;
+      else untested++;
+    }
+    return { passed, failed, untested };
+  })();
 
   function getColumnPoints(cardsInCol = []) {
     let sum = 0;
@@ -910,21 +944,44 @@
     }
   }
 
-  // Guarded Escape handler (does not collide with ConfirmModal or SmartTestLauncherModal!)
+  // Guarded keyboard handler (Escape cascade + '/' search accelerator)
   function handleWindowKeydown(e) {
-    if (e.key !== "Escape") return;
     if (confirmOpen || isTestModalOpen) return;
-    if (showImageModal) {
-      showImageModal = false;
-    } else if (showFilterModal) {
-      showFilterModal = false;
-    } else if (showAgileSummaryModal) {
-      showAgileSummaryModal = false;
-    } else if (showConfigModal) {
-      showConfigModal = false;
-    } else if (showDetailModal) {
-      if (cardModalRef?.requestClose) cardModalRef.requestClose();
-      else closeCardDetail();
+
+    if (e.key === "Escape") {
+      if (showImageModal) {
+        showImageModal = false;
+      } else if (showFilterModal) {
+        showFilterModal = false;
+      } else if (showAgileSummaryModal) {
+        showAgileSummaryModal = false;
+      } else if (showConfigModal) {
+        showConfigModal = false;
+      } else if (showDetailModal) {
+        if (cardModalRef?.requestClose) cardModalRef.requestClose();
+        else closeCardDetail();
+      }
+      return;
+    }
+
+    // Power-user '/' accelerator to focus card search (outside inputs & modals)
+    if (
+      e.key === "/" &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !showImageModal &&
+      !showFilterModal &&
+      !showAgileSummaryModal &&
+      !showConfigModal &&
+      !showDetailModal
+    ) {
+      const tag = e.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+      if (cardSearchInputEl) {
+        e.preventDefault();
+        cardSearchInputEl.focus();
+      }
     }
   }
 </script>
@@ -966,14 +1023,23 @@
                 {$selectedProjectStore.project_code ? `${$selectedProjectStore.project_code} · ` : ""}{$selectedProjectStore.name || $selectedProjectStore.project_name || "Project"}
               </span>
               {#if currentIntegration}
-                <span class="integration-pill connected">
+                <button
+                  type="button"
+                  class="integration-pill connected"
+                  on:click={() => (showConfigModal = true)}
+                  title="คลิกเพื่อแก้ไขการเชื่อมต่อ Board"
+                >
                   <span class="status-dot"></span>
                   {#if currentIntegration.provider === "github"}
                     GitHub: {currentIntegration.github_owner}/{currentIntegration.github_repo}
                   {:else}
                     Trello: {currentIntegration.trello_board_id}
                   {/if}
-                </span>
+                  <svg class="pill-gear-ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12">
+                    <circle cx="12" cy="12" r="3"></circle>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                  </svg>
+                </button>
               {:else}
                 <button
                   type="button"
@@ -1084,6 +1150,7 @@
                 type="button"
                 class="seg-btn"
                 class:active={savedViewMode === "kanban"}
+                aria-pressed={savedViewMode === "kanban"}
                 on:click={() => (savedViewMode = "kanban")}
               >
                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
@@ -1097,6 +1164,7 @@
                 type="button"
                 class="seg-btn"
                 class:active={savedViewMode === "table"}
+                aria-pressed={savedViewMode === "table"}
                 on:click={() => (savedViewMode = "table")}
               >
                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
@@ -1110,9 +1178,18 @@
                 QA Execution Table
               </button>
             </div>
+            <span class="toolbar-divider" aria-hidden="true"></span>
             <span class="rag-ready-hint">
-              พร้อมใช้งาน RAG Vector Search ({validSavedCards.length} ใบ)
+              RAG พร้อมใช้ ({validSavedCards.length} ใบ)
             </span>
+            {#if validSavedCards.length > 0}
+              <span class="toolbar-divider" aria-hidden="true"></span>
+              <div class="qa-coverage-glance" aria-label="สรุปผลทดสอบ QA">
+                <span class="cov-item passed">Passed {qaCoverageStats.passed}</span>
+                <span class="cov-item failed">Failed {qaCoverageStats.failed}</span>
+                <span class="cov-item untested">Untested {qaCoverageStats.untested}</span>
+              </div>
+            {/if}
           {/if}
         </div>
 
@@ -1123,13 +1200,21 @@
               <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
             <input
+              bind:this={cardSearchInputEl}
               type="text"
               placeholder="ค้นหาชื่อการ์ด, รหัส, ป้ายกำกับ..."
               aria-label="ค้นหาชื่อการ์ด, รหัส, ป้ายกำกับ"
               bind:value={cardSearchQuery}
             />
             {#if cardSearchQuery}
-              <button type="button" class="btn-clear-query" aria-label="ล้างคำค้นหา" on:click={() => (cardSearchQuery = "")}>✕</button>
+              <button type="button" class="btn-clear-query" aria-label="ล้างคำค้นหา" on:click={() => (cardSearchQuery = "")}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
+            {:else}
+              <kbd class="search-kbd-hint" aria-hidden="true">/</kbd>
             {/if}
           </div>
 
@@ -1223,28 +1308,28 @@
             กำลังกรอง ({totalFilteredCardsCount} / {activeTab === "live" ? validLiveCards.length : validSavedCards.length} การ์ด):
           </span>
           {#if cardSearchQuery}
-            <span class="filter-chip">คำค้น: "{cardSearchQuery}" <button type="button" aria-label="ลบคำค้น" on:click={() => (cardSearchQuery = "")}>✕</button></span>
+            <span class="filter-chip">คำค้น: "{cardSearchQuery}" <button type="button" aria-label="ลบคำค้น" on:click={() => (cardSearchQuery = "")}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></span>
           {/if}
           {#if filterNoMembers}
-            <span class="filter-chip">ไม่มีผู้รับผิดชอบ <button type="button" aria-label="ลบตัวกรองไม่มีผู้รับผิดชอบ" on:click={() => (filterNoMembers = false)}>✕</button></span>
+            <span class="filter-chip">ไม่มีผู้รับผิดชอบ <button type="button" aria-label="ลบตัวกรองไม่มีผู้รับผิดชอบ" on:click={() => (filterNoMembers = false)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></span>
           {/if}
           {#each Array.from(selectedMemberIds) as mId}
-            <span class="filter-chip">สมาชิก: {resolveMemberName(mId, boardMembersList)} <button type="button" aria-label="ลบตัวกรองสมาชิก" on:click={() => toggleMemberFilter(mId)}>✕</button></span>
+            <span class="filter-chip">สมาชิก: {resolveMemberName(mId, boardMembersList)} <button type="button" aria-label="ลบตัวกรองสมาชิก" on:click={() => toggleMemberFilter(mId)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></span>
           {/each}
           {#if filterNoLabels}
-            <span class="filter-chip">ไม่มีป้ายกำกับ <button type="button" aria-label="ลบตัวกรองไม่มีป้ายกำกับ" on:click={() => (filterNoLabels = false)}>✕</button></span>
+            <span class="filter-chip">ไม่มีป้ายกำกับ <button type="button" aria-label="ลบตัวกรองไม่มีป้ายกำกับ" on:click={() => (filterNoLabels = false)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></span>
           {/if}
           {#each Array.from(selectedLabelNames) as lName}
-            <span class="filter-chip">Label: {lName} <button type="button" aria-label="ลบตัวกรองป้ายกำกับ" on:click={() => toggleLabelFilter(lName)}>✕</button></span>
+            <span class="filter-chip">Label: {lName} <button type="button" aria-label="ลบตัวกรองป้ายกำกับ" on:click={() => toggleLabelFilter(lName)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></span>
           {/each}
           {#each Array.from(filterTypes) as tName}
-            <span class="filter-chip">ประเภท: {tName} <button type="button" aria-label="ลบตัวกรองประเภท" on:click={() => toggleTypeFilter(tName)}>✕</button></span>
+            <span class="filter-chip">ประเภท: {tName} <button type="button" aria-label="ลบตัวกรองประเภท" on:click={() => toggleTypeFilter(tName)}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></span>
           {/each}
           {#if activeTab === "live" && filterSavedStatus !== "all"}
-            <span class="filter-chip">สถานะ: {filterSavedStatus === "saved" ? "บันทึกแล้ว" : "ยังไม่บันทึก"} <button type="button" aria-label="ลบตัวกรองสถานะบันทึก" on:click={() => (filterSavedStatus = "all")}>✕</button></span>
+            <span class="filter-chip">สถานะ: {filterSavedStatus === "saved" ? "บันทึกแล้ว" : "ยังไม่บันทึก"} <button type="button" aria-label="ลบตัวกรองสถานะบันทึก" on:click={() => (filterSavedStatus = "all")}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></span>
           {/if}
           {#if filterCompletion !== "all"}
-            <span class="filter-chip">ความคืบหน้า: {filterCompletion === "complete" ? "เสร็จสิ้น" : "กำลังดำเนินการ"} <button type="button" aria-label="ลบตัวกรองความคืบหน้า" on:click={() => (filterCompletion = "all")}>✕</button></span>
+            <span class="filter-chip">ความคืบหน้า: {filterCompletion === "complete" ? "เสร็จสิ้น" : "กำลังดำเนินการ"} <button type="button" aria-label="ลบตัวกรองความคืบหน้า" on:click={() => (filterCompletion = "all")}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="12" height="12"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button></span>
           {/if}
           <button type="button" class="btn-clear-all-filters" on:click={resetAllFilters}>ล้างตัวกรองทั้งหมด</button>
         </div>
@@ -1300,8 +1385,21 @@
             <button type="button" class="btn-primary-cta" on:click={() => (showConfigModal = true)}>ตรวจสอบการตั้งค่า Board</button>
           </div>
         </div>
+      {:else if validLiveCards.length > 0 && totalFilteredLiveCardsCount === 0}
+        <div class="board-onboarding-state" role="tabpanel" aria-label={`บอร์ด ${providerLabel} สด`}>
+          <div class="onboarding-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="28" height="28">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+            </svg>
+          </div>
+          <h3>ไม่พบการ์ดที่ตรงกับตัวกรองปัจจุบัน</h3>
+          <p>มีการ์ดทั้งหมด {validLiveCards.length} ใบบนบอร์ดสด แต่ไม่มีใบใดตรงกับเงื่อนไขคำค้นหาหรือตัวกรองที่เลือกอยู่</p>
+          <button type="button" class="btn-primary-cta" on:click={resetAllFilters}>
+            ล้างตัวกรองทั้งหมด
+          </button>
+        </div>
       {:else}
-        <div class="board-layout">
+        <div class="board-layout" role="tabpanel" aria-label={`บอร์ด ${providerLabel} สด`}>
           {#each columns as column}
             {@const colCards = liveCardsByCol[column.id] || []}
             {@const colPts = getColumnPoints(colCards)}
@@ -1312,7 +1410,7 @@
               on:dragleave={() => handleDragLeave(column.id)}
               on:drop={(e) => handleDrop(column.id, e)}
             >
-              <div class="column-header">
+              <div class="column-header" style="--col-color: {column.color || '#6366f1'};">
                 <span class="column-dot" style="background-color: {column.color};"></span>
                 <span class="column-title">{column.title}</span>
                 <div class="column-metrics">
@@ -1325,24 +1423,23 @@
                 {#each colCards as card (card.id || card.ext_card_id)}
                   {@const prio = getPriorityMeta(card)}
                   {@const selected = isCardSelected(card, selectedCardIds)}
-                  <div
+                  {@const cleanLabels = getCleanLabels(card.labels)}
+                  {@const cardMembers = card.members || []}
+                  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+                  <article
                     class="task-card"
                     class:selected
                     class:is-saved={card.is_saved}
                     class:is-unestimated={markUnestimated && isCardUnestimated(card)}
                     class:is-dragging={draggedCard && (draggedCard.id === card.id || draggedCard.raw_ext_id === card.raw_ext_id)}
-                    role="button"
-                    tabindex="0"
                     draggable="true"
                     on:dragstart={(e) => handleDragStart(card, column.id, e)}
                     on:dragend={handleDragEnd}
-                    on:click={() => openCardDetail(card)}
-                    on:keydown={(e) => handleCardKeydown(card, e)}
-                    aria-label={`การ์ด ${card.title}`}
+                    on:click={(e) => handleCardSurfaceClick(card, e)}
                   >
                     <div class="card-top-row">
                       <div class="card-labels-group">
-                        {#each getCleanLabels(card.labels) as label}
+                        {#each cleanLabels.slice(0, 3) as label}
                           <span
                             class="label-pill"
                             style="background-color: {label.color}; color: {label.textColor};"
@@ -1350,6 +1447,9 @@
                             {label.name}
                           </span>
                         {/each}
+                        {#if cleanLabels.length > 3}
+                          <span class="label-more-pill" title={cleanLabels.slice(3).map(l => l.name).join(', ')}>+{cleanLabels.length - 3}</span>
+                        {/if}
                         {#if card.is_saved}
                           <span class="saved-status-pill" title="บันทึกและจัดทำดัชนี RAG แล้ว">
                             บันทึกแล้ว (RAG)
@@ -1374,7 +1474,11 @@
                       </button>
                     </div>
 
-                    <h4 class="card-title">{card.title}</h4>
+                    <h4 class="card-title">
+                      <button type="button" class="card-title-btn" on:click={() => openCardDetail(card)}>
+                        {card.title}
+                      </button>
+                    </h4>
 
                     <div class="card-footer">
                       <div class="footer-left-meta">
@@ -1390,13 +1494,13 @@
                         {#if markUnestimated && isCardUnestimated(card)}
                           <span class="unestimated-pill">Unestimated</span>
                         {:else}
-                          <span class="story-points-pill">{card.story_points || "1"} pts</span>
+                          <span class="story-points-pill">{formatPoints(card)}</span>
                         {/if}
                         <span class="prio-badge prio-{prio.level}">{prio.label}</span>
                       </div>
 
                       <div class="footer-right-members">
-                        {#each (card.members || []) as member}
+                        {#each cardMembers.slice(0, 3) as member}
                           {#if member.avatar}
                             <img
                               src={member.avatar}
@@ -1412,9 +1516,12 @@
                             <span class="member-initials" title={member.name}>{member.initials || "M"}</span>
                           {/if}
                         {/each}
+                        {#if cardMembers.length > 3}
+                          <span class="member-more-pill" title={cardMembers.slice(3).map(m => m.name).join(', ')}>+{cardMembers.length - 3}</span>
+                        {/if}
                       </div>
                     </div>
-                  </div>
+                  </article>
                 {/each}
 
                 {#if colCards.length === 0}
@@ -1449,7 +1556,7 @@
           {/each}
         </div>
       {:else if validSavedCards.length === 0}
-        <div class="board-onboarding-state">
+        <div class="board-onboarding-state" role="tabpanel" aria-label="การ์ดในโครงการ & RAG">
           <div class="onboarding-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="32" height="32">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
@@ -1461,9 +1568,22 @@
             ไปยังแท็บเลือกการ์ดจากบอร์ด {providerLabel} สด
           </button>
         </div>
+      {:else if totalFilteredSavedCardsCount === 0}
+        <div class="board-onboarding-state" role="tabpanel" aria-label="การ์ดในโครงการ & RAG">
+          <div class="onboarding-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="28" height="28">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
+            </svg>
+          </div>
+          <h3>ไม่พบการ์ดที่ตรงกับตัวกรองปัจจุบัน</h3>
+          <p>มีการ์ดที่บันทึกไว้ทั้งหมด {validSavedCards.length} ใบในโครงการนี้ แต่ไม่มีใบใดตรงกับเงื่อนไขคำค้นหาหรือตัวกรองที่เลือกอยู่</p>
+          <button type="button" class="btn-primary-cta" on:click={resetAllFilters}>
+            ล้างตัวกรองทั้งหมด
+          </button>
+        </div>
       {:else if savedViewMode === "table"}
         <!-- QA EXECUTION TABLE VIEW -->
-        <div class="qa-table-shell">
+        <div class="qa-table-shell" role="tabpanel" aria-label="QA Execution Table">
           <table class="qa-exec-table">
             <thead>
               <tr>
@@ -1508,7 +1628,7 @@
                   </td>
                   <td>
                     <div class="table-pts-prio">
-                      <span class="story-points-pill">{card.story_points || "1"} pts</span>
+                      <span class="story-points-pill">{formatPoints(card)}</span>
                       <span class="prio-badge prio-{prio.level}">{prio.label}</span>
                     </div>
                   </td>
@@ -1560,7 +1680,7 @@
         </div>
       {:else}
         <!-- SAVED KANBAN BOARD VIEW -->
-        <div class="board-layout">
+        <div class="board-layout" role="tabpanel" aria-label="การ์ดในโครงการ & RAG">
           {#each columns as column}
             {@const colCards = savedCardsByCol[column.id] || []}
             {@const colPts = getColumnPoints(colCards)}
@@ -1571,7 +1691,7 @@
               on:dragleave={() => handleDragLeave(column.id)}
               on:drop={(e) => handleDrop(column.id, e)}
             >
-              <div class="column-header">
+              <div class="column-header" style="--col-color: {column.color || '#6366f1'};">
                 <span class="column-dot" style="background-color: {column.color};"></span>
                 <span class="column-title">{column.title}</span>
                 <div class="column-metrics">
@@ -1584,54 +1704,61 @@
                 {#each colCards as card (card.id)}
                   {@const verdict = getCardVerdict(card)}
                   {@const prio = getPriorityMeta(card)}
-                  <div
+                  {@const cleanLabels = getCleanLabels(card.labels)}
+                  {@const cardMembers = card.members || []}
+                  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+                  <article
                     class="task-card saved-card-item"
                     class:is-unestimated={markUnestimated && isCardUnestimated(card)}
                     class:is-dragging={draggedCard && (draggedCard.id === card.id || draggedCard.raw_ext_id === card.raw_ext_id)}
-                    role="button"
-                    tabindex="0"
                     draggable="true"
                     on:dragstart={(e) => handleDragStart(card, column.id, e)}
                     on:dragend={handleDragEnd}
-                    on:click={() => openCardDetail(card)}
-                    on:keydown={(e) => handleCardKeydown(card, e)}
-                    aria-label={`การ์ดที่บันทึก ${card.title}`}
+                    on:click={(e) => handleCardSurfaceClick(card, e)}
                   >
-                    <div class="saved-top-badge-row">
-                      <span class="rag-indexed-pill">RAG Indexed</span>
-                      {#if verdict === "testing"}
-                        <span class="verdict-pill testing">กำลังทดสอบ...</span>
-                      {:else if verdict === "failed"}
-                        <span class="verdict-pill failed">FAILED</span>
-                      {:else if verdict === "passed"}
-                        <span class="verdict-pill passed">PASSED</span>
-                      {/if}
-                    </div>
+                    {#if verdict === "testing" || verdict === "failed" || verdict === "passed"}
+                      <div class="saved-top-badge-row">
+                        {#if verdict === "testing"}
+                          <span class="verdict-pill testing">กำลังทดสอบ...</span>
+                        {:else if verdict === "failed"}
+                          <span class="verdict-pill failed">FAILED</span>
+                        {:else if verdict === "passed"}
+                          <span class="verdict-pill passed">PASSED</span>
+                        {/if}
+                      </div>
+                    {/if}
 
-                    {#if getCleanLabels(card.labels).length > 0}
+                    {#if cleanLabels.length > 0}
                       <div class="card-labels-group">
-                        {#each getCleanLabels(card.labels) as label}
+                        {#each cleanLabels.slice(0, 3) as label}
                           <span class="label-pill" style="background-color: {label.color}; color: {label.textColor};">
                             {label.name}
                           </span>
                         {/each}
+                        {#if cleanLabels.length > 3}
+                          <span class="label-more-pill" title={cleanLabels.slice(3).map(l => l.name).join(', ')}>+{cleanLabels.length - 3}</span>
+                        {/if}
                       </div>
                     {/if}
 
-                    <h4 class="card-title">{card.title}</h4>
+                    <h4 class="card-title">
+                      <button type="button" class="card-title-btn" on:click={() => openCardDetail(card)}>
+                        {card.title}
+                      </button>
+                    </h4>
 
                     <div class="card-footer">
                       <div class="footer-left-meta">
                         {#if markUnestimated && isCardUnestimated(card)}
                           <span class="unestimated-pill">Unestimated</span>
                         {:else}
-                          <span class="story-points-pill">{card.story_points || "1"} pts</span>
+                          <span class="story-points-pill">{formatPoints(card)}</span>
                         {/if}
                         <span class="prio-badge prio-{prio.level}">{prio.label}</span>
                       </div>
 
                       <div class="footer-right-members">
-                        {#each (card.members || []) as member}
+                        {#each cardMembers.slice(0, 3) as member}
                           {#if member.avatar}
                             <img
                               src={member.avatar}
@@ -1647,6 +1774,9 @@
                             <span class="member-initials" title={member.name}>{member.initials || "M"}</span>
                           {/if}
                         {/each}
+                        {#if cardMembers.length > 3}
+                          <span class="member-more-pill" title={cardMembers.slice(3).map(m => m.name).join(', ')}>+{cardMembers.length - 3}</span>
+                        {/if}
                       </div>
                     </div>
 
@@ -1675,7 +1805,7 @@
                         ยกเลิก
                       </button>
                     </div>
-                  </div>
+                  </article>
                 {/each}
 
                 {#if colCards.length === 0}
@@ -1698,6 +1828,7 @@
   {columns}
   {currentIntegration}
   {selectedProjectId}
+  projectName={$selectedProjectStore?.name || $selectedProjectStore?.project_name || ""}
   {isSavingSelected}
   bind:newCommentText
   bind:commentAttachments
@@ -1713,6 +1844,7 @@
   on:fileChange={(e) => handleFileInputChange(e.detail)}
   on:removeAttachment={(e) => removeCommentAttachment(e.detail)}
   on:postComment={postComment}
+  on:openAutomation={handleOpenAutomation}
 />
 
 <!-- Modular Secondary Modals (Config, Agile Tools, Filter, Lightbox) -->
@@ -1772,6 +1904,7 @@
     isOpen={isTestModalOpen}
     on:close={handleTestModalClose}
     on:test_completed={handleTestCompleted}
+    on:openAutomation={handleOpenAutomation}
   />
 {/if}
 
@@ -1787,10 +1920,11 @@
   .board-container {
     padding: 16px 20px;
     height: 100%;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 14px;
-    overflow-y: auto;
+    overflow: hidden;
     box-sizing: border-box;
     font-family: var(--font-th);
     color: var(--text-main);
@@ -1895,7 +2029,40 @@
     background: rgba(16, 185, 129, 0.12);
     border: 1px solid rgba(16, 185, 129, 0.32);
     color: var(--success-soft-text);
+    cursor: pointer;
+    transition: background-color 0.16s ease, border-color 0.16s ease;
   }
+
+  .integration-pill.connected:hover {
+    background: rgba(16, 185, 129, 0.2);
+    border-color: rgba(16, 185, 129, 0.5);
+  }
+
+  .pill-gear-ico {
+    opacity: 0.72;
+    margin-left: 2px;
+  }
+
+  .toolbar-divider {
+    width: 1px;
+    height: 18px;
+    background: var(--glass-border-light);
+    flex-shrink: 0;
+  }
+
+  .qa-coverage-glance {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    font-family: var(--font-en);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cov-item.passed { color: var(--success-soft-text); }
+  .cov-item.failed { color: var(--danger-soft-text); }
+  .cov-item.untested { color: var(--text-dim); }
 
   .integration-pill .status-dot {
     width: 6px;
@@ -1927,7 +2094,7 @@
     gap: 7px;
     min-height: 32px;
     padding: 5px 12px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     border: none;
     background: transparent;
     color: var(--text-muted);
@@ -2042,7 +2209,7 @@
     gap: 6px;
     min-height: 28px;
     padding: 4px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     border: none;
     background: transparent;
     color: var(--text-muted);
@@ -2069,10 +2236,23 @@
     min-height: 34px;
     width: clamp(190px, 20vw, 270px);
     color: var(--text-muted);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
   }
 
   .search-box-compact:focus-within {
     border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
+  }
+
+  .search-kbd-hint {
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--glass-border-light);
+    background: var(--surface-card);
+    color: var(--text-dim);
+    font: 600 11px var(--font-en);
+    line-height: 1.3;
+    flex-shrink: 0;
   }
 
   .search-box-compact input {
@@ -2092,6 +2272,13 @@
     color: var(--text-dim);
     cursor: pointer;
     padding: 2px 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .btn-clear-query:hover {
+    color: var(--text-main);
   }
 
   .btn-primary-cta {
@@ -2108,11 +2295,23 @@
     font-weight: 600;
     cursor: pointer;
     font-family: inherit;
+    box-shadow: 0 4px 14px rgba(99, 102, 241, 0.28);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+  }
+
+  .btn-primary-cta:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 8px 22px rgba(99, 102, 241, 0.45);
+  }
+
+  .btn-primary-cta:active:not(:disabled) {
+    transform: translateY(0);
   }
 
   .btn-primary-cta:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+    box-shadow: none;
   }
 
   /* Active Filter Strip */
@@ -2149,6 +2348,13 @@
     color: var(--text-muted);
     cursor: pointer;
     padding: 0 2px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .filter-chip button:hover {
+    color: var(--text-main);
   }
 
   .btn-clear-all-filters {
@@ -2162,14 +2368,16 @@
     font-family: inherit;
   }
 
-  /* Kanban Board Columns */
+  /* Kanban Board Columns (Dynamic horizontal track on desktop) */
   .board-layout {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: repeat(4, minmax(260px, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(276px, 1fr);
     gap: 14px;
     overflow-x: auto;
+    overflow-y: hidden;
     align-items: stretch;
   }
 
@@ -2179,8 +2387,8 @@
     border-radius: var(--radius-md);
     display: flex;
     flex-direction: column;
-    min-height: 460px;
-    max-height: calc(100dvh - 235px);
+    height: 100%;
+    min-height: 0;
     overflow: hidden;
     transition: border-color 0.16s ease, background-color 0.16s ease;
   }
@@ -2194,8 +2402,9 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 12px 14px;
+    padding: 11px 14px;
     background: var(--bg);
+    border-top: 2px solid var(--col-color, var(--primary));
     border-bottom: 1px solid var(--glass-border);
     flex-shrink: 0;
   }
@@ -2310,13 +2519,25 @@
 
   .label-pill {
     padding: 2px 8px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     font-size: 11px;
     font-weight: 600;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .label-more-pill {
+    padding: 2px 7px;
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--glass-border);
+    color: var(--text-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-family: var(--font-en);
+    font-variant-numeric: tabular-nums;
   }
 
   .saved-status-pill,
@@ -2367,7 +2588,7 @@
   .card-checkbox-btn {
     width: 24px;
     height: 24px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     background: var(--bg);
     border: 1px solid var(--glass-border-light);
     color: #ffffff;
@@ -2393,6 +2614,22 @@
     word-break: break-word;
   }
 
+  .card-title-btn {
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    border-radius: 4px;
+  }
+
+  .card-title-btn:hover {
+    color: var(--primary-soft-text-hover);
+  }
+
   .card-footer {
     display: flex;
     align-items: center;
@@ -2416,7 +2653,7 @@
 
   .story-points-pill {
     padding: 2px 7px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     background: rgba(99, 102, 241, 0.14);
     border: 1px solid rgba(99, 102, 241, 0.28);
     color: var(--primary-soft-text);
@@ -2428,7 +2665,7 @@
 
   .unestimated-pill {
     padding: 2px 7px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     background: rgba(245, 158, 11, 0.15);
     border: 1px solid rgba(245, 158, 11, 0.38);
     color: var(--warning-soft-text);
@@ -2438,7 +2675,7 @@
 
   .prio-badge {
     padding: 2px 7px;
-    border-radius: 5px;
+    border-radius: var(--radius-sm);
     font-size: 11px;
     font-weight: 500;
     background: rgba(255, 255, 255, 0.05);
@@ -2453,7 +2690,10 @@
   .footer-right-members {
     display: flex;
     align-items: center;
-    gap: 4px;
+  }
+
+  .footer-right-members > :not(:first-child) {
+    margin-left: -6px;
   }
 
   .member-avatar {
@@ -2461,21 +2701,38 @@
     height: 24px;
     border-radius: 50%;
     object-fit: cover;
-    border: 1px solid var(--glass-border-light);
+    border: 2px solid var(--surface-card);
   }
 
   .member-initials {
     width: 24px;
     height: 24px;
     border-radius: 50%;
-    background: rgba(99, 102, 241, 0.18);
-    border: 1px solid rgba(99, 102, 241, 0.34);
-    color: var(--primary-soft-text);
+    background: rgba(99, 102, 241, 0.22);
+    border: 2px solid var(--surface-card);
+    color: var(--primary-soft-text-hover);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
+  }
+
+  .member-more-pill {
+    min-width: 24px;
+    height: 24px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--bg2);
+    border: 2px solid var(--surface-card);
+    color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font-en);
+    font-variant-numeric: tabular-nums;
   }
 
   /* Saved Card Progressive Action Bar */
@@ -2495,12 +2752,12 @@
     gap: 5px;
     min-height: 28px;
     padding: 4px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
     font-family: inherit;
-    transition: opacity 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+    transition: opacity 0.16s ease, background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
   }
 
   .btn-card-action.test {
@@ -2523,7 +2780,7 @@
     background: transparent;
     border: 1px solid transparent;
     color: var(--text-dim);
-    opacity: 0;
+    opacity: 0.6;
   }
 
   .task-card:hover .btn-card-action.unsave,
@@ -2557,6 +2814,7 @@
 
   .qa-exec-table {
     width: 100%;
+    min-width: 760px;
     border-collapse: collapse;
     font-size: 13px;
     text-align: left;
@@ -2659,7 +2917,7 @@
   .onboarding-icon {
     width: 60px;
     height: 60px;
-    border-radius: 16px;
+    border-radius: var(--radius-md);
     background: rgba(99, 102, 241, 0.14);
     border: 1px solid rgba(99, 102, 241, 0.32);
     color: var(--primary-soft-text);
@@ -2695,8 +2953,14 @@
 
   .sk-line {
     height: 12px;
-    border-radius: 6px;
-    background: rgba(255, 255, 255, 0.06);
+    border-radius: var(--radius-sm);
+    background: rgba(255, 255, 255, 0.08);
+    animation: skPulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes skPulse {
+    0%, 100% { opacity: 0.45; }
+    50% { opacity: 0.85; }
   }
 
   .sk-pill { width: 38%; height: 16px; }
@@ -2730,26 +2994,52 @@
   }
 
   @media (max-width: 1100px) {
+    .board-container {
+      overflow-y: auto;
+    }
     .board-layout {
+      grid-auto-flow: row;
       grid-template-columns: repeat(2, minmax(260px, 1fr));
+      overflow-y: visible;
+    }
+    .board-column {
+      height: auto;
+      min-height: 360px;
+      max-height: 560px;
     }
   }
 
   @media (max-width: 640px) {
+    .board-container {
+      padding: 12px;
+    }
+    .search-kbd-hint,
+    .toolbar-divider {
+      display: none;
+    }
     .board-layout {
       grid-template-columns: 1fr;
+    }
+    .board-column {
+      max-height: none;
+      min-height: 260px;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .spinning,
-    .spinner-small {
+    .spinner-small,
+    .sk-line {
       animation: none;
     }
-    .task-card,
-    .task-card:hover {
+    .task-card:hover,
+    .btn-primary-cta:hover:not(:disabled) {
       transform: none;
-      transition: none;
+    }
+    .task-card,
+    .board-column,
+    .btn-primary-cta {
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
     }
   }
 </style>

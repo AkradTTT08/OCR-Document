@@ -1579,7 +1579,8 @@ def evaluate_automation_accuracy():
 @project_access_required(required=True, validate_uuid=True)
 def map_test_card():
     """
-    Auto-maps a Trello card or sitemap screen to Target URL, matched Test Cases, and suggested Test Steps.
+    Auto-maps a Trello card or sitemap screen to Target URL, matched Test Cases, suggested Test Steps,
+    recommended dual execution mode ('playwright_automation' vs 'ai_inspection'), and TC automation coverage.
     """
     data, err = _get_json_dict()
     if err:
@@ -1589,7 +1590,64 @@ def map_test_card():
 
     try:
         from agent_card_tester import resolve_card_test_mapping
+        from card_automation_service import detect_card_execution_mode, get_project_automated_tc_map
+        from routes.board_cards import _load_card_analysis_from_db
+
         result = resolve_card_test_mapping(project_id, card_data)
+        if not isinstance(result, dict):
+            result = {'success': True, 'test_cases': []}
+
+        # Merge persisted analyzed_test_cases_json for this card (takes priority)
+        card_id = card_data.get('id') or card_data.get('saved_id') or card_data.get('ext_card_id')
+        analyzed_tcs = []
+        if card_id:
+            _meta, analysis = _load_card_analysis_from_db(project_id, str(card_id))
+            if isinstance(analysis, dict) and isinstance(analysis.get('test_cases'), list):
+                analyzed_tcs = analysis['test_cases']
+
+        if analyzed_tcs:
+            merged_tcs = []
+            seen_ids = set()
+            for tc in analyzed_tcs:
+                if not isinstance(tc, dict):
+                    continue
+                tid = str(tc.get('tc_id') or tc.get('id') or '').strip()
+                if tid:
+                    seen_ids.add(tid.upper())
+                merged_tcs.append({
+                    'id': tid or 'TC-001',
+                    'tc_id': tid or 'TC-001',
+                    'title': tc.get('title') or '',
+                    'priority': tc.get('priority') or 'Medium',
+                    'category': tc.get('category') or 'Functional',
+                    'type': tc.get('category') or 'Positive',
+                    'preconditions': tc.get('preconditions') or '-',
+                    'steps': tc.get('steps') or [],
+                    'expected_result': tc.get('expected_result') or '-',
+                    'status': tc.get('status') or 'new',
+                    'source': 'kb_analysis',
+                })
+            for existing_tc in (result.get('test_cases') or []):
+                if not isinstance(existing_tc, dict):
+                    continue
+                etid = str(existing_tc.get('tc_id') or existing_tc.get('id') or '').strip()
+                if etid and etid.upper() in seen_ids:
+                    continue
+                merged_tcs.append(existing_tc)
+            result['test_cases'] = merged_tcs
+
+        recommended_mode, mode_reason = detect_card_execution_mode(
+            execution_mode='auto',
+            test_cases=analyzed_tcs if analyzed_tcs else (result.get('test_cases') or []),
+            card_title=card_data.get('title') or '',
+            card_description=card_data.get('description') or '',
+            card_type=card_data.get('type') or card_data.get('card_type') or '',
+            card_labels=card_data.get('labels'),
+        )
+        result['recommended_mode'] = recommended_mode
+        result['mode_reason'] = mode_reason
+        result['analyzed_test_cases'] = analyzed_tcs
+        result['automated_tc_map'] = get_project_automated_tc_map(project_id)
         return jsonify(result)
     except Exception as e:
         logger.error(f"Error mapping test card: {e}", exc_info=True)
@@ -1601,7 +1659,11 @@ def map_test_card():
 @project_access_required(required=True, validate_uuid=True)
 def execute_test_card():
     """
-    Executes customized Playwright browser test run and AI Gap analysis with verified test cases.
+    Dual-mode Card Test Execution:
+      - 'playwright_automation': Generates & executes Playwright .spec.ts covering Card Test Cases
+        and persists it into QA Test Automation storage with TC coverage tracking.
+      - 'ai_inspection': Runs AI Agent inspection & structured verdict for non-Test-Case cards.
+      - 'auto': Smartly selects mode based on whether Card has Test Cases vs is non-TC.
     """
     data, err = _get_json_dict()
     if err:
@@ -1616,8 +1678,8 @@ def execute_test_card():
             return jsonify({'error': str(url_err)}), 400
 
     try:
-        from agent_card_tester import execute_customized_test_run
-        result = execute_customized_test_run(project_id, data)
+        from card_automation_service import execute_smart_card_test
+        result = execute_smart_card_test(project_id, data)
         if isinstance(result, dict) and result.get('success') is False:
             return jsonify(result), 400
         return jsonify(result)

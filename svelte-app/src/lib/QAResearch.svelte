@@ -94,6 +94,15 @@
   let knowledgeError = null;
   let selectedDocIds = [];
 
+  // QA Board Cards as a research knowledge source
+  let boardCards = [];
+  let selectedCardIds = [];
+  let includeAllCards = false;
+  let cardSearchQuery = "";
+  let isLoadingCards = false;
+  let cardsError = null;
+  let cardsLiveError = null;
+
   let messages = [];
   let currentInput = "";
   let isLoading = false;
@@ -128,6 +137,17 @@
       (d.category || "").toLowerCase().includes(q)
     );
   });
+  $: filteredBoardCards = (boardCards || []).filter(c => {
+    if (!cardSearchQuery.trim()) return true;
+    const q = cardSearchQuery.toLowerCase();
+    return (
+      (c.title || "").toLowerCase().includes(q) ||
+      (c.ref || "").toLowerCase().includes(q) ||
+      (c.column || "").toLowerCase().includes(q) ||
+      (c.assignees || []).some(a => (a || "").toLowerCase().includes(q))
+    );
+  });
+  $: cardScopeCount = includeAllCards ? boardCards.length : selectedCardIds.length;
   $: hasConversation = messages.length > 0;
   $: isEmptyKnowledge =
     !isLoadingKnowledge &&
@@ -135,7 +155,9 @@
     knowledgeStats.docs_count === 0 &&
     knowledgeStats.reqs_count === 0 &&
     knowledgeStats.generated_docs_count === 0 &&
-    knowledgeStats.audits_count === 0;
+    knowledgeStats.audits_count === 0 &&
+    !isLoadingCards &&
+    boardCards.length === 0;
 
   function getHistoryStorageKey(pid) {
     return `spectra_qa_research_v2_${pid}`;
@@ -169,6 +191,11 @@
       lastLoadedProjectId = pid;
       selectedDocIds = [];
       docSearchQuery = "";
+      selectedCardIds = [];
+      includeAllCards = false;
+      cardSearchQuery = "";
+      boardCards = [];
+      loadBoardCards(pid);
       confirmClearPending = false;
       undoBufferMessages = null;
       inspectedSource = null;
@@ -199,6 +226,80 @@
     } finally {
       isLoadingKnowledge = false;
     }
+  }
+
+  async function loadBoardCards(projectId) {
+    isLoadingCards = true;
+    cardsError = null;
+    cardsLiveError = null;
+    try {
+      const res = await fetch(`/api/research/board-cards?project_id=${encodeURIComponent(projectId)}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      // Ignore a late response for a project the user has already left
+      if (projectId !== lastLoadedProjectId) return;
+      boardCards = data.cards || [];
+      cardsLiveError = data.live_error || null;
+      const known = new Set(boardCards.map(c => c.card_id));
+      selectedCardIds = selectedCardIds.filter(id => known.has(id));
+    } catch (err) {
+      console.warn("Failed to load QA Board cards for research:", err);
+      cardsError = "ไม่สามารถดึงการ์ดจาก QA Board ได้ในขณะนี้";
+    } finally {
+      isLoadingCards = false;
+    }
+  }
+
+  function toggleCardScope(cardId) {
+    includeAllCards = false;
+    selectedCardIds = selectedCardIds.includes(cardId)
+      ? selectedCardIds.filter(id => id !== cardId)
+      : [...selectedCardIds, cardId];
+  }
+
+  function toggleAllCards() {
+    includeAllCards = !includeAllCards;
+    if (includeAllCards) selectedCardIds = [];
+  }
+
+  function clearCardScope() {
+    includeAllCards = false;
+    selectedCardIds = [];
+  }
+
+  // Board cards an answer actually cites ("[การ์ด: TRL-12]" or a mention of the ref), looked up in
+  // the answer's sources and then in the whole board, since only some cards travel in the header.
+  function getCitedCards(content, sources, cards) {
+    const text = content || "";
+    const tokens = new Set();
+    const re = /\[\s*(?:การ์ด|card)\s*:\s*([^\]]+)\]/gi;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      m[1].split(/[,;]/).forEach(t => t.trim() && tokens.add(t.trim().toLowerCase()));
+    }
+    const isCited = ref => {
+      const r = String(ref || "");
+      if (!r) return false;
+      if (tokens.has(r.toLowerCase())) return true;
+      if (r.length < 4) return false;
+      const escaped = r.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");
+      return new RegExp("(^|[^\\w-])" + escaped + "(?![\\w-])").test(text);
+    };
+    const out = [];
+    const seen = new Set();
+    for (const s of sources || []) {
+      if (s.type === "board_card" && isCited(s.ref) && !seen.has(s.ref)) {
+        seen.add(s.ref);
+        out.push(s);
+      }
+    }
+    for (const c of cards || []) {
+      if (!seen.has(c.ref) && isCited(c.ref)) {
+        seen.add(c.ref);
+        out.push({ type: "board_card", ref: c.ref, name: `${c.ref} · ${c.title}`, category: c.column });
+      }
+    }
+    return out;
   }
 
   function toggleDocScope(docId) {
@@ -736,6 +837,8 @@
           message: userMsg,
           research_mode: activeModeAtSend,
           doc_ids: selectedDocIds,
+          card_ids: includeAllCards ? [] : selectedCardIds,
+          include_all_cards: includeAllCards,
           history: cleanHistory
         })
       });
@@ -1031,6 +1134,68 @@
               การเลือกเอกสารจะจำกัดการค้นหาเฉพาะไฟล์ที่ติ๊ก (ผล QA Consult และ Diagram ยังคงเชื่อมโยงประกอบ)
             </p>
           </section>
+
+          <!-- QA Board Card Scope Selector -->
+          <section class="rail-section rail-docs-section rail-cards-section">
+            <div class="rail-section-head">
+              <span>การ์ด QA Board ({includeAllCards ? `ทั้งหมด ${boardCards.length}` : selectedCardIds.length === 0 ? "ไม่ใช้" : selectedCardIds.length})</span>
+              {#if boardCards.length > 0}
+                <div class="scope-quick-actions">
+                  {#if includeAllCards || selectedCardIds.length > 0}
+                    <button type="button" class="rail-inline-btn" on:click={clearCardScope}>ล้าง</button>
+                  {/if}
+                  {#if !includeAllCards}
+                    <button type="button" class="rail-inline-btn" on:click={toggleAllCards}>ใช้ทุกการ์ด</button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+
+            {#if boardCards.length > 3}
+              <div class="rail-search-wrap">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input
+                  type="text"
+                  bind:value={cardSearchQuery}
+                  placeholder="กรองการ์ด (ชื่อ, ID, สถานะ, ผู้รับผิดชอบ)..."
+                  class="rail-search-input"
+                  aria-label="กรองการ์ด QA Board"
+                />
+              </div>
+            {/if}
+
+            <div class="doc-scope-list">
+              {#if isLoadingCards}
+                <p class="empty-doc-hint">กำลังโหลดการ์ด...</p>
+              {:else if cardsError}
+                <p class="empty-doc-hint">{cardsError}</p>
+              {:else if filteredBoardCards.length === 0}
+                <p class="empty-doc-hint">
+                  {boardCards.length > 0 ? "ไม่พบการ์ดที่ตรงกับคำค้นหา" : cardsLiveError || "ยังไม่มีการ์ดใน QA Board ของโครงการนี้"}
+                </p>
+              {:else}
+                {#each filteredBoardCards as c (c.card_id)}
+                  <label
+                    class="doc-scope-row card-scope-row"
+                    class:checked={includeAllCards || selectedCardIds.includes(c.card_id)}
+                    title={`${c.ref} · ${c.title}\nสถานะ: ${c.column}${c.assignees?.length ? `\nผู้รับผิดชอบ: ${c.assignees.join(", ")}` : ""}\nความคิดเห็น ${c.comments_count} · Test Case ${c.test_cases_count}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={includeAllCards || selectedCardIds.includes(c.card_id)}
+                      disabled={includeAllCards}
+                      on:change={() => toggleCardScope(c.card_id)}
+                    />
+                    <span class="doc-scope-name">{c.title}</span>
+                    <span class="doc-scope-tag">{c.column}</span>
+                  </label>
+                {/each}
+              {/if}
+            </div>
+            <p class="scope-note">
+              การ์ดที่เลือกจะถูกส่งให้ AI วิเคราะห์ร่วมกับเอกสาร (ชื่อ, รายละเอียด, สถานะ, ผู้รับผิดชอบ, ความคิดเห็น, Test Case ที่ผูกไว้)
+            </p>
+          </section>
         </div>
 
         <!-- Rail Footer Actions (Safely Separated) -->
@@ -1078,6 +1243,9 @@
 
           {#if selectedDocIds.length > 0}
             <span class="scope-indicator">โฟกัส {selectedDocIds.length} เอกสาร</span>
+          {/if}
+          {#if cardScopeCount > 0}
+            <span class="scope-indicator">+ {cardScopeCount} การ์ด</span>
           {/if}
         </div>
 
@@ -1194,16 +1362,27 @@
                       {@const allSources = msg.sources.sources || []}
                       {@const isExpanded = !!expandedSourcesMsgIdx[i]}
                       {@const visibleSources = isExpanded ? allSources : allSources.slice(0, 6)}
+                      {@const citedCards = msg.isStreaming ? [] : getCitedCards(msg.content, allSources, boardCards)}
+                      {@const citedCardRefs = citedCards.map(c => c.ref)}
                       <div class="sources-strip">
                         <span class="sources-label">
                           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
                           แหล่งอ้างอิง ({allSources.length} แหล่ง · {msg.sources.chunks_matched || 0} ส่วนข้อความ) — คลิกเพื่อดูรายละเอียด
                         </span>
+                        {#if citedCardRefs.length > 0}
+                          <div class="cited-cards-row">
+                            <span class="cited-cards-label">การ์ดที่ใช้อ้างอิงในคำตอบ:</span>
+                            {#each citedCards as src}
+                              <button type="button" class="source-tag type-board_card cited" on:click={() => handleInspectSource(i, src)}>{src.name}</button>
+                            {/each}
+                          </div>
+                        {/if}
                         <div class="sources-list">
                           {#each visibleSources as src}
                             <button
                               type="button"
                               class="source-tag type-{src.type}"
+                              class:cited={src.type === "board_card" && citedCardRefs.includes(src.ref)}
                               class:active={inspectedSource?.msgIdx === i && inspectedSource?.source?.name === src.name}
                               on:click={() => handleInspectSource(i, src)}
                             >
@@ -1235,6 +1414,10 @@
                               {:else if inspectedSource.source.type === "diagram"}
                                 <button type="button" class="pop-action-btn" on:click={() => navigateToAgent("qa_analysis_diagram")}>
                                   เปิดผัง QA Diagram
+                                </button>
+                              {:else if inspectedSource.source.type === "board_card"}
+                                <button type="button" class="pop-action-btn" on:click={() => navigateToAgent("qa_board")}>
+                                  เปิด QA Board
                                 </button>
                               {:else if inspectedSource.source.type === "qa_consult"}
                                 <button type="button" class="pop-action-btn" on:click={() => navigateToAgent("qa_consult")}>
@@ -1341,6 +1524,10 @@
               <span class="ctx-tag muted">
                 {selectedDocIds.length === 0 ? `ทุกเอกสาร (${knowledgeStats.docs_count})` : `เฉพาะ ${selectedDocIds.length} เอกสาร`}
               </span>
+              {#if cardScopeCount > 0}
+                <span class="ctx-sep" aria-hidden="true">·</span>
+                <span class="ctx-tag muted">{includeAllCards ? `ทุกการ์ด (${cardScopeCount})` : `${cardScopeCount} การ์ด`}</span>
+              {/if}
               <span class="ctx-sep hide-sm" aria-hidden="true">·</span>
               <span class="ctx-hint hide-sm">Shift+Enter ขึ้นบรรทัดใหม่</span>
             </div>
@@ -2352,6 +2539,30 @@
   .source-tag.type-diagram {
     border-color: rgba(16, 185, 129, 0.42);
     color: #6ee7b7;
+  }
+
+  .source-tag.type-board_card {
+    border-color: rgba(56, 189, 248, 0.42);
+    color: #bae6fd;
+  }
+
+  .source-tag.type-board_card.cited {
+    background: rgba(56, 189, 248, 0.16);
+    border-color: #38bdf8;
+    color: #e0f2fe;
+  }
+
+  .cited-cards-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+
+  .cited-cards-label {
+    font-size: 12px;
+    color: #94a3b8;
   }
 
   .source-tag.more-toggle {

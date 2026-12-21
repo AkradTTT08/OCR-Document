@@ -77,6 +77,7 @@ def _ensure_board_tables(cursor, conn):
             members_json TEXT,
             story_points VARCHAR(20),
             actions_json TEXT,
+            analyzed_test_cases_json TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         ALTER TABLE board_cards ADD COLUMN IF NOT EXISTS ext_card_id VARCHAR(50);
@@ -88,6 +89,7 @@ def _ensure_board_tables(cursor, conn):
         ALTER TABLE board_cards ADD COLUMN IF NOT EXISTS members_json TEXT;
         ALTER TABLE board_cards ADD COLUMN IF NOT EXISTS story_points VARCHAR(20);
         ALTER TABLE board_cards ADD COLUMN IF NOT EXISTS actions_json TEXT;
+        ALTER TABLE board_cards ADD COLUMN IF NOT EXISTS analyzed_test_cases_json TEXT;
 
         CREATE TABLE IF NOT EXISTS board_integrations (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -1582,4 +1584,284 @@ def post_card_comment(project_id, card_id):
             cursor.close()
         if 'conn' in locals():
             conn.close()
+
+
+def _load_card_analysis_from_db(project_id: str, card_id: str):
+    """Best-effort fetch of persisted analyzed_test_cases_json for a board card."""
+    conn = None
+    cursor = None
+    try:
+        from db_ingestion import get_db_connection
+        conn = get_db_connection()
+        if not conn:
+            return None, None
+        cursor = conn.cursor()
+        _ensure_board_tables(cursor, conn)
+        cursor.execute(
+            """
+            SELECT title, description, card_type, priority, labels_json, actions_json, analyzed_test_cases_json
+            FROM board_cards
+            WHERE (card_id::text = %s OR raw_ext_id = %s OR ext_card_id = %s) AND project_id = %s
+            LIMIT 1;
+            """,
+            (card_id, card_id, card_id, project_id),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return None, None
+        card_meta = {
+            "title": row[0] or "",
+            "description": row[1] or "",
+            "card_type": row[2] or "Feature",
+            "priority": row[3] or "Medium",
+            "labels": json.loads(row[4]) if row[4] else [],
+            "comments": json.loads(row[5]) if row[5] else [],
+        }
+        analysis = None
+        if row[6]:
+            try:
+                analysis = json.loads(row[6])
+            except Exception:
+                analysis = None
+        return card_meta, analysis
+    except Exception as e:
+        logger.debug(f"Could not load persisted card test case analysis: {e}")
+        return None, None
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+def _save_card_analysis_to_db(project_id: str, card_id: str, analysis_payload: Dict[str, Any]):
+    """Best-effort persist of analyzed_test_cases_json onto board_cards."""
+    conn = None
+    cursor = None
+    try:
+        from db_ingestion import get_db_connection
+        conn = get_db_connection()
+        if not conn:
+            return
+        cursor = conn.cursor()
+        _ensure_board_tables(cursor, conn)
+        cursor.execute(
+            """
+            UPDATE board_cards
+            SET analyzed_test_cases_json = %s
+            WHERE (card_id::text = %s OR raw_ext_id = %s OR ext_card_id = %s) AND project_id = %s;
+            """,
+            (json.dumps(analysis_payload, ensure_ascii=False), card_id, card_id, card_id, project_id),
+        )
+        conn.commit()
+    except Exception as e:
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        logger.debug(f"Could not persist card test case analysis (may be unsaved live card): {e}")
+    finally:
+        if cursor:
+            cursor.close()
+        if conn:
+            conn.close()
+
+
+@bp.route('/api/projects/<string:project_id>/cards/<string:card_id>/test-cases', methods=['GET', 'OPTIONS'])
+@cross_origin()
+def get_card_analyzed_test_cases(project_id, card_id):
+    if request.method == 'OPTIONS':
+        res = jsonify({'status': 'ok'})
+        res.headers.add('Access-Control-Allow-Origin', '*')
+        res.headers.add('Access-Control-Allow-Headers', '*')
+        res.headers.add('Access-Control-Allow-Methods', '*')
+        return res, 200
+
+    p_id = safe_project_uuid(project_id)
+    _meta, analysis = _load_card_analysis_from_db(p_id, card_id)
+    automated_tc_map = {}
+    last_execution = None
+    try:
+        from card_automation_service import get_project_automated_tc_map, load_card_last_execution
+        automated_tc_map = get_project_automated_tc_map(p_id)
+        last_execution = load_card_last_execution(p_id, card_id)
+    except Exception as auto_err:
+        logger.debug(f"Could not load automation coverage for card {card_id}: {auto_err}")
+    return jsonify({
+        "success": True,
+        "has_analysis": bool(analysis),
+        "analysis": analysis,
+        "automated_tc_map": automated_tc_map,
+        "last_execution": last_execution,
+    })
+
+
+@bp.route('/api/projects/<string:project_id>/automation-scripts', methods=['GET', 'OPTIONS'])
+@cross_origin()
+def get_project_automation_scripts_route(project_id):
+    if request.method == 'OPTIONS':
+        res = jsonify({'status': 'ok'})
+        res.headers.add('Access-Control-Allow-Origin', '*')
+        res.headers.add('Access-Control-Allow-Headers', '*')
+        res.headers.add('Access-Control-Allow-Methods', '*')
+        return res, 200
+
+    p_id = safe_project_uuid(project_id)
+    try:
+        from card_automation_service import list_project_automation_scripts
+        return jsonify(list_project_automation_scripts(p_id))
+    except Exception as e:
+        logger.error(f"Error listing project automation scripts: {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@bp.route('/api/projects/<string:project_id>/automation-scripts/<string:script_id>/run', methods=['POST', 'OPTIONS'])
+@cross_origin()
+def rerun_project_automation_script_route(project_id, script_id):
+    if request.method == 'OPTIONS':
+        res = jsonify({'status': 'ok'})
+        res.headers.add('Access-Control-Allow-Origin', '*')
+        res.headers.add('Access-Control-Allow-Headers', '*')
+        res.headers.add('Access-Control-Allow-Methods', '*')
+        return res, 200
+
+    p_id = safe_project_uuid(project_id)
+    data = request.get_json(silent=True) or {}
+    updated_code = data.get('script_code') if isinstance(data.get('script_code'), str) else None
+    try:
+        from card_automation_service import rerun_saved_automation_script
+        result = rerun_saved_automation_script(p_id, script_id, updated_code=updated_code)
+        return jsonify(result)
+    except KeyError as ke:
+        return jsonify({"success": False, "error": str(ke)}), 404
+    except Exception as e:
+        logger.error(f"Error re-running automation script {script_id}: {e}", exc_info=True)
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@bp.route('/api/projects/<string:project_id>/cards/<string:card_id>/analyze-test-cases', methods=['POST', 'OPTIONS'])
+@cross_origin()
+def analyze_card_test_cases_route(project_id, card_id):
+    if request.method == 'OPTIONS':
+        res = jsonify({'status': 'ok'})
+        res.headers.add('Access-Control-Allow-Origin', '*')
+        res.headers.add('Access-Control-Allow-Headers', '*')
+        res.headers.add('Access-Control-Allow-Methods', '*')
+        return res, 200
+
+    p_id = safe_project_uuid(project_id)
+    data = request.get_json(silent=True) or {}
+    card_obj = data.get('card') if isinstance(data.get('card'), dict) else {}
+
+    # Fallback to DB metadata if client didn't pass full card fields
+    db_meta = None
+    if not (data.get('card_title') or card_obj.get('title')):
+        db_meta, _ = _load_card_analysis_from_db(p_id, card_id)
+    db_meta = db_meta or {}
+
+    card_title = (data.get('card_title') or card_obj.get('title') or db_meta.get('title') or '').strip()
+    card_description = (data.get('card_description') or card_obj.get('description') or db_meta.get('description') or '').strip()
+    card_type = (data.get('card_type') or card_obj.get('type') or card_obj.get('card_type') or db_meta.get('card_type') or 'Feature').strip()
+    card_priority = (data.get('card_priority') or card_obj.get('priority') or db_meta.get('priority') or 'Medium').strip()
+    card_labels = data.get('card_labels') if data.get('card_labels') is not None else (card_obj.get('labels') or db_meta.get('labels') or [])
+    card_comments = data.get('card_comments') if data.get('card_comments') is not None else (card_obj.get('actions') or db_meta.get('comments') or [])
+    project_name = (data.get('project_name') or '').strip()
+
+    if not card_title and not card_description:
+        return jsonify({"success": False, "error": "กรุณาระบุชื่อหรือรายละเอียดของการ์ดก่อนวิเคราะห์ Test Case"}), 400
+
+    try:
+        from card_testcase_kb_service import analyze_card_test_cases
+        result = analyze_card_test_cases(
+            project_id=p_id,
+            card_id=card_id,
+            card_title=card_title or f"Card {card_id}",
+            card_description=card_description,
+            card_type=card_type,
+            card_priority=card_priority,
+            card_labels=card_labels,
+            card_comments=card_comments,
+            project_name=project_name,
+        )
+        _save_card_analysis_to_db(p_id, card_id, result)
+        return jsonify(result)
+    except ValueError as ve:
+        logger.warning(f"Validation/parse error in analyze_card_test_cases_route: {ve}")
+        return jsonify({"success": False, "error": str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Error analyzing card test cases: {e}", exc_info=True)
+        return jsonify({"success": False, "error": f"ไม่สามารถวิเคราะห์ Test Case ได้: {str(e)}"}), 500
+
+
+@bp.route('/api/projects/<string:project_id>/cards/<string:card_id>/sync-test-cases-kb', methods=['POST', 'OPTIONS'])
+@cross_origin()
+def sync_card_test_cases_kb_route(project_id, card_id):
+    if request.method == 'OPTIONS':
+        res = jsonify({'status': 'ok'})
+        res.headers.add('Access-Control-Allow-Origin', '*')
+        res.headers.add('Access-Control-Allow-Headers', '*')
+        res.headers.add('Access-Control-Allow-Methods', '*')
+        return res, 200
+
+    p_id = safe_project_uuid(project_id)
+    data = request.get_json(silent=True) or {}
+    test_cases = data.get('test_cases') or []
+    card_title = (data.get('card_title') or '').strip()
+    project_name = (data.get('project_name') or '').strip()
+    target_doc_id = (data.get('target_doc_id') or '').strip() or None
+    target_doc_name = (data.get('target_doc_name') or '').strip() or None
+
+    if not isinstance(test_cases, list) or len(test_cases) == 0:
+        return jsonify({"success": False, "error": "กรุณาเลือก Test Case อย่างน้อย 1 ข้อเพื่อบันทึกเข้าคลังความรู้"}), 400
+
+    try:
+        from card_testcase_kb_service import sync_test_cases_to_kb
+        result = sync_test_cases_to_kb(
+            project_id=p_id,
+            card_id=card_id,
+            test_cases=test_cases,
+            card_title=card_title,
+            project_name=project_name,
+            target_doc_id=target_doc_id,
+            target_doc_name=target_doc_name,
+        )
+
+        # Update persisted card analysis cache if present so reopened modal reflects synced status
+        _meta, cached_analysis = _load_card_analysis_from_db(p_id, card_id)
+        if isinstance(cached_analysis, dict) and isinstance(cached_analysis.get("test_cases"), list):
+            synced_ids = {
+                str(d.get("tc_id") or "").strip().upper()
+                for d in (result.get("details") or [])
+                if d.get("tc_id")
+            }
+            for tc in cached_analysis["test_cases"]:
+                tc_id_u = str(tc.get("tc_id") or "").strip().upper()
+                m_id_u = str(tc.get("matched_tc_id") or "").strip().upper()
+                if tc_id_u in synced_ids or (m_id_u and m_id_u in synced_ids):
+                    tc["status"] = "existing"
+                    tc["source_doc"] = result.get("target_doc_name")
+                    tc["source_doc_id"] = result.get("target_doc_id")
+                    if not tc.get("matched_tc_id"):
+                        tc["matched_tc_id"] = tc.get("tc_id")
+            if isinstance(cached_analysis.get("summary"), dict):
+                tcs = cached_analysis["test_cases"]
+                cached_analysis["summary"]["existing"] = sum(1 for t in tcs if t.get("status") == "existing")
+                cached_analysis["summary"]["update"] = sum(1 for t in tcs if t.get("status") == "update")
+                cached_analysis["summary"]["new"] = sum(1 for t in tcs if t.get("status") == "new")
+            cached_analysis["target_kb_doc"] = {
+                "doc_id": result.get("target_doc_id"),
+                "doc_name": result.get("target_doc_name"),
+                "doc_category": "Test Cases",
+                "will_create_new": False,
+            }
+            _save_card_analysis_to_db(p_id, card_id, cached_analysis)
+
+        return jsonify(result)
+    except ValueError as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
+    except Exception as e:
+        logger.error(f"Error syncing card test cases to KB: {e}", exc_info=True)
+        return jsonify({"success": False, "error": f"ไม่สามารถบันทึก Test Case เข้าคลังความรู้ได้: {str(e)}"}), 500
+
 

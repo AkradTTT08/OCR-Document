@@ -32,6 +32,12 @@
   let matchedSitemapNode = null;
   let srsReferences = [];
 
+  // Smart Dual-Mode Execution state ('playwright_automation' | 'ai_inspection')
+  let executionMode = 'playwright_automation';
+  let recommendedMode = 'playwright_automation';
+  let modeReason = '';
+  let automatedTcMap = {};
+
   // Execution state
   let isExecuting = false;
   let executionProgressStep = 0;
@@ -110,14 +116,20 @@
           baseUrl = data.base_url || 'http://localhost:5173';
         }
         
-        testCases = (data.test_cases || []).map(tc => ({ 
-          ...tc, 
+        testCases = (data.test_cases || []).map((tc, i) => ({
+          ...tc,
+          tc_id: tc.tc_id || tc.id || `TC-${i + 1}`,
+          id: tc.tc_id || tc.id || `TC-${i + 1}`,
           source: tc.source || 'srs',
-          selected: true 
+          selected: true
         }));
         testSteps = data.test_steps || [];
         matchedSitemapNode = data.matched_sitemap_node;
         srsReferences = data.srs_references || [];
+        automatedTcMap = data.automated_tc_map || {};
+        recommendedMode = data.recommended_mode || (testCases.length > 0 ? 'playwright_automation' : 'ai_inspection');
+        executionMode = recommendedMode;
+        modeReason = data.mode_reason || '';
       } else {
         mappingError = data.error || 'Failed to auto-map test card';
       }
@@ -166,8 +178,8 @@
   $: selectedTestCasesCount = testCases.filter(tc => tc.selected).length;
 
   async function startExecution() {
-    if (selectedTestCasesCount === 0) {
-      toast('กรุณาเลือก Test Case อย่างน้อย 1 ข้อเพื่อทำการทดสอบ', 'warning');
+    if (executionMode === 'playwright_automation' && selectedTestCasesCount === 0) {
+      toast('กรุณาเลือก Test Case อย่างน้อย 1 ข้อ หรือสลับเป็นโหมด AI Agent ตรวจและสรุปผล', 'warning');
       return;
     }
 
@@ -176,7 +188,7 @@
     executionResult = null;
     executionProgressStep = 1;
 
-    // Simulated progress steps during Playwright execution
+    // Simulated progress steps during execution
     if (progressInterval) {
       clearInterval(progressInterval);
     }
@@ -187,20 +199,28 @@
     }, 2000);
 
     try {
-      const selectedCases = testCases.filter(tc => tc.selected);
+      const selectedCases = testCases.filter(tc => tc.selected).map(tc => ({
+        ...tc,
+        tc_id: tc.tc_id || tc.id
+      }));
       const res = await fetch('/api/agent/execute_test_card', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           project_id: projectId,
+          execution_mode: executionMode,
+          save_to_automation: executionMode === 'playwright_automation',
           target_url: fullTargetUrl,
           environment: targetEnvironment,
           user_role: userRole,
           test_cases: selectedCases,
           test_steps: testSteps,
-          card_id: cardData?.id || cardData?.saved_id,
+          card_id: cardData?.saved_id || cardData?.id || cardData?.raw_ext_id || cardData?.ext_card_id,
           card_title: cardData?.title || 'Test Feature',
-          description: cardData?.description || ''
+          description: cardData?.description || '',
+          card_labels: cardData?.labels || [],
+          card_type: cardData?.type || '',
+          card_comments: (cardData?.actions || []).map(a => a.text || '').filter(Boolean)
         })
       });
 
@@ -213,6 +233,9 @@
 
       if (data.success) {
         executionResult = data;
+        if (data.automated_tc_map) {
+          automatedTcMap = { ...automatedTcMap, ...data.automated_tc_map };
+        }
         dispatch('test_completed', data);
       } else {
         executionError = data.error || 'Execution failed';
@@ -321,6 +344,59 @@
 
           <!-- MAIN CONFIG & EXECUTION VIEW -->
           {#if !executionResult}
+            <!-- Smart Dual-Mode Selector -->
+            <div class="exec-mode-panel" role="radiogroup" aria-label="เลือกโหมดการทดสอบ">
+              <div class="exec-mode-grid">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={executionMode === 'playwright_automation'}
+                  class="exec-mode-card"
+                  class:active={executionMode === 'playwright_automation'}
+                  on:click={() => (executionMode = 'playwright_automation')}
+                >
+                  <div class="mode-card-head">
+                    <span class="mode-ico indigo" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16">
+                        <polygon points="5 3 19 12 5 21 5 3"></polygon>
+                      </svg>
+                    </span>
+                    <strong>Playwright Automate</strong>
+                    {#if recommendedMode === 'playwright_automation'}
+                      <span class="mode-rec-pill">แนะนำ</span>
+                    {/if}
+                  </div>
+                  <p>แปลง Test Cases เป็นสคริปต์ <code>.spec.ts</code> รันทดสอบจริงด้วย Playwright และบันทึกเข้า <strong>QA Test Automation</strong> เพื่อติดตาม Coverage</p>
+                </button>
+
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={executionMode === 'ai_inspection'}
+                  class="exec-mode-card"
+                  class:active={executionMode === 'ai_inspection'}
+                  on:click={() => (executionMode = 'ai_inspection')}
+                >
+                  <div class="mode-card-head">
+                    <span class="mode-ico cyan" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="16" height="16">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                      </svg>
+                    </span>
+                    <strong>AI Agent ตรวจและสรุปผล</strong>
+                    {#if recommendedMode === 'ai_inspection'}
+                      <span class="mode-rec-pill">แนะนำ</span>
+                    {/if}
+                  </div>
+                  <p>สำหรับการ์ดที่ไม่ใช่ Test Case (เช่น เอกสาร / แผนงาน / Config) — AI ตรวจสอบรายละเอียด คอมเมนต์ และคลัง KB แล้วสรุป Verdict &amp; Findings</p>
+                </button>
+              </div>
+              {#if modeReason}
+                <div class="mode-reason-line">{modeReason}</div>
+              {/if}
+            </div>
+
             <div class="config-grid-layout" transition:fade>
               
               <!-- LEFT COLUMN: ENVIRONMENT & TARGET URL -->
@@ -408,8 +484,25 @@
                 </div>
               </div>
 
-              <!-- RIGHT COLUMN: TEST CASES & STEPS -->
+              <!-- RIGHT COLUMN: TEST CASES (Playwright mode) OR INSPECTION SCOPE (AI Inspection mode) -->
               <div class="config-col right">
+                {#if executionMode === 'ai_inspection'}
+                  <div class="section-card">
+                    <div class="section-card-title">
+                      <span>2. ขอบเขตการตรวจสอบด้วย AI Agent (AI Inspection)</span>
+                    </div>
+                    <div class="inspection-scope-box">
+                      <p class="inspection-lead">
+                        โหมดนี้เหมาะสำหรับการ์ดงานที่ไม่ได้เป็น Functional Test Case (เช่น งานเอกสาร, การตั้งค่า, งานวางแผน หรือรีวิว) — ระบบจะไม่สร้างสคริปต์ Playwright แต่จะให้ AI Agent ตรวจสอบความครบถ้วนและสรุปผลทันที:
+                      </p>
+                      <ul class="inspection-checklist">
+                        <li>ตรวจสอบรายละเอียดการ์ด (Title, Description, Labels) และความคิดเห็นล่าสุด</li>
+                        <li>เทียบความสอดคล้องกับเอกสารในคลังความรู้ (Knowledge Base / SRS) ของโครงการ</li>
+                        <li>สรุปสถานะ <strong>PASS / FAIL / NEEDS_REVIEW</strong> พร้อม Findings และข้อเสนอแนะ</li>
+                      </ul>
+                    </div>
+                  </div>
+                {:else}
                 <div class="section-card">
                   <div class="section-card-title-row">
                     <div class="section-card-title">
@@ -476,7 +569,12 @@
                           <input type="checkbox" bind:checked={tc.selected} class="tc-checkbox" id={`tc-chk-${idx}`} />
                           <label for={`tc-chk-${idx}`} class="tc-info">
                             <div class="tc-header-row">
-                              <span class="tc-id-badge">{tc.id || `TC-${idx+1}`}</span>
+                              <span class="tc-id-badge">{tc.tc_id || tc.id || `TC-${idx+1}`}</span>
+                              {#if automatedTcMap[tc.tc_id || tc.id]}
+                                <span class="tc-auto-pill" title={`มีสคริปต์ใน QA Test Automation แล้ว: ${automatedTcMap[tc.tc_id || tc.id].filename}`}>
+                                  Automated ✓
+                                </span>
+                              {/if}
                               <span class="tc-type-badge {tc.type === 'Negative' ? 'neg' : 'pos'}">
                                 {tc.type === 'Negative' ? '⚠️ Negative' : '✅ Positive'}
                               </span>
@@ -523,6 +621,7 @@
                     </div>
                   {/if}
                 </div>
+                {/if}
               </div>
 
             </div>
@@ -533,14 +632,68 @@
               
               <!-- Result Banner -->
               <div class="result-banner" class:passed={executionResult.is_passed} class:failed={!executionResult.is_passed}>
-                <div class="result-badge-icon">{executionResult.is_passed ? '🎉' : '⚠️'}</div>
+                <div class="result-badge-icon" aria-hidden="true">
+                  {#if executionResult.is_passed}
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="24" height="24">
+                      <polyline points="20 6 9 17 4 12"></polyline>
+                    </svg>
+                  {:else}
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="24" height="24">
+                      <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                      <line x1="12" y1="9" x2="12" y2="13"></line>
+                      <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                    </svg>
+                  {/if}
+                </div>
                 <div class="result-summary-text">
                   <div class="result-verdict-title">
-                    VERDICT: {executionResult.verdict} (คะแนนความสอดคล้อง: {executionResult.score_percent || 0}%)
+                    <span class="result-mode-tag {(executionResult.resolved_mode || executionResult.execution_mode) === 'ai_inspection' ? 'inspect' : 'pw'}">
+                      {(executionResult.resolved_mode || executionResult.execution_mode) === 'ai_inspection' ? 'AI Agent Inspection' : 'Playwright Automation Run'}
+                    </span>
+                    <span>VERDICT: {executionResult.verdict} (คะแนนความสอดคล้อง: {executionResult.score_percent || 0}%)</span>
                   </div>
                   <div class="result-summary-desc">{executionResult.summary}</div>
                 </div>
               </div>
+
+              {#if executionResult.saved_script}
+                <div class="saved-script-banner">
+                  <div class="saved-script-info">
+                    <div class="saved-script-head">
+                      <span class="tc-auto-pill">Automated ✓ บันทึกเข้า QA Test Automation แล้ว</span>
+                      <code class="saved-script-file">{executionResult.saved_script.filename}</code>
+                    </div>
+                    {#if executionResult.saved_script.tc_ids && executionResult.saved_script.tc_ids.length > 0}
+                      <div class="saved-script-tcs">
+                        <span>ครอบคลุม Test Cases:</span>
+                        {#each executionResult.saved_script.tc_ids as tid}
+                          <span class="tc-id-badge">{tid}</span>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                  <button type="button" class="btn-goto-auto" on:click={() => dispatch('openAutomation')}>
+                    ดู Script ใน QA Test Automation →
+                  </button>
+                </div>
+              {/if}
+
+              {#if executionResult.findings && executionResult.findings.length > 0}
+                <div class="findings-panel">
+                  <h4>รายการข้อค้นพบ (AI Inspection Findings)</h4>
+                  <div class="findings-list">
+                    {#each executionResult.findings as f}
+                      <div class="finding-item sev-{(f.severity || 'info').toLowerCase()}">
+                        <span class="finding-sev">{(f.severity || 'info').toUpperCase()}</span>
+                        <div>
+                          <strong>{f.title}</strong>
+                          {#if f.detail}<p>{f.detail}</p>{/if}
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
 
               <!-- 2-Col Layout: Left (Criteria & Defects), Right (Screenshot Evidence) -->
               <div class="result-details-grid">
@@ -628,8 +781,12 @@
       <div class="test-modal-footer">
         {#if !executionResult}
           <div class="footer-left-info">
-            <span class="tc-count-pill">เลือกแล้ว {selectedTestCasesCount} / {testCases.length} Test Cases</span>
-            <span class="target-env-pill">🌐 {targetEnvironment} ({userRole})</span>
+            {#if executionMode === 'playwright_automation'}
+              <span class="tc-count-pill">Playwright Automate · เลือกแล้ว {selectedTestCasesCount} / {testCases.length} Test Cases</span>
+            {:else}
+              <span class="tc-count-pill">AI Agent Inspection · ตรวจการ์ด &amp; สรุปผล</span>
+            {/if}
+            <span class="target-env-pill">{targetEnvironment} ({userRole})</span>
           </div>
 
           <div class="footer-actions">
@@ -638,12 +795,12 @@
               type="button"
               class="btn-start-run" 
               on:click={startExecution} 
-              disabled={isExecuting || isLoadingMapping || selectedTestCasesCount === 0}>
+              disabled={isExecuting || isLoadingMapping || (executionMode === 'playwright_automation' && selectedTestCasesCount === 0)}>
               {#if isExecuting}
                 <span class="spinner-small"></span>
-                <span>กำลังเปิด Browser ทดสอบ (Step {executionProgressStep}/3)...</span>
+                <span>{executionMode === 'ai_inspection' ? `กำลังตรวจสอบด้วย AI Agent (${executionProgressStep}/3)...` : `กำลังสร้าง & รัน Playwright (${executionProgressStep}/3)...`}</span>
               {:else}
-                <span>🚀 เริ่มรันการทดสอบด้วย AI Agent</span>
+                <span>{executionMode === 'ai_inspection' ? 'เริ่มตรวจและสรุปผลด้วย AI Agent' : 'สร้าง Script & รัน Playwright Automate'}</span>
               {/if}
             </button>
           </div>
@@ -1510,7 +1667,249 @@
     flex-shrink: 0;
   }
 
+  /* Smart Dual-Mode Selector & Automation Result Banners */
+  .exec-mode-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .exec-mode-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .exec-mode-card {
+    text-align: left;
+    padding: 12px 14px;
+    border-radius: var(--radius-md, 12px);
+    background: var(--surface-card, #0d1429);
+    border: 1px solid var(--glass-border, rgba(148, 180, 255, 0.14));
+    color: var(--text-main, #f8fafc);
+    cursor: pointer;
+    font-family: inherit;
+    transition: border-color 0.16s ease, background-color 0.16s ease;
+  }
+  .exec-mode-card:hover {
+    background: var(--surface-card-hover, #131c38);
+    border-color: rgba(129, 140, 248, 0.45);
+  }
+  .exec-mode-card.active {
+    background: rgba(99, 102, 241, 0.14);
+    border-color: rgba(129, 140, 248, 0.7);
+  }
+  .mode-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .mode-card-head strong {
+    font-size: 13.5px;
+    color: var(--text-main, #f8fafc);
+  }
+  .mode-ico {
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-sm, 8px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .mode-ico.indigo {
+    background: rgba(99, 102, 241, 0.18);
+    color: var(--primary-soft-text-hover, #c7d2fe);
+  }
+  .mode-ico.cyan {
+    background: rgba(6, 182, 212, 0.16);
+    color: #67e8f9;
+  }
+  .mode-rec-pill {
+    margin-left: auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.38);
+    color: var(--success-soft-text, #6ee7b7);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .exec-mode-card p {
+    margin: 0;
+    font-size: 12.2px;
+    line-height: 1.5;
+    color: var(--text-muted, #94a3b8);
+  }
+  .mode-reason-line {
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+    padding: 6px 10px;
+    border-radius: var(--radius-sm, 8px);
+    background: rgba(99, 102, 241, 0.08);
+    border: 1px solid rgba(129, 140, 248, 0.22);
+  }
+  .inspection-scope-box {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 2px;
+  }
+  .inspection-lead {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.6;
+    color: #cbd5e1;
+  }
+  .inspection-checklist {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.8px;
+    line-height: 1.55;
+    color: var(--text-muted, #94a3b8);
+  }
+  .tc-auto-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.15);
+    border: 1px solid rgba(16, 185, 129, 0.36);
+    color: var(--success-soft-text, #6ee7b7);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .result-mode-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    margin-right: 8px;
+  }
+  .result-mode-tag.pw {
+    background: rgba(99, 102, 241, 0.2);
+    border: 1px solid rgba(129, 140, 248, 0.4);
+    color: var(--primary-soft-text-hover, #c7d2fe);
+  }
+  .result-mode-tag.inspect {
+    background: rgba(6, 182, 212, 0.18);
+    border: 1px solid rgba(34, 211, 238, 0.4);
+    color: #a5f3fc;
+  }
+  .saved-script-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    border-radius: var(--radius-md, 12px);
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.32);
+  }
+  .saved-script-info {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .saved-script-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .saved-script-file {
+    font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+    font-size: 12px;
+    color: var(--text-main, #f8fafc);
+  }
+  .saved-script-tcs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+  }
+  .btn-goto-auto {
+    min-height: 34px;
+    padding: 6px 14px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--gradient-main, linear-gradient(135deg, #6366f1, #a855f7));
+    border: 1px solid rgba(129, 140, 248, 0.45);
+    color: #ffffff;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+    white-space: nowrap;
+  }
+  .findings-panel {
+    margin-bottom: 14px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md, 12px);
+    background: var(--surface-card, #0d1429);
+    border: 1px solid var(--glass-border, rgba(148, 180, 255, 0.14));
+  }
+  .findings-panel h4 {
+    margin: 0 0 8px;
+    font-size: 13px;
+    color: var(--text-main, #f8fafc);
+  }
+  .findings-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .finding-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--bg, #050814);
+    border: 1px solid var(--glass-border, rgba(148, 180, 255, 0.12));
+    font-size: 12.5px;
+  }
+  .finding-item strong {
+    display: block;
+    color: var(--text-main, #f8fafc);
+  }
+  .finding-item p {
+    margin: 2px 0 0;
+    color: var(--text-muted, #94a3b8);
+    line-height: 1.5;
+  }
+  .finding-sev {
+    padding: 1px 6px;
+    border-radius: var(--radius-sm, 8px);
+    font-size: 10.5px;
+    font-weight: 700;
+    font-family: var(--font-en, 'Outfit', sans-serif);
+    flex-shrink: 0;
+  }
+  .finding-item.sev-critical .finding-sev {
+    background: rgba(244, 63, 94, 0.16);
+    color: var(--danger-soft-text, #fda4af);
+  }
+  .finding-item.sev-warning .finding-sev {
+    background: rgba(245, 158, 11, 0.16);
+    color: var(--warning-soft-text, #fcd34d);
+  }
+  .finding-item.sev-info .finding-sev {
+    background: rgba(6, 182, 212, 0.16);
+    color: #a5f3fc;
+  }
+
   @media (max-width: 860px) {
+    .exec-mode-grid,
     .config-grid-layout,
     .result-details-grid {
       grid-template-columns: 1fr;

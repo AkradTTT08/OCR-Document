@@ -135,6 +135,64 @@ def research_knowledge_overview():
         if conn: conn.close()
 
 
+@bp.route('/api/research/board-cards', methods=['GET'])
+def research_board_cards():
+    """List the project's QA Board cards for the QA Research card picker (read-only)."""
+    project_id = request.args.get('project_id')
+    try:
+        project_id = str(uuid.UUID(str(project_id)))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Missing or invalid project_id'}), 400
+    conn = None
+    cursor = None
+    try:
+        from db_ingestion import get_db_connection
+        import research_board_cards as rbc
+        conn = get_db_connection()
+        if not conn:
+            return jsonify({'error': 'Database connection error'}), 500
+        cursor = conn.cursor()
+        cards, live_error = rbc.load_research_cards(cursor, project_id)
+        return jsonify({
+            'success': True,
+            'cards': [rbc.summarize_card(c) for c in cards],
+            'live_error': live_error or None,
+        })
+    except Exception as e:
+        logger.error(f"Error in research_board_cards: {e}", exc_info=True)
+        return jsonify({'error': str(e)}), 500
+    finally:
+        if cursor: cursor.close()
+        if conn: conn.close()
+
+
+def _load_research_card_context(project_id, card_ids, include_all_cards, query=""):
+    """Load selected (or all) board cards of the project as a research context block."""
+    if not project_id or not (card_ids or include_all_cards):
+        return None
+    try:
+        project_id = str(uuid.UUID(str(project_id)))
+    except (TypeError, ValueError):
+        return None
+    conn = None
+    cursor = None
+    try:
+        from db_ingestion import get_db_connection
+        import research_board_cards as rbc
+        conn = get_db_connection()
+        if not conn:
+            return None
+        cursor = conn.cursor()
+        cards, _live_error = rbc.load_research_cards(cursor, project_id, None if include_all_cards else card_ids)
+        return rbc.build_cards_context(cards, all_cards=include_all_cards, query=query)
+    except Exception as e:
+        logger.warning(f"Could not build board card context for research: {e}")
+        return None
+    finally:
+        if cursor: cursor.close()
+        if conn: conn.close()
+
+
 @bp.route('/api/research/chat', methods=['POST'])
 def research_chat():
     logger.info("Received request at /api/research/chat. Processing...")
@@ -147,7 +205,10 @@ def research_chat():
     history = (data.get('history') or [])[-10:]
     doc_ids = data.get('doc_ids') or []
     research_mode = data.get('research_mode') or 'deep_research'
-    
+    from research_board_cards import normalize_card_ids
+    card_ids = normalize_card_ids(data.get('card_ids'))
+    include_all_cards = bool(data.get('include_all_cards'))
+
     try:
         # 1. Retrieve comprehensive multi-source grounded context from DB (optionally scoped by doc_ids)
         logger.info(f"Querying comprehensive knowledge base for project {project_id} (mode={research_mode}, scoped_docs={len(doc_ids)})...")
@@ -160,7 +221,11 @@ def research_chat():
         context_str = ctx_data.get('context_str', '')
         project_name = ctx_data.get('project_name', '')
         project_code = ctx_data.get('project_code', '')
-        
+
+        card_ctx = _load_research_card_context(project_id, card_ids, include_all_cards, message) or {}
+        if card_ctx.get('context_str'):
+            context_str = f"{card_ctx['context_str']}\n\n{context_str}" if context_str else card_ctx['context_str']
+
         logger.info(
             f"Assembled comprehensive QA context ({len(context_str)} chars, {ctx_data.get('docs_count', 0)} docs, "
             f"{ctx_data.get('reqs_count', 0)} reqs, {ctx_data.get('chunks_matched', 0)} chunks) for project '{project_name}' ({project_code})."
@@ -197,7 +262,10 @@ def research_chat():
             "audits_count": ctx_data.get("audits_count", 0),
             "has_diagram": ctx_data.get("has_diagram", False),
             "chunks_matched": ctx_data.get("chunks_matched", 0),
-            "sources": ctx_data.get("sources_metadata", [])
+            "cards_count": card_ctx.get("cards_count", 0),
+            "cards_truncated": card_ctx.get("truncated", 0),
+            # Card sources are capped so the base64 header stays well under proxy header limits
+            "sources": (card_ctx.get("sources") or [])[:30] + (ctx_data.get("sources_metadata") or [])
         }
         encoded_sources = base64.b64encode(
             json.dumps(sources_payload, ensure_ascii=False).encode("utf-8")

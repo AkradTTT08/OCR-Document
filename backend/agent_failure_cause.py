@@ -33,6 +33,7 @@ _NAV_WAIT = re.compile(r"waitForURL|waiting for navigation|page\.goto: Timeout|n
 _NOT_FOUND = re.compile(r"element\(s\) not found|waiting for (locator|getBy)|locator\.\w+: Timeout", re.I)
 _ASSERT = re.compile(r"^\s*(Expected|Received)", re.M)
 _LOGIN = re.compile(r"/login\b|ไปหน้า login|session (expired|หมดอายุ)|ไม่มีบัญชีทดสอบ", re.I)
+_NO_FILE = re.compile(r"ENOENT: no such file or directory,? (?:open|stat|lstat|access) '([^']+)'", re.I)
 _DATA = re.compile(r"Test Data|ข้อมูลทดสอบ|เกินกรอบ 48|ไม่มีรายการ|ไม่พบ(ข้อมูล|เอกสาร|รายการ)|ต้องใช้ RCN|ยังไม่พร้อม", re.I)
 
 
@@ -107,13 +108,15 @@ def _classify(test: dict) -> Optional[dict]:
     named_check = failed.get("category") == "expect" and title and not title.startswith('Expect "')
     loc_file = str((err.get("location") or {}).get("file") or "")
 
-    defect = next((str(n.get("text") or "") for n in notes if str(n.get("type", "")).lower() == "fail"), "")
-    if defect.startswith("NEEDS CONFIRMATION:"):
-        return _cause(SPEC, re.sub(r"^NEEDS CONFIRMATION:\s*", "", defect),
-                      "ยังไม่นับเป็นข้อบกพร่องของระบบ — ให้ BA ยืนยันว่าระบบควรทำอย่างไร แล้วแก้ Test Case หรือแจ้งเป็นข้อบกพร่อง")
-    if defect:
-        return _cause(SYSTEM, re.sub(r"^KNOWN DEFECT:\s*", "", defect),
-                      "เป็นข้อบกพร่องของระบบที่ยืนยันแล้ว — แจ้งทีมพัฒนา/ติดตามการแก้ไข")
+    # A test that crashed before its check never saw the system's answer: its known-defect / BA note
+    # does not apply, the crash is the cause
+    missing = _NO_FILE.search(msg)
+    if missing:
+        name = missing.group(1).replace("\\", "/").split("/")[-1]
+        where = "test-files" in missing.group(1)
+        return _cause(DATA, f"ไม่มีไฟล์ {name} บนเครื่องที่รันสคริปต์" + (" (ไฟล์ทดสอบไม่ได้อยู่ใน git — เครื่อง/เซิร์ฟเวอร์อื่นจึงไม่มี)" if where else ""),
+                      "อัปโหลดไฟล์ทดสอบนี้ใน Phase 3 (คลัง Test Case & Test Data Studio) บนเครื่องที่รัน แล้วรันใหม่" if where
+                      else "ตรวจว่าไฟล์นี้มีอยู่บนเครื่องที่รัน แล้วรันใหม่")
     if _NET.search(msg):
         return _cause(ENVIRONMENT, "เชื่อมต่อระบบที่ทดสอบไม่ได้ หรือเบราว์เซอร์ถูกปิดระหว่างรัน — " + _first_line(msg),
                       "ตรวจอินเทอร์เน็ต/ระบบปลายทาง แล้วรันใหม่ ก่อนสรุปว่าไม่ผ่าน")
@@ -123,6 +126,14 @@ def _classify(test: dict) -> Optional[dict]:
     if _CODE.search(msg):
         return _cause(SCRIPT, "โค้ดหรือ selector ในสคริปต์ผิด — " + _first_line(msg),
                       f"แก้สคริปต์{' (' + loc_file.split('/')[-1] + ')' if loc_file else ''} แล้วรันใหม่")
+
+    defect = next((str(n.get("text") or "") for n in notes if str(n.get("type", "")).lower() == "fail"), "")
+    if defect.startswith("NEEDS CONFIRMATION:"):
+        return _cause(SPEC, re.sub(r"^NEEDS CONFIRMATION:\s*", "", defect),
+                      "ยังไม่นับเป็นข้อบกพร่องของระบบ — ให้ BA ยืนยันว่าระบบควรทำอย่างไร แล้วแก้ Test Case หรือแจ้งเป็นข้อบกพร่อง")
+    if defect:
+        return _cause(SYSTEM, re.sub(r"^KNOWN DEFECT:\s*", "", defect),
+                      "เป็นข้อบกพร่องของระบบที่ยืนยันแล้ว — แจ้งทีมพัฒนา/ติดตามการแก้ไข")
     if named_check and _ASSERT.search(msg) and not _NOT_FOUND.search(msg):
         return _cause(SYSTEM, f"ระบบแสดงผลไม่ตรงกับที่ Test Case คาดไว้: {title}",
                       "ตรวจหน้าจอตอนเกิด Error — ถ้าระบบผิดจริง แจ้งเป็นข้อบกพร่อง")

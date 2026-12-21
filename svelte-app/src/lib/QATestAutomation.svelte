@@ -196,6 +196,104 @@
   let savingTcId = '';
   let datasetFileInput = null;
 
+  // Saved Automation Scripts & TC Coverage (synced from QA Board Cards & Playwright runs)
+  let boardAutoScripts = [];
+  let automatedTcMap = {};
+  let isLoadingAutoScripts = false;
+  let runningAutoScriptId = '';
+  let expandedAutoScriptId = '';
+  let copiedAutoScriptId = '';
+  let showSavedScriptsPanel = true;
+
+  async function loadAutomationScripts(pid) {
+    if (!pid) {
+      boardAutoScripts = [];
+      automatedTcMap = {};
+      return;
+    }
+    isLoadingAutoScripts = true;
+    try {
+      const res = await fetch(`/api/projects/${encodeURIComponent(pid)}/automation-scripts`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success) {
+          boardAutoScripts = Array.isArray(data.scripts) ? data.scripts : [];
+          automatedTcMap = data.automated_tc_map || {};
+        }
+      }
+    } catch (e) {
+      console.warn('Automation scripts load skipped', e);
+    } finally {
+      isLoadingAutoScripts = false;
+    }
+  }
+
+  async function rerunSavedAutoScript(script) {
+    const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
+    if (!pid || !script?.script_id || runningAutoScriptId) return;
+    runningAutoScriptId = script.script_id;
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(pid)}/automation-scripts/${encodeURIComponent(script.script_id)}/run`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        }
+      );
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (data.script) {
+          boardAutoScripts = boardAutoScripts.map((s) => (s.script_id === data.script.script_id ? data.script : s));
+        }
+        if (data.automated_tc_map) {
+          automatedTcMap = { ...automatedTcMap, ...data.automated_tc_map };
+        }
+        const st = data.script?.last_run_status || (data.playwright_run?.passed ? 'PASS' : 'FAIL');
+        toast(`รันสคริปต์ ${script.filename} เสร็จสิ้น (${st})`, st === 'PASS' ? 'success' : 'warning');
+      } else {
+        toast(data.error || 'ไม่สามารถรันสคริปต์ได้', 'error');
+      }
+    } catch (err) {
+      toast('เกิดข้อผิดพลาดในการเชื่อมต่อเพื่อรันสคริปต์', 'error');
+    } finally {
+      runningAutoScriptId = '';
+    }
+  }
+
+  function loadAutoScriptIntoEditor(script) {
+    if (!script) return;
+    const suite = {
+      filename: script.filename,
+      saved_path: script.rel_path || script.filename,
+      code: script.script_code || '',
+      _savedCode: script.script_code || '',
+      covered_test_cases: script.tc_ids || [],
+      source_card_title: script.card_title || ''
+    };
+    const existing = Array.isArray(generateResult?.suites) ? generateResult.suites : [];
+    const filtered = existing.filter((s) => s.filename !== suite.filename);
+    generateResult = {
+      ...(generateResult || {}),
+      suites: [suite, ...filtered]
+    };
+    selectedTestSuite = suite;
+    activePhase = 4;
+    toast(`โหลดสคริปต์ ${script.filename} เข้าสู่ Phase 4 Editor แล้ว`, 'success');
+  }
+
+  async function copyAutoScriptCode(script) {
+    if (!script?.script_code) return;
+    try {
+      await navigator.clipboard.writeText(script.script_code);
+      copiedAutoScriptId = script.script_id;
+      toast(`คัดลอกโค้ด ${script.filename} แล้ว`, 'success');
+      setTimeout(() => {
+        if (copiedAutoScriptId === script.script_id) copiedAutoScriptId = '';
+      }, 1500);
+    } catch {}
+  }
+
   // loading modal shown while the menu reads its data (see LoadingModal.svelte)
   const menuLoader = createLoadingTracker();
 
@@ -261,6 +359,7 @@
         ['งานที่รันค้างอยู่', () => resumePipelineJob(pid)],
         ['บัญชีทดสอบ', () => loadTestAccountStatus()],
         ['สคริปต์ (Phase 4)', () => loadCurrentSuites(pid)],
+        ['สคริปต์จาก Board & Coverage', () => loadAutomationScripts(pid)],
       ]);
     }
   }
@@ -280,7 +379,8 @@
       loadEcosystemStatus(pid),
       loadSavedStrategy(pid),
       loadSavedAlignment(pid),
-      loadProjectTestCases(pid, false)
+      loadProjectTestCases(pid, false),
+      loadAutomationScripts(pid)
     ]);
   }
 
@@ -1688,8 +1788,10 @@
 
   // An Expected Result adjusted to the system's real behaviour (Phase 5 run history): the BA confirms it
   // (written into the Knowledge Management Test Case document) or not (the previous one comes back)
-  let expDeciding = '';
+  // rows being saved (tc_id → action): each row waits only for itself, others stay clickable
+  let expDeciding = {};
   async function decideExpected(tc, action) {
+    if (expDeciding[tc.tc_id]) return;
     const ok = await customConfirm(action === 'confirm'
       ? `ยืนยัน Expected Result ใหม่ของ ${tc.tc_id} และแก้ในเอกสาร Test Case ของคลังความรู้?`
       : `ไม่ยืนยัน — คืน Expected Result เดิมของ ${tc.tc_id}?`, {
@@ -1701,7 +1803,7 @@
       variant: action === 'confirm' ? 'primary' : 'warning'
     });
     if (!ok) return;
-    expDeciding = tc.tc_id + action;
+    expDeciding = { ...expDeciding, [tc.tc_id]: action };
     try {
       const pid = $selectedProjectStore?.id || $selectedProjectStore?.project_id;
       const res = await fetch(`/api/agent/testcase-expected/${action}`, {
@@ -1722,7 +1824,8 @@
     } catch (e) {
       toast(e.message, 'error');
     } finally {
-      expDeciding = '';
+      const { [tc.tc_id]: _done, ...rest } = expDeciding;
+      expDeciding = rest;
     }
   }
 
@@ -2215,6 +2318,102 @@
           แสดงทุก Phase
         </button>
       </div>
+
+      <!-- SAVED AUTOMATION SCRIPTS & TEST CASE COVERAGE (Synced from QA Board Cards) -->
+      {#if boardAutoScripts.length > 0 || isLoadingAutoScripts}
+        <section class="glass-panel saved-scripts-panel" aria-label="สคริปต์ Automation ที่บันทึกจาก QA Board และ Coverage">
+          <div class="saved-scripts-head">
+            <div class="saved-scripts-title">
+              <span class="saved-scripts-ico" aria-hidden="true"><QAIcon name="bot" size={16} /></span>
+              <div>
+                <h4>Saved Automation Scripts &amp; Test Case Coverage</h4>
+                <p>สคริปต์ Playwright ที่สร้างและบันทึกจาก QA Board Card พร้อมสถานะการครอบคลุม Test Case</p>
+              </div>
+            </div>
+            <div class="saved-scripts-meta">
+              <span class="auto-cov-pill">{boardAutoScripts.length} scripts</span>
+              <span class="auto-cov-pill emerald">Automated ✓ {Object.keys(automatedTcMap).length} TCs</span>
+              <button
+                type="button"
+                class="btn-secondary-sm"
+                on:click={() => (showSavedScriptsPanel = !showSavedScriptsPanel)}
+              >
+                {showSavedScriptsPanel ? 'ซ่อนรายการ' : 'แสดงรายการ'}
+              </button>
+            </div>
+          </div>
+
+          {#if showSavedScriptsPanel}
+            {#if isLoadingAutoScripts && boardAutoScripts.length === 0}
+              <div class="saved-scripts-loading">กำลังโหลดรายการสคริปต์ Automation ของโครงการ...</div>
+            {:else}
+              <div class="saved-scripts-grid">
+                {#each boardAutoScripts as sc (sc.script_id)}
+                  {@const statusUp = String(sc.last_run_status || 'PENDING').toUpperCase()}
+                  <div class="saved-script-card">
+                    <div class="sc-top">
+                      <div class="sc-title-col">
+                        <code class="sc-filename">{sc.filename}</code>
+                        {#if sc.card_title}
+                          <span class="sc-card-source">จาก Card: {sc.card_title}</span>
+                        {/if}
+                      </div>
+                      <span class="sc-status-pill {statusUp === 'PASS' ? 'pass' : statusUp === 'FAIL' ? 'fail' : 'pending'}">
+                        {statusUp}
+                      </span>
+                    </div>
+
+                    {#if Array.isArray(sc.tc_ids) && sc.tc_ids.length > 0}
+                      <div class="sc-tcs-row">
+                        <span class="sc-auto-tag">Automated ✓</span>
+                        {#each sc.tc_ids as tid}
+                          <span class="tc-id-badge">{tid}</span>
+                        {/each}
+                      </div>
+                    {/if}
+
+                    <div class="sc-actions">
+                      <button
+                        type="button"
+                        class="btn-secondary-sm"
+                        on:click={() => (expandedAutoScriptId = expandedAutoScriptId === sc.script_id ? '' : sc.script_id)}
+                      >
+                        {expandedAutoScriptId === sc.script_id ? 'ซ่อนโค้ด' : 'ดูโค้ด'}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-secondary-sm"
+                        on:click={() => copyAutoScriptCode(sc)}
+                      >
+                        {copiedAutoScriptId === sc.script_id ? 'คัดลอกแล้ว ✓' : 'คัดลอก'}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-secondary-sm"
+                        on:click={() => loadAutoScriptIntoEditor(sc)}
+                      >
+                        เปิดใน Phase 4
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-sc-rerun"
+                        disabled={runningAutoScriptId === sc.script_id}
+                        on:click={() => rerunSavedAutoScript(sc)}
+                      >
+                        {runningAutoScriptId === sc.script_id ? 'กำลังรัน...' : 'Re-run'}
+                      </button>
+                    </div>
+
+                    {#if expandedAutoScriptId === sc.script_id && sc.script_code}
+                      <pre class="sc-code-preview"><code>{sc.script_code}</code></pre>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          {/if}
+        </section>
+      {/if}
 
       <!-- ===================================================================== -->
       <!-- PHASE 1: REQUIREMENT EXTRACTION & AUTOMATION STRATEGY PLANNER         -->
@@ -3319,6 +3518,14 @@
                           <span class="tc-type-badge type-{(tc.type || 'Positive').toLowerCase()}">{tc.type || 'Positive'}</span>
                           <span class="priority-tag prio-{(tc.priority || 'P1').toLowerCase()}">{tc.priority || 'P1'}</span>
                           <span class="tc-src-tag">{tc.source_doc}</span>
+                          {#if automatedTcMap[tc.tc_id]}
+                            <span
+                              class="tc-automated-badge"
+                              title={`มีสคริปต์ Playwright แล้ว: ${automatedTcMap[tc.tc_id].filename} (${automatedTcMap[tc.tc_id].status || 'SAVED'})`}
+                            >
+                              Automated ✓
+                            </span>
+                          {/if}
                           {#if readyOf(tc)}
                             <span class="tc-ready-badge chip-{readyOf(tc).status}" title={readyOf(tc).reason}>
                               <span class="status-dot dot-{readyOf(tc).status}" aria-hidden="true"></span> {READY_META[readyOf(tc).status]?.label}
@@ -3351,11 +3558,11 @@
                               {#if adj.observed}<div class="exp-adjusted-old">ระบบจริง: {adj.observed}</div>{/if}
                               <div class="exp-adjusted-actions">
                                 {#if adj.status !== 'confirmed'}
-                                  <button type="button" class="btn-secondary-sm" disabled={!!expDeciding}
-                                    on:click={() => decideExpected(tc, 'confirm')}>{expDeciding === tc.tc_id + 'confirm' ? 'กำลังแก้เอกสาร…' : '✓ BA ยืนยัน & แก้เอกสาร'}</button>
+                                  <button type="button" class="btn-secondary-sm" disabled={!!expDeciding[tc.tc_id]}
+                                    on:click={() => decideExpected(tc, 'confirm')}>{expDeciding[tc.tc_id] === 'confirm' ? 'กำลังแก้เอกสาร…' : '✓ BA ยืนยัน & แก้เอกสาร'}</button>
                                 {/if}
-                                <button type="button" class="btn-secondary-sm" disabled={!!expDeciding}
-                                  on:click={() => decideExpected(tc, 'reject')}>{expDeciding === tc.tc_id + 'reject' ? '…' : '✕ ไม่ยืนยัน (คืนค่าเดิม)'}</button>
+                                <button type="button" class="btn-secondary-sm" disabled={!!expDeciding[tc.tc_id]}
+                                  on:click={() => decideExpected(tc, 'reject')}>{expDeciding[tc.tc_id] === 'reject' ? 'กำลังคืนค่า…' : '✕ ไม่ยืนยัน (คืนค่าเดิม)'}</button>
                               </div>
                             </div>
                           {/if}
@@ -5496,8 +5703,8 @@
     padding: 12px 14px;
   }
 
-  .exp-adjusted { margin: 4px 0 10px; padding: 8px 10px; border-left: 3px solid #f59e0b; background: rgba(245, 158, 11, 0.08); border-radius: 6px; font-size: 12.5px; color: #fde68a; }
-  .exp-adjusted.confirmed { border-left-color: #22c55e; background: rgba(34, 197, 94, 0.08); color: #bbf7d0; }
+  .exp-adjusted { margin: 4px 0 10px; padding: 8px 10px; border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); border-radius: var(--radius-sm, 8px); font-size: 12.5px; color: #fde68a; }
+  .exp-adjusted.confirmed { border-color: rgba(34, 197, 94, 0.38); background: rgba(34, 197, 94, 0.08); color: #bbf7d0; }
   .exp-adjusted-old { color: var(--text-muted, #94a3b8); margin-top: 4px; overflow-wrap: anywhere; }
   .exp-adjusted-actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
   .tc-item-card.selected {
@@ -7357,4 +7564,191 @@
   .verify-detail { color: #94a3b8; margin-top: 2px; }
   tr.vs-ok b { color: #34d399; } tr.vs-failed b { color: #f87171; } tr.vs-no_candidate b { color: #fbbf24; }
   .btn-resume-run { border-color: #fbbf24 !important; color: #fde68a !important; }
+
+  /* Saved Automation Scripts & TC Coverage Panel */
+  .saved-scripts-panel {
+    margin: 12px 0 16px;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .saved-scripts-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .saved-scripts-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .saved-scripts-ico {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-sm, 8px);
+    background: rgba(99, 102, 241, 0.16);
+    border: 1px solid rgba(129, 140, 248, 0.34);
+    color: var(--primary-soft-text-hover, #c7d2fe);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .saved-scripts-title h4 {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 700;
+    color: var(--text-main, #f8fafc);
+  }
+  .saved-scripts-title p {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--text-muted, #94a3b8);
+  }
+  .saved-scripts-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .auto-cov-pill {
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(99, 102, 241, 0.16);
+    border: 1px solid rgba(129, 140, 248, 0.34);
+    color: var(--primary-soft-text-hover, #c7d2fe);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: var(--font-en, 'Outfit', sans-serif);
+    font-variant-numeric: tabular-nums;
+  }
+  .auto-cov-pill.emerald {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.38);
+    color: var(--success-soft-text, #6ee7b7);
+  }
+  .saved-scripts-loading {
+    font-size: 12.5px;
+    color: var(--text-muted, #94a3b8);
+    padding: 6px 0;
+  }
+  .saved-scripts-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 10px;
+  }
+  .saved-script-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md, 12px);
+    background: var(--surface-card, #0d1429);
+    border: 1px solid var(--glass-border, rgba(148, 180, 255, 0.14));
+  }
+  .sc-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .sc-title-col {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .sc-filename {
+    font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-main, #f8fafc);
+    word-break: break-all;
+  }
+  .sc-card-source {
+    font-size: 11.5px;
+    color: var(--text-muted, #94a3b8);
+  }
+  .sc-status-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    font-family: var(--font-en, 'Outfit', sans-serif);
+    flex-shrink: 0;
+  }
+  .sc-status-pill.pass {
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.38);
+    color: var(--success-soft-text, #6ee7b7);
+  }
+  .sc-status-pill.fail {
+    background: rgba(244, 63, 94, 0.16);
+    border: 1px solid rgba(244, 63, 94, 0.38);
+    color: var(--danger-soft-text, #fda4af);
+  }
+  .sc-status-pill.pending {
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.34);
+    color: var(--warning-soft-text, #fcd34d);
+  }
+  .sc-tcs-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .sc-auto-tag,
+  .tc-automated-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(16, 185, 129, 0.38);
+    color: var(--success-soft-text, #6ee7b7);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .sc-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-top: 4px;
+    border-top: 1px solid var(--glass-border, rgba(148, 180, 255, 0.1));
+  }
+  .btn-sc-rerun {
+    margin-left: auto;
+    min-height: 28px;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--gradient-main, linear-gradient(135deg, #6366f1, #a855f7));
+    border: 1px solid rgba(129, 140, 248, 0.45);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn-sc-rerun:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .sc-code-preview {
+    margin: 4px 0 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--bg, #050814);
+    border: 1px solid var(--glass-border, rgba(148, 180, 255, 0.12));
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: #e2e8f0;
+    max-height: 240px;
+    overflow: auto;
+  }
 </style>

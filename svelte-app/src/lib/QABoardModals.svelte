@@ -67,6 +67,26 @@
     }
   }
 
+  // Accessible modal focus entry & restoration
+  function manageFocus(node) {
+    const prev = document.activeElement;
+    requestAnimationFrame(() => {
+      const firstInput = node?.querySelector?.('input:not([disabled]):not([type="checkbox"]), button:not([disabled])');
+      if (firstInput && typeof firstInput.focus === 'function') {
+        firstInput.focus();
+      } else {
+        node?.focus?.();
+      }
+    });
+    return {
+      destroy() {
+        if (prev && typeof prev.focus === 'function') {
+          prev.focus();
+        }
+      }
+    };
+  }
+
   function handleAvatarError(e) {
     e.currentTarget.style.display = 'none';
     if (e.currentTarget.nextElementSibling) {
@@ -89,6 +109,7 @@
       aria-modal="true"
       aria-labelledby="board-config-title"
       tabindex="-1"
+      use:manageFocus
       on:keydown={trapFocus}
       on:click|stopPropagation
       in:scale={{ start: 0.96, duration: scaleDur }}
@@ -287,6 +308,7 @@
       aria-modal="true"
       aria-labelledby="agile-tools-title"
       tabindex="-1"
+      use:manageFocus
       on:keydown={trapFocus}
       on:click|stopPropagation
       in:scale={{ start: 0.96, duration: scaleDur }}
@@ -374,6 +396,7 @@
       aria-modal="true"
       aria-labelledby="filter-modal-title"
       tabindex="-1"
+      use:manageFocus
       on:keydown={trapFocus}
       on:click|stopPropagation
       in:scale={{ start: 0.96, duration: scaleDur }}
@@ -411,7 +434,12 @@
               class="filter-text-input"
             />
             {#if cardSearchQuery}
-              <button type="button" class="clear-input-inline" aria-label="ล้างคำค้นหา" on:click={() => (cardSearchQuery = '')}>✕</button>
+              <button type="button" class="clear-input-inline" aria-label="ล้างคำค้นหา" on:click={() => (cardSearchQuery = '')}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="13" height="13">
+                  <line x1="18" y1="6" x2="6" y2="18"></line>
+                  <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+              </button>
             {/if}
           </div>
         </div>
@@ -425,6 +453,7 @@
                 type="button"
                 class="filter-pill-btn"
                 class:active={filterSavedStatus === 'all'}
+                aria-pressed={filterSavedStatus === 'all'}
                 on:click={() => (filterSavedStatus = 'all')}
               >
                 ทั้งหมด
@@ -433,6 +462,7 @@
                 type="button"
                 class="filter-pill-btn"
                 class:active={filterSavedStatus === 'saved'}
+                aria-pressed={filterSavedStatus === 'saved'}
                 on:click={() => (filterSavedStatus = 'saved')}
               >
                 บันทึกแล้ว (RAG)
@@ -441,6 +471,7 @@
                 type="button"
                 class="filter-pill-btn"
                 class:active={filterSavedStatus === 'unsaved'}
+                aria-pressed={filterSavedStatus === 'unsaved'}
                 on:click={() => (filterSavedStatus = 'unsaved')}
               >
                 ยังไม่บันทึก
@@ -457,6 +488,7 @@
               type="button"
               class="filter-pill-btn"
               class:active={filterCompletion === 'all'}
+              aria-pressed={filterCompletion === 'all'}
               on:click={() => (filterCompletion = 'all')}
             >
               ทั้งหมด
@@ -465,6 +497,7 @@
               type="button"
               class="filter-pill-btn"
               class:active={filterCompletion === 'incomplete'}
+              aria-pressed={filterCompletion === 'incomplete'}
               on:click={() => (filterCompletion = 'incomplete')}
             >
               กำลังดำเนินการ
@@ -473,6 +506,7 @@
               type="button"
               class="filter-pill-btn"
               class:active={filterCompletion === 'complete'}
+              aria-pressed={filterCompletion === 'complete'}
               on:click={() => (filterCompletion = 'complete')}
             >
               เสร็จสิ้น (Done)
@@ -490,6 +524,7 @@
                   type="button"
                   class="filter-pill-btn"
                   class:active={filterTypes.has(tName)}
+                  aria-pressed={filterTypes.has(tName)}
                   on:click={() => dispatch('toggleType', tName)}
                 >
                   {tName}
@@ -612,6 +647,7 @@
       aria-modal="true"
       aria-label="ดูรูปภาพขนาดเต็ม"
       tabindex="-1"
+      use:manageFocus
       on:keydown={trapFocus}
       on:click|stopPropagation
       in:scale={{ start: 0.96, duration: scaleDur }}
@@ -689,7 +725,7 @@
   .header-icon-badge {
     width: 36px;
     height: 36px;
-    border-radius: 10px;
+    border-radius: var(--radius-sm);
     background: rgba(99, 102, 241, 0.14);
     border: 1px solid rgba(99, 102, 241, 0.3);
     color: var(--primary-soft-text);
@@ -828,12 +864,13 @@
     color: var(--text-main);
     font-size: 13px;
     font-family: inherit;
-    transition: border-color 0.16s ease;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
   }
 
   .form-group input:focus,
   .filter-text-input:focus {
     border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
     outline: none;
   }
 
@@ -884,6 +921,17 @@
     background: var(--gradient-main);
     border: 1px solid rgba(129, 140, 248, 0.4);
     color: #ffffff;
+    box-shadow: 0 4px 14px rgba(99, 102, 241, 0.28);
+    transition: transform 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+  }
+
+  .btn-obs-primary:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 8px 22px rgba(99, 102, 241, 0.45);
+  }
+
+  .btn-obs-primary:active:not(:disabled) {
+    transform: translateY(0);
   }
 
   .btn-obs-primary:disabled,
@@ -891,6 +939,7 @@
   .btn-obs-ghost:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+    box-shadow: none;
   }
 
   .btn-obs-outline {
@@ -1098,10 +1147,13 @@
     right: 8px;
     width: 26px;
     height: 26px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     border: none;
     background: rgba(255, 255, 255, 0.06);
     color: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     cursor: pointer;
   }
 
@@ -1199,7 +1251,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 5px 10px;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     font-size: 12px;
     font-weight: 600;
   }
@@ -1225,12 +1277,13 @@
 
   .lightbox-close-btn {
     position: absolute;
-    top: -12px;
-    right: -12px;
+    top: 12px;
+    right: 12px;
+    z-index: 2;
     width: 38px;
     height: 38px;
     border-radius: 50%;
-    background: var(--bg2);
+    background: rgba(10, 16, 36, 0.9);
     border: 1px solid var(--glass-border-light);
     color: var(--text-main);
     display: flex;
@@ -1261,9 +1314,16 @@
 
   @keyframes spinModal { to { transform: rotate(360deg); } }
 
+  @media (max-width: 520px) {
+    .form-row {
+      grid-template-columns: 1fr;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .spinner-small { animation: none; }
-    .slider, .slider::before { transition: none; }
+    .btn-obs-primary:hover:not(:disabled) { transform: none; }
+    .slider::before { transition: none; }
   }
 </style>
 

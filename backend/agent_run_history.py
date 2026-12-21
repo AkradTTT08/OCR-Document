@@ -325,8 +325,15 @@ def get_run(project_id: str, job_id: str) -> Optional[dict]:
         if out.get("tests"):
             out["tc_counts"] = tc_counts(out["tests"])
             kept = media_names(out["project_id"], job_id)
-            from agent_failure_cause import observed
+            from agent_failure_cause import classify, observed
             for t in out["tests"]:
+                c = t.get("cause")
+                if isinstance(c, dict) and c.get("who") in ("spec", "system"):
+                    # saved before a crash (missing file, code error, lost connection) stopped counting as
+                    # a system defect / a case for the BA: ask again with today's rules
+                    now = classify(t)
+                    if now and now.get("who") not in ("spec", "system"):
+                        t["cause"] = c = now
                 c = t.get("cause")   # runs saved before the cause said what the system really did
                 if isinstance(c, dict) and c.get("who") in ("spec", "system") and not c.get("actual"):
                     actual = observed(t)

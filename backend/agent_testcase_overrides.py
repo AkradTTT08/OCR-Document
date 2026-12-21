@@ -15,6 +15,7 @@ The previous Expected Result, the observed behaviour, the run it came from and w
 
 from __future__ import annotations
 
+import threading
 import logging
 import os
 import re
@@ -165,6 +166,9 @@ def suggest_expected(project_id: str, tc_id: str, observed: str, note: str = "")
            "previous_expected": (tc.get("expected_adjusted") or {}).get("previous_expected") or "",
            "observed": observed, "suggestion": "", "ai": False}
     if not observed:
+        # nothing recorded of what the system did: the AI would only guess
+        out["why_empty"] = ("รอบนี้ไม่มีบันทึกว่าระบบทำอะไรจริง (เช่น test หยุดก่อนถึงขั้นตรวจ) — AI จึงยังเขียน Expected Result ใหม่ไม่ได้ "
+                            "· รันข้อนี้ใหม่ให้ถึงขั้นตรวจก่อน หรือพิมพ์ Expected Result เองจากหน้าจอจริง")
         return out
     steps = "\n".join(str(s) for s in (tc.get("test_steps") or [])[:12])
     prompt = f"""คุณเป็น QA ที่ปรับ Expected Result ของ Test Case ให้ตรงกับพฤติกรรมจริงของระบบ
@@ -278,8 +282,19 @@ def _set_status(project_id: str, tc_id: str, sql_set: str, params: tuple) -> Non
         conn.close()
 
 
+# Confirm / reject read a whole Test Case document, change one row and save it back: two rows of the
+# same document done at once would lose one change. The screen lets BA decide many rows without waiting,
+# so the document edits queue here.
+_DOC_LOCK = threading.Lock()
+
+
 def confirm_override(project_id: str, tc_id: str, confirmed_by: str = "") -> dict:
     """BA confirmed: write the adjusted Expected Result into the Knowledge Management Test Case document."""
+    with _DOC_LOCK:
+        return _confirm_override(project_id, tc_id, confirmed_by)
+
+
+def _confirm_override(project_id: str, tc_id: str, confirmed_by: str = "") -> dict:
     ov = get_overrides(project_id).get(tc_id)
     if not ov:
         raise ValueError(f"{tc_id} ไม่มี Expected Result ที่ปรับรอยืนยัน")
@@ -303,6 +318,11 @@ def confirm_override(project_id: str, tc_id: str, confirmed_by: str = "") -> dic
 def reject_override(project_id: str, tc_id: str, rejected_by: str = "") -> dict:
     """BA did not confirm: drop the adjustment and give the Test Case its previous Expected Result back
     (also in the document when the adjustment had already been written there)."""
+    with _DOC_LOCK:
+        return _reject_override(project_id, tc_id, rejected_by)
+
+
+def _reject_override(project_id: str, tc_id: str, rejected_by: str = "") -> dict:
     ov = get_overrides(project_id).get(tc_id)
     if not ov:
         raise ValueError(f"{tc_id} ไม่มี Expected Result ที่ปรับไว้")

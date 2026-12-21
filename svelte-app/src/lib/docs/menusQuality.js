@@ -1,113 +1,208 @@
-// Spectra QA Doc — Discovery & Docs and Quality & Testing menus (detailed, button by button).
+// Spectra QA Doc — Discovery & Docs and Quality & Testing User Manuals (step-by-step, real UI labels).
 
 export const DISCOVERY_SECTIONS = [
   // ───────────────────────────── QA Consult ─────────────────────────────
   {
-    id: 'qa-consult', group: 'discovery', title: 'QA Consult', icon: '⚖', agentView: 'qa_consult',
+    id: 'qa-consult', group: 'discovery', title: 'QA Consult', icon: 'scale', agentView: 'qa_consult',
+    summary: 'ตรวจคุณภาพเอกสารเทียบ Knowledge Base หา Findings รายหน้า และประเมิน Exit Criteria Gate',
+    tags: ['qa consult', 'audit', 'findings', 'scan group', 'exit criteria', 'gap analysis', 'ดร.ปรีชา'],
     blocks: [
-      { t: 'lead', text: 'ตรวจคุณภาพเอกสาร (SRS, Test Case, UAT ฯลฯ) เทียบ Knowledge Base ของโครงการ หาข้อบกพร่องรายหน้า และประเมิน Exit Criteria Gate พร้อมส่งรายงานทางอีเมล' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **QA Consult** สำหรับตรวจคุณภาพเอกสารโครงการ (SRS, Test Case, UAT, TOR, SDD ฯลฯ) เทียบกับ Knowledge Base เพื่อค้นหาข้อบกพร่องรายหน้า ประเมินเกณฑ์ **Exit Criteria Review Gate** ส่งแก้ไขอัตโนมัติใน QA Document Creation และส่งรายงานผลทางอีเมล' },
       { t: 'agent', view: 'qa_consult' },
       { t: 'engines', items: [
-        { name: 'QAConsultAgent', file: 'orchestrator/agents.py', text: 'ตรวจหลายขั้น (Multi-stage) แบบ Streaming เทียบ Knowledge Base' },
-        { name: 'Exit Criteria Gate', file: 'routes/exit_criteria.py', text: 'ให้ผลรายข้อตามเกณฑ์ Mandatory / KPI / Severity' },
+        { name: 'QAConsultAgent', file: 'orchestrator/agents.py', text: 'ตรวจเอกสารหลายขั้น (Multi-stage) แบบ Streaming เทียบ Knowledge Base และ Golden Data' },
+        { name: 'Exit Criteria Gate', file: 'routes/exit_criteria.py', text: 'ประเมินเกณฑ์ผ่านรายข้อตามระดับความรุนแรง (Mandatory / KPI / Severity)' },
       ] },
-      { t: 'h', id: 'consult-group', text: 'ขั้นตอนที่ 1 — เลือกหรือสร้าง Scan Group' },
+
+      { t: 'h', id: 'consult-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Discovery & Docs → QA Consult** (ดร.ปรีชา เกณฑ์ประจักษ์) หรือกดปุ่ม **ส่งตรวจ QA** จากประวัติเอกสารในเมนู **QA Document Creation** หรือกด **เปิด QA Consult ↗** จากการ์ด Ecosystem ใน **QA Test Automation**',
+        '**สิทธิ์ผู้ใช้งาน (Role):** ใช้ได้ทั้ง **User** และ **Admin** ที่มีสิทธิ์เมนู `qa_consult` และสิทธิ์เข้าถึงโครงการนั้น',
+        '**เงื่อนไขก่อนเริ่ม:** ต้องเลือกโครงการที่หน้า **เลือกโครงการ** ก่อน หากต้องการตรวจเทียบความสอดคล้องควรอัปโหลดเอกสารอ้างอิงหลัก (เช่น SRS / Golden Data) ใน **Knowledge Base** และตั้งเกณฑ์ใน **Exit Criteria** ไว้ล่วงหน้า',
+      ] },
+      { t: 'media', src: '/docs/screenshots/qa-consult.png', alt: 'หน้าจอ QA Consult แสดงกลุ่มการตรวจสอบและพื้นที่อัปโหลดเอกสาร', caption: 'หน้าจอจริง QA Consult — เลือกกลุ่มการตรวจสอบ (Scan Group) อัปโหลดเอกสาร และดูผล QA Audit Findings & Exit Criteria Gate', badge: 'หน้าจอจริง • QA Consult' },
+
+      { t: 'h', id: 'consult-group', text: 'ขั้นตอนที่ 1 — เลือกโครงการและสร้าง Scan Group' },
       { t: 'steps', items: [
-        { title: 'เข้าเมนู QA Consult', text: 'หน้า "เลือกกลุ่มการตรวจสอบ (Scan Group)" แสดงกลุ่มที่มีในโครงการ และ "ประวัติการตรวจสอบล่าสุด"' },
-        { title: 'เลือกกลุ่ม หรือกด "สร้างกลุ่มใหม่"', text: 'กรอก "ชื่อการตรวจสอบ (Group Name)" * เช่น "ตรวจเอกสาร UAT รอบที่ 1" และ "ประเภทเอกสารหลัก (Group Type)"' },
-        { title: 'กด "บันทึกกลุ่มและเข้าสู่หน้าสแกน"', text: 'เข้าหน้าอัปโหลด' },
+        { title: 'เลือกโครงการ', text: 'เมื่อเข้าเมนูระบบจะแสดงหน้า **เลือกโครงการ** ให้คลิกการ์ดโครงการที่ต้องการ (กด **ย้อนกลับไปหน้าเลือกโครงการ** ได้ตลอดเวลา)' },
+        { title: 'เลือกกลุ่มเดิม หรือกด "สร้างกลุ่มใหม่"', text: 'หน้า **QA Consult — เลือกกลุ่มการตรวจสอบ (Scan Group)** แสดงกลุ่มที่มีอยู่และตาราง **ประวัติการตรวจสอบล่าสุดในโครงการนี้** — คลิกการ์ดกลุ่มเดิมเพื่อสแกนรอบใหม่ หรือกด **สร้างกลุ่มใหม่**' },
+        { title: 'กรอกข้อมูลกลุ่มและเช็กเกณฑ์ Exit Criteria', text: 'กรอก **ชื่อการตรวจสอบ (Group Name)*** เช่น `ตรวจเอกสาร UAT รอบที่ 1` และเลือก **ประเภทเอกสารหลัก (Group Type)** ระบบจะแสดงแถบสถานะว่ากลุ่มนี้เชื่อมโยงกับเกณฑ์ Exit Criteria ชุดใดโดยอัตโนมัติ' },
+        { title: 'กด "บันทึกกลุ่มและเข้าสู่หน้าสแกน →"', text: 'ระบบจะพาเข้าสู่หน้าอัปโหลดเอกสารของกลุ่มนั้นทันที' },
       ] },
-      { t: 'h', id: 'consult-upload', text: 'ขั้นตอนที่ 2 — อัปโหลดและตั้งค่าการตรวจ' },
+
+      { t: 'h', id: 'consult-upload', text: 'ขั้นตอนที่ 2 — อัปโหลดเอกสารและตั้งค่าการตรวจสอบ' },
       { t: 'steps', items: [
-        { title: 'อัปโหลดไฟล์เอกสาร', text: 'รองรับ PDF, Excel และ Markdown (กด **ลบไฟล์** เพื่อเปลี่ยน)' },
-        { title: 'ประเภทเอกสาร (ทางเลือก)', text: 'เลือกประเภทเพื่อใช้เกณฑ์ตรงประเภท หรือกด **ล้างค่า (ให้ AI ตรวจสอบอัตโนมัติ)**' },
-        { title: 'ทักษะ AI (AI Skill)', text: 'เลือก Skill ตรวจเอกสารที่สร้างไว้ในเมนู AI Skills (ไม่บังคับ)' },
-        { title: 'อีเมลผู้รับผล', text: 'พิมพ์อีเมลแล้วกด Enter หรือ **+ เพิ่ม** — อีเมลที่เคยใช้จะแสดงให้เลือก (**เพิ่มทั้งหมด**)' },
-        { title: 'กด "เริ่มตรวจสอบเอกสาร"', text: 'ดูความคืบหน้าแบบ Real-time' },
+        { title: '1. อัปโหลดไฟล์เอกสาร (ฝั่งซ้าย)', text: 'ลากไฟล์มาวางในกล่อง Drop Zone หรือคลิกเลือกไฟล์จากเครื่อง — รองรับ `.pdf`, `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.md`, `.txt` (กดปุ่ม **✕ ลบไฟล์** หากต้องการเปลี่ยนไฟล์)' },
+        { title: '2. ตั้งค่าประเภทเอกสาร (Document Type)', text: 'เลือกได้มากกว่า 1 ประเภทเพื่อให้ AI ตรวจตรงตาม Flow มาตรฐาน หรือปล่อยว่าง (หรือกด **ล้างค่า (ให้ AI ตรวจสอบอัตโนมัติ)**) เพื่อให้ AI วิเคราะห์ประเภทและดึงเอกสาร MD ในโครงการมา Cross-check เอง' },
+        { title: '3. เลือกทักษะ AI (AI Skill — ไม่บังคับ)', text: 'ติ๊กเลือก Skill ตรวจเอกสารที่สร้างไว้ในเมนู **AI Skills** เพื่อคุมเกณฑ์การตรวจเพิ่มเติม' },
+        { title: '4. ระบุอีเมลผู้รับผลการตรวจสอบ', text: 'พิมพ์อีเมลแล้วกด `Enter` หรือปุ่ม **+** ระบบจะจดจำอีเมลที่เคยใช้ไว้ด้านล่าง (คลิกชิปอีเมล หรือกด **+ เพิ่มทั้งหมด** ได้ทันที)' },
+        { title: '5. กด "เริ่มตรวจสอบเอกสาร"', text: 'ระบบแสดงความคืบหน้า 4 ระยะ (1. อ่านหน้าเอกสาร → 2. เทียบฐานความรู้โครงการ → 3. AI วิเคราะห์ข้อบกพร่อง → 4. ตรวจเกณฑ์ Exit Criteria) สามารถกด **หยุดการสแกนเอกสาร** ได้ระหว่างรัน' },
       ] },
-      { t: 'h', id: 'consult-result', text: 'ขั้นตอนที่ 3 — อ่านผลและส่งต่อ' },
-      { t: 'p', text: 'หน้าผล "ผลการวิเคราะห์ QA & Exit Criteria Review Gate" มี 3 แท็บ:' },
-      { t: 'ui', items: [
-        { b: '📊 QA Audit Findings (n)', k: 'tab', d: 'ตารางข้อบกพร่อง: หน้า / ตำแหน่ง, ประเภทการตรวจ, ประเด็นที่พบ, ความรุนแรง, สิ่งที่ควรเป็น และข้อเสนอแนะ — คลิกเลขหน้าเพื่อไปยังจุดนั้น' },
-        { b: '📋 Exit Criteria Gate (%)', k: 'tab', d: 'ผลรายข้อของเกณฑ์: ผ่าน / ไม่ผ่าน พร้อม KPI และร่องรอยที่พบ' },
-        { b: '📝 Spectra QA Consult Report', k: 'tab', d: 'รายงานวิเคราะห์ฉบับเต็ม — **สลับมุมมอง** จัดหัวข้อ/ข้อความดิบ และ **คัดลอกรายงาน**' },
-        { b: 'โฟกัสรายหน้า & ไฮไลต์จุดผิดพลาด', d: 'เปิดดูภาพเอกสารรายหน้าพร้อมไฮไลต์จุดที่พบปัญหา' },
-        { b: 'ประเมินเกณฑ์ใหม่', d: 'ประเมินเอกสารเดิมกับ Exit Criteria ล่าสุดอีกครั้ง โดยไม่ต้องอัปโหลดไฟล์ใหม่' },
-        { b: '🔄 ส่งแก้ไขใน QA Doc Creation', d: 'ส่ง Findings ไปให้ QA Document Creation แก้เอกสารอัตโนมัติ (Auto Refine)' },
-        { b: '🔄 ส่งแก้ไขตามเกณฑ์ Gate', d: 'ส่งเฉพาะข้อเกณฑ์ที่ไม่ผ่านไปแก้' },
-        { b: 'ส่งรายงานเข้าอีเมล', d: 'ส่งรายงานให้ผู้รับที่กำหนด (มีหน้าต่างยืนยัน)' },
-        { b: 'เริ่มใหม่', d: 'กลับไปอัปโหลดเอกสารฉบับใหม่ในกลุ่มเดิม' },
-        { b: 'เปลี่ยนกลุ่ม', d: 'กลับไปเลือก Scan Group' },
-        { b: 'ดูรายงาน', d: '(ในประวัติ) เปิดผลตรวจรอบก่อน' },
-        { b: 'ลบกลุ่มนี้', k: 'danger', d: 'ลบ Scan Group และประวัติของกลุ่ม' },
+
+      { t: 'h', id: 'consult-result', text: 'ขั้นตอนที่ 3 — อ่านผลวิเคราะห์ โฟกัสรายหน้า และส่งแก้ไขต่อ' },
+      { t: 'steps', items: [
+        { title: 'ใช้แถบ "นำทางด่วน"', text: 'หน้า **ผลการวิเคราะห์ QA & Exit Criteria Review Gate** มีปุ่มลัดไปยัง 4 ส่วนหลัก: **โฟกัสรายหน้า & ไฮไลต์จุดผิดพลาด**, **📊 QA Audit Findings**, **📋 Exit Criteria Gate (%)**, และ **📝 Spectra QA Consult Report**' },
+        { title: 'ตรวจจุดผิดพลาดรายหน้า (Document Inspector)', text: 'ในตาราง **QA Audit Findings** คลิกปุ่มเลขหน้า (เช่น `หน้า 3`) เพื่อกระโดดไปยังหน้าเอกสารจริงพร้อมไฮไลต์ตำแหน่งที่พบปัญหาใน **Document Inspector**' },
+        { title: 'ตรวจผล Exit Criteria Gate และประเมินใหม่', text: 'สลับแท็บเกณฑ์ (**ทั้งหมด (All Criteria)** / เกณฑ์กลาง / เกณฑ์เฉพาะประเภท) ดูคะแนนสมบูรณ์ PASS / FAIL / N/A — หาก Admin เพิ่งแก้เกณฑ์ กด **🔄 ประเมินเกณฑ์ใหม่** ได้โดยไม่ต้องอัปโหลดไฟล์ซ้ำ' },
+        { title: 'อ่านหรือคัดลอกรายงานฉบับเต็ม', text: 'ในกล่อง **Spectra QA Consult Report** กด **ดูข้อความดิบ (Raw)** / **มุมมองอ่านง่าย**, **คัดลอกรายงาน**, หรือ **ดาวน์โหลด Excel** (กรณีมีไฟล์สรุป)' },
+        { title: 'ส่งต่อแก้ไขหรือส่งอีเมล', text: 'กด **ส่งแก้ไขใน QA Doc Creation (n ข้อ)** (หรือ **🔄 ส่งแก้ไขตามเกณฑ์ Gate**) เพื่อส่งข้อบกพร่องเข้าโหมด Auto Refine หรือกด **ส่งรายงานเข้าอีเมล** เพื่อส่งรายงานให้ผู้รับที่กำหนด' },
       ] },
-      { t: 'callout', kind: 'tip', text: 'ส่งเอกสารฉบับแก้ไขเข้า **Scan Group เดิม** เพื่อให้ AI เทียบกับรอบก่อนและยืนยันว่าประเด็น Critical / High เดิมถูกแก้แล้ว' },
+
+      { t: 'h', id: 'consult-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['ชื่อการตรวจสอบ (Group Name) *', 'Text Input (บังคับ)', 'ตั้งชื่อกลุ่มสแกนเพื่อรวมเอกสารหลายรอบไว้เปรียบเทียบกัน'],
+        ['ประเภทเอกสารหลัก (Group Type)', 'Dropdown (SRS, Test Case, UAT ฯลฯ)', 'กำหนดประเภทหลักของกลุ่มและผูกกับเกณฑ์ Exit Criteria อัตโนมัติ'],
+        ['อัปโหลดไฟล์เอกสาร (Drop Zone)', 'File Upload (.pdf, .xlsx, .xls, .md, .txt)', 'เลือกเอกสารที่ต้องการตรวจ 1 ไฟล์ต่อรอบสแกน'],
+        ['ประเภทเอกสาร (Document Type)', 'Multi-select Dropdown (Optional)', 'ระบุ Flow มาตรฐานที่ต้องการตรวจ หรือปล่อยว่างให้ AI ตรวจจับอัตโนมัติ'],
+        ['ทักษะ AI (AI Skill)', 'Multi-select Dropdown (Optional)', 'เพิ่มกฎ/แนวทางตรวจเฉพาะทางจากเมนู AI Skills'],
+        ['อีเมลผู้รับผลการตรวจสอบ', 'Combobox + Email Tags (บังคับอย่างน้อย 1)', 'กำหนดผู้รับรายงานผล พร้อมประวัติอีเมลที่จำไว้และปุ่ม + เพิ่มทั้งหมด'],
+        ['เริ่มตรวจสอบเอกสาร', 'Primary Button', 'เริ่มรัน Multi-stage Audit พร้อมตัวจับเวลาและปุ่ม หยุดการสแกนเอกสาร'],
+        ['ส่งแก้ไขใน QA Doc Creation (n ข้อ)', 'Action Button (Auto Refine)', 'ส่ง Findings และข้อเกณฑ์ที่ FAIL ไปให้ QA Document Creation ผ่าตัดแก้ไขเอกสาร'],
+        ['แสดง Modal Animation', 'Outline Button', 'เปิดหน้าต่างสรุปผล Exit Criteria Gate แบบ Visual Card อีกครั้ง'],
+        ['🔄 ประเมินเกณฑ์ใหม่', 'Action Button', 'คำนวณผล Exit Criteria Gate ใหม่เทียบกับเกณฑ์ล่าสุดโดยไม่ต้องอัปโหลดไฟล์ใหม่'],
+        ['ส่งรายงานเข้าอีเมล', 'Primary Button', 'ส่งรายงานผลวิเคราะห์ไปยังรายการอีเมลที่ระบุ (เปลี่ยนเป็น ส่งแล้ว เมื่อสำเร็จ)'],
+        ['เริ่มใหม่ / เปลี่ยนกลุ่ม', 'Navigation Buttons', 'อัปโหลดเอกสารฉบับใหม่ในกลุ่มเดิม หรือย้อนกลับไปเลือก/สร้าง Scan Group อื่น'],
+        ['ดูรายงาน / ลบกลุ่มนี้', 'History & Danger Buttons', 'เปิดรายงานรอบย้อนหลัง หรือลบ Scan Group พร้อมประวัติทั้งหมดในกลุ่มอย่างถาวร'],
+      ] },
+
+      { t: 'h', id: 'consult-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** ตาราง QA Audit Findings รายหน้า, ผลประเมิน Exit Criteria Gate พร้อม % ความสมบูรณ์, ภาพไฮไลต์ใน Document Inspector, รายงาน Markdown/Excel และอีเมลแจ้งผล',
+        '**เชื่อมต่อเมนูถัดไป:** กด **ส่งแก้ไขใน QA Doc Creation** เพื่อแก้เอกสารอัตโนมัติ หรือเมื่อเอกสารผ่านเกณฑ์แล้วให้บันทึกเข้า **Knowledge Base** เพื่อใช้ต่อใน **QA Analysis Diagram** และ **QA Test Automation**',
+      ] },
+      { t: 'callout', kind: 'tip', text: 'ส่งเอกสารฉบับแก้ไขเข้า **Scan Group เดิม** เสมอ เพื่อให้ AI เปรียบเทียบกับรอบก่อนหน้าและยืนยันว่าประเด็น Critical / High เดิมได้รับการแก้ไขครบถ้วนแล้ว' },
     ]
   },
 
   // ───────────────────────────── QA Document Creation ─────────────────────────────
   {
-    id: 'qa-doc-creation', group: 'discovery', title: 'QA Document Creation', icon: '✎', agentView: 'qa_doc_creation',
+    id: 'qa-doc-creation', group: 'discovery', title: 'QA Document Creation', icon: 'file-text', agentView: 'qa_doc_creation',
+    summary: 'สร้างเอกสาร Test Case, SRS, UAT จาก Requirement พร้อมโหมด Auto Refine และส่งออก Excel/PDF',
+    tags: ['doc creation', 'srs', 'test case', 'uat', 'excel', 'pdf', 'auto refine', 'ดร.อักษรา'],
     blocks: [
-      { t: 'lead', text: 'สร้างเอกสาร QA (System Test Case, SRS, UAT Script, Test Plan ฯลฯ) จาก Requirement และเอกสารในคลังของโครงการ ส่งออก Excel / PDF ส่งตรวจ QA Consult และบันทึกเข้า Knowledge Base' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **QA Document Creation** สำหรับให้ AI สร้างเอกสารมาตรฐาน QA (Test Case, SRS, SDD, TOR/SOW, UAT, User Manual ฯลฯ รวม 16 ประเภท) จาก Knowledge Base ของโครงการ พร้อมโหมด **Auto Refine** สำหรับผ่าตัดแก้เอกสารตามผลตรวจ QA Consult และรับเงื่อนไขที่ขาดจาก QA Automation Phase 2' },
       { t: 'agent', view: 'qa_doc_creation' },
       { t: 'engines', items: [
-        { name: 'Agent 6 — Doc Creator', file: 'agent_6_doc_creator.py', text: 'สร้างเอกสาร / PDF และแก้เฉพาะจุด (Surgical Refinement)' },
-        { name: 'Test Case Generator', file: 'testcase_generator.py', text: 'สร้าง Workbook Test Case แยกตามเมนู พร้อมคุมงบ USD' },
+        { name: 'Agent 6 — Doc Creator', file: 'agent_6_doc_creator.py', text: 'สร้างเอกสาร PDF/Markdown และผ่าตัดแก้ไขเฉพาะจุด (Surgical Refinement)' },
+        { name: 'Test Case Generator', file: 'testcase_generator.py', text: 'สร้างไฟล์ Excel (.xlsx) แยกแผ่นงานตามเมนู SRS พร้อมคุมงบประมาณ' },
       ] },
-      { t: 'h', id: 'doc-create', text: 'สร้างเอกสาร' },
+
+      { t: 'h', id: 'doc-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Discovery & Docs → QA Document Creation** (ดร.อักษรา เอกสารพิสุทธิ์) หรือถูกส่งต่ออัตโนมัติเมื่อกด **ส่งแก้ไขใน QA Doc Creation** จาก **QA Consult** / **ส่งไปสร้าง Test Case ฉบับใหม่ →** จาก **QA Test Automation (Phase 1–2)** / **ส่งไปสร้างเอกสาร** จาก **QA Research**',
+        '**สิทธิ์ผู้ใช้งาน (Role):** ใช้ได้ทั้ง **User** และ **Admin** ที่มีสิทธิ์เมนู `qa_doc_creation` และสิทธิ์เข้าถึงโครงการนั้น',
+        '**เงื่อนไขก่อนเริ่ม:** เลือกโครงการและควรมีเอกสารตั้งต้น (เช่น SRS, TOR หรือ Golden Data) อยู่ใน **Knowledge Base** ของโครงการอย่างน้อย 1 ไฟล์ (ระบบจะแสดงจำนวนไฟล์ `KB n ไฟล์` บนแถบด้านบน)',
+      ] },
+      { t: 'media', src: '/docs/screenshots/qa-doc-creation.png', alt: 'หน้าจอ QA Document Creation แสดงฟอร์มสร้างเอกสารและตารางประวัติ', caption: 'หน้าจอจริง QA Document Creation — ฟอร์มสร้างเอกสาร ตัวเลือกเสริม (Skill / KB / Prompt) และตารางประวัติการสร้างเอกสาร', badge: 'หน้าจอจริง • QA Document Creation' },
+
+      { t: 'h', id: 'doc-create', text: 'ขั้นตอนที่ 1 — กรอกฟอร์มและสร้างเอกสารใหม่' },
       { t: 'steps', items: [
-        { title: 'ชื่อเอกสาร (Document Name)', text: 'เช่น "System Test Case Suite v1.0"' },
-        { title: 'ประเภทเอกสารที่ต้องการสร้าง', text: 'เลือก Test Case / SRS / UAT ฯลฯ' },
-        { title: 'อ้างอิง AI Skill / Template (ทางเลือก)', text: 'กำหนดโครงสร้างหัวข้อตาม Skill' },
-        { title: 'อ้างอิงเอกสารในระบบ (ทางเลือก)', text: 'เลือกเอกสาร Knowledge Base ที่ให้ AI ใช้เป็นแหล่งข้อมูล — ไม่เลือก = ใช้ทั้งโครงการ' },
-        { title: 'คำสั่งเพิ่มเติม (ทางเลือก)', text: 'เช่น "เน้นเคส Negative ของการชำระเงิน" (**ล้างข้อความเพิ่มเติม** เพื่อลบ)' },
-        { title: 'กดสร้าง', text: 'งานจะแสดงใน "ประวัติการสร้างเอกสาร" พร้อมสถานะ' },
+        { title: 'เลือกโครงการ', text: 'เลือกโครงการที่ต้องการทำงาน (กด **ย้อนกลับไปหน้าเลือกโครงการ** เพื่อสลับโครงการ และระบบจะจำ Draft ที่กรอกค้างไว้แยกตามโครงการ)' },
+        { title: 'ระบุ "ชื่อเอกสาร (Document Name)"', text: 'ตั้งชื่อเอกสารที่ไม่ซ้ำกับรายการเดิมในโครงการ เช่น `System Test Case Suite v1.0` (หากชื่อซ้ำระบบจะแจ้งเตือนให้เติมเวอร์ชัน เช่น `v2`)' },
+        { title: 'เลือก "ประเภทเอกสารที่ต้องการสร้าง (Document Type)"', text: 'เลือกจาก 16 ประเภท เช่น `Test Case` (ส่งออกเป็น **Excel .xlsx แยกตามเมนู SRS**), `SRS`, `SDD`, `TOR/SOW`, `UAT`, `User Manual`, `Admin Manual`, `QA Report` ฯลฯ (ส่งออกเป็น **PDF + Markdown**)' },
+        { title: 'ตั้งค่า "ตัวเลือกเสริม" (ไม่บังคับ)', text: 'คลิกแถบ **ตัวเลือกเสริม (AI Skill Template · เอกสารอ้างอิง · Prompt เพิ่มเติม)** เพื่อเลือก **AI Skill** คุมหัวข้อ, เลือกเฉพาะไฟล์ใน **อ้างอิงเอกสารในระบบ (Reference Documents)** (ถ้าไม่เลือก AI จะอ่านทุกไฟล์ในโครงการ), หรือพิมพ์ **คำสั่งหรือ Prompt เพิ่มเติม**' },
+        { title: 'กด "สร้างเอกสาร (Generate Document)"', text: 'งานจะเข้าคิวในตาราง **ประวัติการสร้างเอกสาร (Generation History)** พร้อมแถบความคืบหน้า `%` แบบ Real-time (กด **ยกเลิก** ได้ระหว่างกำลังสร้าง)' },
       ] },
-      { t: 'h', id: 'doc-history', text: 'ประวัติการสร้างเอกสาร' },
-      { t: 'ui', items: [
-        { b: 'ทั้งหมด / ผ่าน / ไม่ผ่าน/ข้อสังเกต / ยังไม่ตรวจ', k: 'tab', d: 'กรองตามผลตรวจ QA' },
-        { b: 'Excel / PDF', d: 'ดาวน์โหลดเอกสารที่สร้าง' },
-        { b: 'ส่งตรวจ QA', d: 'ส่งเอกสารไปตรวจกับ QA Consult โดยตรง' },
-        { b: 'ไม่ผ่าน (n ข้อ) ดูรายละเอียดและส่งแก้', d: 'เปิดผลตรวจ แล้วกด **ส่งข้อผิดพลาดเข้าโหมดปรับปรุงเอกสาร (Auto Refine)**' },
-        { b: 'ข้อสังเกต (n ข้อ)', d: 'ดูข้อสังเกตจากการตรวจ' },
-        { b: 'บันทึกเข้า KB', d: 'บันทึกเอกสารเข้า Knowledge Base (เลือกชื่อไฟล์ โครงการ หมวดหมู่) — แนะนำเมื่อผ่านการตรวจแล้ว' },
-        { b: 'ดูสาเหตุ / ลองใหม่', d: 'เมื่อสร้างไม่สำเร็จ: ดู Error, **คัดลอกข้อความ Error** หรือ **นำกลับเข้าฟอร์มเพื่อลองใหม่**' },
-        { b: 'ยกเลิกโหมดนี้', d: 'ออกจากโหมดปรับปรุงเอกสาร (Auto Refine)' },
-        { b: 'ลบประวัติรายการนี้', k: 'danger', d: 'ลบเอกสารที่สร้าง' },
+
+      { t: 'h', id: 'doc-refine', text: 'ขั้นตอนที่ 2 — โหมดปรับปรุงเอกสาร (Auto Refine & Phase 2 Handoff)' },
+      { t: 'steps', items: [
+        { title: 'เข้าโหมด Auto Refine', text: 'เมื่อถูกส่งมาจาก **QA Consult** หรือกดปุ่ม **ไม่ผ่าน (n ข้อ) ดูรายละเอียดและส่งแก้** ในตารางประวัติ แล้วกดส่งเข้าโหมดปรับปรุง ด้านบนฟอร์มจะแสดงแบนเนอร์ **โหมดปรับปรุงเอกสารตามผลตรวจ QA Consult (ล็อกคำสั่งแก้ไขอัตโนมัติ)**' },
+        { title: 'ตรวจสอบรายการประเด็นที่ล็อกไว้', text: 'กด **ดูประเด็นข้อผิดพลาด (n ข้อ)** เพื่อกางดูรายการ Findings ที่ระบบล็อกให้ AI แก้ไข 100% (หากมาจาก QA Automation Phase 2 จะแสดงป้าย **สร้าง Test Case ฉบับใหม่ + เงื่อนไขที่เลือกจาก QA Automation Phase 2** และล็อกไฟล์ SRS อ้างอิงให้อัตโนมัติ)' },
+        { title: 'ปรับชื่อเอกสาร/คำสั่งเสริม แล้วกด "ปรับปรุงและสร้างเอกสารใหม่ (Regenerate & Fix)"', text: 'พิมพ์คำสั่งเสริมในช่อง Prompt ได้โดยไม่กระทบรายการที่ล็อกไว้ หรือกด **ยกเลิกโหมดนี้** หากต้องการกลับไปสร้างเอกสารใหม่ตามปกติ' },
       ] },
-      { t: 'callout', kind: 'info', text: 'ในโหมด Auto Refine คำสั่งแก้จาก QA Consult จะถูกล็อกไว้ในฟอร์ม พิมพ์คำสั่งเสริมหรือเลือก Skill เพิ่มได้โดยไม่กระทบรายการที่ต้องแก้' },
+
+      { t: 'h', id: 'doc-history', text: 'ขั้นตอนที่ 3 — ดาวน์โหลด ส่งตรวจ QA และบันทึกเข้า Knowledge Base' },
+      { t: 'steps', items: [
+        { title: 'ค้นหาและกรองประวัติ', text: 'ใช้ช่องค้นหา **ค้นหาชื่อเอกสาร / ประเภท...** หรือชิปตัวกรอง **ทั้งหมด / ผ่าน / ไม่ผ่าน/ข้อสังเกต / ยังไม่ตรวจ** (กด **พับฟอร์มเพื่อดูประวัติ** เพื่อขยายพื้นที่ตาราง)' },
+        { title: 'ดาวน์โหลดเอกสาร', text: 'เมื่อสถานะเป็น **เสร็จสมบูรณ์** กดปุ่ม **Excel** (สำหรับ Test Case) หรือ **PDF** (สำหรับเอกสารประเภทอื่น)' },
+        { title: 'กด "ส่งตรวจ QA"', text: 'ส่งเอกสารที่สร้างเสร็จไปตรวจคุณภาพใน **QA Consult** โดยตรง ผลตรวจจะอัปเดตกลับมาที่คอลัมน์ **ผลการตรวจ QA** (ผ่าน + %, ไม่ผ่าน n ข้อ, หรือ ข้อสังเกต n ข้อ)' },
+        { title: 'กด "บันทึกเข้า KB"', text: 'เปิดหน้าต่าง **บันทึกเอกสารเข้า Project Knowledge Base** ตั้งชื่อไฟล์, เลือกโครงการ, หมวดหมู่เอกสาร และสวิตช์ **กำหนดเป็น Golden Data** แล้วกด **บันทึกเข้า Project**' },
+      ] },
+
+      { t: 'h', id: 'doc-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['ชื่อเอกสาร (Document Name)', 'Text Input (บังคับ, ห้ามซ้ำในโครงการ)', 'ตั้งชื่อเอกสารที่จะสร้างและใช้เป็นชื่อไฟล์ดาวน์โหลด'],
+        ['ประเภทเอกสารที่ต้องการสร้าง', 'Dropdown (16 ประเภท)', 'กำหนดโครงสร้างเอกสารและรูปแบบไฟล์ออก (Test Case = `.xlsx`, อื่นๆ = `.pdf` + `.md`)'],
+        ['อ้างอิง AI Skill / Template', 'Multi-select Dropdown (Optional)', 'บังคับโครงสร้างหัวข้อและสไตล์ตาม Skill (ไม่เลือก = ใช้ Auto Standard + Exit Criteria)'],
+        ['อ้างอิงเอกสารในระบบ (Reference Documents)', 'Multi-select Dropdown (Optional)', 'จำกัดไฟล์ KB ที่ให้ AI อ่าน (เว้นว่าง = อ่านทั้งโครงการ โดยให้ความสำคัญกับ Golden Data/SRS)'],
+        ['คำสั่งหรือ Prompt เพิ่มเติม', 'Textarea (Optional)', 'ระบุขอบเขตหรือเคสพิเศษที่ต้องการเน้น พร้อมปุ่ม ล้างข้อความเพิ่มเติม'],
+        ['สร้างเอกสาร / ปรับปรุงและสร้างเอกสารใหม่', 'Primary Button', 'เริ่มสร้างเอกสารเบื้องหลัง หรือผ่าตัดแก้เอกสารเดิมในโหมด Auto Refine'],
+        ['พับฟอร์มเพื่อดูประวัติ / เปิดฟอร์มสร้างเอกสาร', 'Toggle Button', 'ย่อหรือขยายส่วนฟอร์มเพื่อดูตารางประวัติได้เต็มหน้าจอ'],
+        ['ทั้งหมด / ผ่าน / ไม่ผ่าน/ข้อสังเกต / ยังไม่ตรวจ', 'Filter Chips', 'กรองรายการในตารางประวัติตามสถานะผลการตรวจ QA Consult'],
+        ['Excel / PDF', 'Download Button', 'ดาวน์โหลดไฟล์เอกสารที่สร้างเสร็จแล้ว'],
+        ['ส่งตรวจ QA', 'Action Button', 'ส่งไฟล์เข้าตรวจใน QA Consult ทันทีโดยไม่ต้องดาวน์โหลดแล้วอัปโหลดใหม่'],
+        ['บันทึกเข้า KB (และสวิตช์ Golden Data)', 'Modal Action + Toggle Switch', 'นำเอกสารเข้าคลัง Knowledge Base เพื่อให้ Agent อื่นใช้อ้างอิง (มีคำเตือนหากตั้ง Golden Data ก่อนผ่าน QA)'],
+        ['ดูสาเหตุ / ลองใหม่ / ยกเลิก / ลบ', 'Recovery & Danger Buttons', 'ดูข้อความ Error เมื่อสร้างล้มเหลว, นำค่ากลับเข้าฟอร์มลองใหม่, ยกเลิกงานที่กำลังรัน หรือลบประวัติ'],
+      ] },
+
+      { t: 'h', id: 'doc-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** ไฟล์ Test Case `.xlsx` แยกแผ่นงานตามเมนู SRS หรือเอกสาร `.pdf` / `.md` มาตรฐาน พร้อมสถานะการตรวจ QA รายฉบับ',
+        '**เชื่อมต่อเมนูถัดไป:** กด **ส่งตรวจ QA** → วนแก้ด้วย **Auto Refine** จนได้สถานะ **ผ่าน** → กด **บันทึกเข้า KB** → นำไปซิงค์ใน **QA Test Automation** (ปุ่ม ซิงค์ Test Case) หรือใช้อ้างอิงใน **QA Analysis Diagram**',
+      ] },
+      { t: 'callout', kind: 'warn', text: 'ควรส่งตรวจใน **QA Consult** ให้ได้สถานะ **ผ่าน (PASSED)** ก่อนเปิดสวิตช์ **กำหนดเป็น Golden Data** ตอนบันทึกเข้า KB เพื่อไม่ให้ข้อมูลที่ยังไม่สมบูรณ์ถูกนำไปใช้อ้างอิงในเอกสารหรือสคริปต์ฉบับถัดไป' },
     ]
   },
 
   // ───────────────────────────── QA Analysis Diagram ─────────────────────────────
   {
-    id: 'qa-analysis-diagram', group: 'discovery', title: 'QA Analysis Diagram', icon: '⌘', agentView: 'qa_analysis_diagram',
+    id: 'qa-analysis-diagram', group: 'discovery', title: 'QA Analysis Diagram', icon: 'git-branch', agentView: 'qa_analysis_diagram',
+    summary: 'สร้าง Flowchart, Sequence, Use Case, Traceability Matrix และ Wireframe / High-Fi UI',
+    tags: ['diagram', 'mermaid', 'sitemap', 'flowchart', 'sequence', 'wireframe', 'figma', 'stitch', 'ดร.วิศิษฏ์'],
     blocks: [
-      { t: 'lead', text: 'สร้างแผนภาพจาก Requirement ของโครงการ: Flow Sitemap, Flowchart, Use Case, Activity, Sequence / Architecture และ Traceability Matrix รวมถึง Screen Mockup / Wireframe' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **QA Analysis Diagram** สำหรับสังเคราะห์แผนภาพสถาปัตยกรรมและ Flow การทำงานครบ 6 มุมมองจาก Knowledge Base และ API Collection ของโครงการ พร้อม **Interactive Screen Mockup** (Google Stitch / Gemini Live UI, AI Wireframe, Figma Embed, Upload Image) และซิงค์บริบทให้ Agent อื่นในโครงการ' },
       { t: 'agent', view: 'qa_analysis_diagram' },
       { t: 'engines', items: [
-        { name: 'Agent 7 — Flow Analyzer', file: 'agent_7_flow_analyzer.py', text: 'สร้าง Sitemap, Mermaid Diagram, Wireframe และ High-Fi UI' },
+        { name: 'Agent 7 — Flow Analyzer', file: 'agent_7_flow_analyzer.py', text: 'สังเคราะห์ Sitemap, Mermaid Diagrams, Screen Mockups, High-Fi UI และ Traceability Matrix' },
       ] },
-      { t: 'h', id: 'diagram-gen', text: 'สร้างแผนภาพ' },
+
+      { t: 'h', id: 'diagram-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Discovery & Docs → QA Analysis Diagram** (ดร.วิศิษฏ์ ผังสถาปัตย์) หรือกด **เปิด QA Diagram ↗** จาก **QA Test Automation** / **เปิดผัง QA Diagram** จากแหล่งอ้างอิงใน **QA Research**',
+        '**สิทธิ์ผู้ใช้งาน (Role):** ใช้ได้ทั้ง **User** และ **Admin** ที่มีสิทธิ์เมนู `qa_analysis_diagram` และสิทธิ์เข้าถึงโครงการนั้น',
+        '**เงื่อนไขก่อนเริ่ม:** เลือกโครงการที่มีเอกสาร Requirement (SRS / TOR) ใน **Knowledge Base** และหากมี **API Collections** ในโครงการ AI จะดึงมาเชื่อมโยงใน Sequence & Traceability Matrix ด้วย',
+      ] },
+      { t: 'media', src: '/docs/screenshots/qa-analysis-diagram.png', alt: 'หน้าจอ QA Analysis Diagram แสดง Flow Sitemap, แท็บแผนภาพ และ Screen Mockup', caption: 'หน้าจอจริง QA Analysis Diagram — แถบสรุปสถาปัตยกรรม, 6 แท็บแผนภาพ, Sitemap Tree และ Interactive Screen Mockup', badge: 'หน้าจอจริง • QA Analysis Diagram' },
+
+      { t: 'h', id: 'diagram-gen', text: 'ขั้นตอนที่ 1 — วิเคราะห์และสร้างแผนภาพทั้ง 6 มุมมอง' },
       { t: 'steps', items: [
-        { title: 'คำสั่งเพิ่มเติม (ทางเลือก)', text: 'เปิด "คำสั่งเพิ่มเติม / Specific Focus Instructions" เพื่อเน้นโมดูลที่ต้องการ' },
-        { title: 'กด "วิเคราะห์และสร้าง Diagram ใหม่ (AI Synthesizer)"', text: 'AI อ่านเอกสารของโครงการและสร้างแผนภาพทุกประเภท' },
-        { title: 'เลือกแท็บแผนภาพ', text: 'Flow Sitemap & Wireframes / System Flowchart / Use Case Diagram / Activity & Process Flow / Sequence & Architecture / Traceability Matrix' },
-        { title: 'ปรับแต่ง', text: 'Zoom In / Out / Fit / 100%, ขยายเต็มจอ — กด **เปิดแก้ไขโค้ด Mermaid** แล้ว **บันทึกและซิงค์ Agent** เพื่อให้ Agent อื่นใช้ฉบับที่แก้' },
+        { title: 'เลือกโครงการ', text: 'เลือกโครงการที่ต้องการ (หากเคยสร้างไว้แล้วระบบจะโหลดข้อมูลล่าสุดพร้อมเวลา **ซิงค์ล่าสุด** และแถบ **Shared with: QA Doc Creation · QA Consult · QA Research · Playwright Auto**)' },
+        { title: 'ใส่คำสั่งเน้นเฉพาะจุด (ไม่บังคับ)', text: 'คลิก **คำสั่งเพิ่มเติม / Specific Focus Instructions (Optional)** แล้วพิมพ์ขอบเขตที่ต้องการเน้น เช่น `เน้น Flow การชำระเงินและ Payment Gateway`' },
+        { title: 'กด "วิเคราะห์และสร้าง Diagram ใหม่ (AI Synthesizer)"', text: 'Agent 7 จะอ่านเอกสารคลังข้อมูลและ API ของโครงการ เพื่อสร้างตัวเลขสรุป (`Modules / Menus`, `Screen Mockups`, `Use Cases`, `Requirements`, `QA Traceability Coverage`) และแผนภาพทุกแท็บ' },
+        { title: 'สลับดู 6 แท็บแผนภาพ', text: 'คลิกเลือกแท็บ: **Flow Sitemap & Wireframes**, **System Flowchart**, **Use Case Diagram**, **Activity & Process Flow**, **Sequence & Architecture**, และ **Traceability Matrix**' },
+        { title: 'ซูม แก้โค้ด Mermaid และส่งออก', text: 'ใช้ปุ่มซูม (`−`, `Fit`, `100%`, `+`) หรือขยายเต็มจอ — หากต้องการปรับผังเอง กด **เปิดแก้ไขโค้ด Mermaid** แก้โค้ดแล้วกด **บันทึกและซิงค์ Agent** (ส่งออกได้ด้วย **Copy Code** และ **Export SVG**)' },
       ] },
-      { t: 'h', id: 'diagram-ui', text: 'Screen Mockup & UI Wireframe' },
-      { t: 'ui', items: [
-        { b: 'Stitch / Live UI', k: 'tab', d: 'สร้างหน้าจอ High-Fidelity ด้วย Stitch (ใส่ **Stitch Key** ครั้งแรก) — กด **สร้าง High-Fi UI สำหรับหน้าจอนี้ทันที**' },
-        { b: 'AI Wireframe', k: 'tab', d: 'Prototype ที่ AI สร้าง ทดลองกดได้ — **เติมข้อมูลตัวอย่าง**, **รีเซ็ต**, **ทดสอบด้วย AI**' },
-        { b: 'Figma MCP & Embed', k: 'tab', d: 'เชื่อม Figma: วาง URL ของ Frame และ Token แล้วกด **Connect & Save** / **Sync MCP / API**' },
-        { b: 'Upload Image', k: 'tab', d: 'อัปโหลดรูป Mockup / Wireframe ที่มีอยู่ (**เลือกไฟล์ภาพจากเครื่อง**, **เปลี่ยนภาพ**, **ลบภาพ**)' },
-        { b: 'Desktop / Tablet / Mobile', d: 'สลับขนาดหน้าจอแสดงผล' },
-        { b: 'ดูหรือคัดลอกโค้ด HTML/Tailwind / .html', d: 'ดูโค้ด คัดลอก หรือดาวน์โหลดไฟล์ HTML' },
-        { b: 'Fullscreen', d: 'ดูแบบเต็มจอ' },
-        { b: 'Copy Code / Export SVG', d: '(แผนภาพ Mermaid) คัดลอกโค้ด หรือส่งออกภาพ SVG' },
+
+      { t: 'h', id: 'diagram-mockup', text: 'ขั้นตอนที่ 2 — ใช้งาน Screen Mockup & High-Fi UI Wireframe' },
+      { t: 'steps', items: [
+        { title: 'เลือกหน้าจอจาก Sitemap Tree (ฝั่งซ้าย)', text: 'คลิกโหนดเมนูหลักหรือเมนูย่อยใน **Flow Sitemap (เมนูและโครงสร้างหน้า)** เพื่อเปิดหน้าจอจำลองในแผง **Screen Mockup & UI Wireframe** ฝั่งขวา' },
+        { title: 'เลือกโหมดแสดงผล Mockup 4 แท็บ', text: '1) **Stitch / Live UI** — เลือก Engine (`Auto`, `Google Stitch MCP เท่านั้น`, `Gemini Live HTML/Tailwind`) ใส่ Design Prompt แล้วกด **สร้าง High-Fi UI** (ใส่ **Stitch Key** หากใช้ Google Stitch) 2) **AI Wireframe** — Prototype ที่กดโต้ตอบได้ทันที 3) **Figma MCP & Embed** — วาง Figma Frame URL + Token แล้วเชื่อมต่อ 4) **Upload Image** — อัปโหลดภาพหน้าจอจริงจากเครื่อง' },
+        { title: 'ทดสอบ Responsive & โต้ตอบกับ Prototype', text: 'สลับขนาดหน้าจอ **Desktop / Tablet / Mobile**, กด **เติมข้อมูลตัวอย่าง (Sample Data)**, **รีเซ็ต**, หรือกด **ทดสอบด้วย AI** เพื่อส่งหน้าจอนี้ไปให้ AI Test Agent ทดสอบ' },
+        { title: 'ดูโค้ดหรือดาวน์โหลด HTML', text: 'ในแท็บ Stitch / Live UI กด **โค้ด HTML** เพื่อดู/คัดลอกโค้ด HTML+Tailwind หรือกด **.html** เพื่อดาวน์โหลดไฟล์ไปใช้งานต่อ' },
       ] },
-      { t: 'callout', kind: 'tip', text: 'สร้าง System Flow ไว้ก่อนจะช่วยให้ QA Test Automation (โหมด Hybrid) สร้าง Test Case และสคริปต์ได้ครบทุกเส้นทาง' },
+
+      { t: 'h', id: 'diagram-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['วิเคราะห์และสร้าง Diagram ใหม่ (AI Synthesizer)', 'Primary Button', 'สั่ง Agent 7 สังเคราะห์ Sitemap, แผนภาพ Mermaid 4 ชนิด, Wireframes และ Traceability Matrix ใหม่'],
+        ['คำสั่งเพิ่มเติม / Specific Focus Instructions', 'Collapsible Textarea', 'ระบุโมดูลหรือ Flow ที่ต้องการให้ AI ลงรายละเอียดเป็นพิเศษ'],
+        ['6 แท็บหลัก (Sitemap / Flowchart / Use Case / Activity / Sequence / Matrix)', 'Tab Bar', 'สลับดูผังระบบและตารางเชื่อมโยง Requirement ↔ Screen ↔ Test Case'],
+        ['Stitch / Live UI | AI Wireframe | Figma MCP & Embed | Upload Image', 'Mockup Mode Tabs', 'สลับแหล่งที่มาของหน้าจอ Mockup ในแต่ละโหนดของ Sitemap'],
+        ['Engine สร้าง UI (Auto / Stitch MCP / Gemini Live HTML)', 'Dropdown', 'เลือกเอนจินสร้างหน้าจอ High-Fi UI และปุ่ม Stitch Key สำหรับใส่ API Key'],
+        ['Design Prompt + สร้าง High-Fi UI / สร้างใหม่', 'Text Input + Button', 'สั่งสร้างหรือปรับดีไซน์หน้าจอ High-Fi HTML/Tailwind สำหรับหน้านั้น'],
+        ['Desktop / Tablet / Mobile', 'Viewport Switcher', 'จำลองการแสดงผลหน้าจอ Mockup ขนาด Desktop (100%), Tablet (768px), Mobile (375px)'],
+        ['เติมข้อมูลตัวอย่าง (Sample Data) / รีเซ็ต', 'Action Buttons', 'เติมข้อมูลจำลองลงในฟอร์มของ AI Wireframe อัตโนมัติ หรือล้างกลับค่าเริ่มต้น'],
+        ['ทดสอบด้วย AI', 'Action Button', 'เปิดระบบ AI Test Agent เพื่อทดสอบหน้าจอ Mockup ที่เลือกอยู่'],
+        ['โค้ด HTML / .html / Fullscreen', 'Utility Buttons', 'เปิดดู-คัดลอกโค้ด HTML/Tailwind, ดาวน์โหลดไฟล์ `.html`, หรือขยายภาพเต็มจอ'],
+        ['เปิดแก้ไขโค้ด Mermaid / บันทึกและซิงค์ Agent', 'Editor Toggle + Save', 'แก้ไขโค้ด Mermaid ด้วยตนเองแล้วซิงค์ผังฉบับใหม่ให้ Agent อื่นใช้อ้างอิง'],
+        ['Copy Code / Export SVG / Zoom Controls', 'Diagram Toolbar', 'คัดลอกโค้ด Mermaid, ดาวน์โหลดภาพ `.svg`, หรือย่อ-ขยาย-จัดพอดีจอ (`Fit`)'],
+      ] },
+
+      { t: 'h', id: 'diagram-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** ผังระบบครบ 6 มุมมอง, ไฟล์ภาพ SVG, โค้ด HTML/Tailwind ของแต่ละหน้าจอ และบริบทสถาปัตยกรรมที่ซิงค์เข้าฐานข้อมูลกลางของโครงการโดยอัตโนมัติ',
+        '**เชื่อมต่อเมนูถัดไป:** ข้อมูล Sitemap และ Flowchart จะถูกดึงไปใช้อัตโนมัติใน **QA Test Automation** (โหมด Hybrid), **QA Document Creation**, **QA Consult** และ **QA Research**',
+      ] },
+      { t: 'callout', kind: 'tip', text: 'แนะนำให้รัน **QA Analysis Diagram** ให้เสร็จก่อนเข้า **QA Test Automation** เพื่อให้โหมด Hybrid และ Phase 2 มีผัง Business Flow และโครงสร้างหน้าจอครบถ้วน' },
     ]
   },
 ];
@@ -115,283 +210,396 @@ export const DISCOVERY_SECTIONS = [
 export const QUALITY_SECTIONS = [
   // ───────────────────────────── QA Board Card ─────────────────────────────
   {
-    id: 'qa-board', group: 'quality', title: 'QA Board Card', icon: '▤', agentView: 'qa_board',
+    id: 'qa-board', group: 'quality', title: 'QA Board Card', icon: 'kanban', agentView: 'qa_board',
+    summary: 'เชื่อม Trello / GitHub Issues เก็บการ์ดเข้า RAG และสั่ง AI Test Agent ทดสอบรายใบ',
+    tags: ['board', 'trello', 'github', 'kanban', 'sprint', 'card tester', 'rag', 'ดร.กฤตยา'],
     blocks: [
-      { t: 'lead', text: 'ดึงการ์ดงานจาก Trello / GitHub Issues เข้าโครงการ เก็บเข้า RAG ให้ Agent ใช้เป็นบริบท และสั่ง Test Agent ทดสอบการ์ดแต่ละใบ' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **QA Board Card** สำหรับเชื่อมต่อบอร์ดงานภายนอก (**Trello Board** หรือ **GitHub Issues**) เข้ากับโครงการ เลือกการ์ดที่เกี่ยวข้องมาเก็บและทำดัชนี **RAG Vector Search** บริหารจัดการผ่าน Kanban Board หรือ QA Execution Table และสั่ง **AI Test Agent** ทดสอบการ์ดแต่ละใบอัตโนมัติ' },
       { t: 'agent', view: 'qa_board' },
       { t: 'engines', items: [
-        { name: 'Card Tester', file: 'agent_card_tester.py', text: 'จับคู่การ์ดกับ Test Case / สคริปต์ แล้วรันทดสอบ' },
+        { name: 'Card Tester', file: 'agent_card_tester.py', text: 'วิเคราะห์รายละเอียดการ์ด จับคู่ Test Case / สคริปต์ และรันทดสอบพร้อมสรุปผล PASSED / FAILED' },
       ] },
-      { t: 'h', id: 'board-connect', text: 'ขั้นตอนที่ 1 — เชื่อมต่อบอร์ด' },
+
+      { t: 'h', id: 'board-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Quality & Testing → QA Board Card** (ดร.กฤตยา จัดสรรภารกิจ)',
+        '**สิทธิ์ผู้ใช้งาน (Role):** ใช้ได้ทั้ง **User** และ **Admin** ที่มีสิทธิ์เมนู `qa_board` และสิทธิ์เข้าถึงโครงการนั้น',
+        '**เงื่อนไขก่อนเริ่ม:** เตรียมข้อมูลเชื่อมต่อบอร์ดของโครงการ — สำหรับ **Trello** ใช้ `API Key`, `API Token` และ `Board ID / URL` หรือสำหรับ **GitHub** ใช้ `Personal Access Token`, `Owner` และ `Repository Name`',
+      ] },
+      { t: 'media', src: '/docs/screenshots/qa-board.png', alt: 'หน้าจอ QA Board Card แสดง Kanban Board และการ์ดในโครงการ & RAG', caption: 'หน้าจอจริง QA Board Card — สลับแท็บบอร์ดสดกับการ์ดในโครงการ & RAG พร้อมตัวกรอง, Agile Story Points และปุ่ม Test Agent', badge: 'หน้าจอจริง • QA Board Card' },
+
+      { t: 'h', id: 'board-connect', text: 'ขั้นตอนที่ 1 — เชื่อมต่อบอร์ด Trello หรือ GitHub' },
       { t: 'steps', items: [
-        { title: 'กด "ตั้งค่าการเชื่อมต่อบอร์ด (Trello / GitHub)"', text: 'หรือ **ตั้งค่า Board** ที่แถบด้านบน' },
-        { title: 'Trello', text: 'ใส่ Trello API Key, API Token และ Board ID หรือ URL ของบอร์ด' },
-        { title: 'GitHub', text: 'ใส่ Repository และ Token สำหรับอ่าน Issues' },
-        { title: 'บันทึก', text: 'แถบด้านบนจะแสดงชื่อบอร์ดที่เชื่อมแล้ว' },
+        { title: 'เลือกโครงการและเปิดหน้าต่างตั้งค่า', text: 'เลือกโครงการที่ต้องการ แล้วกดปุ่ม **ตั้งค่าการเชื่อมต่อบอร์ด (Trello / GitHub)** (หรือปุ่ม **ตั้งค่า Board** บนแถบด้านบน)' },
+        { title: 'เลือกผู้ให้บริการและกรอก Credentials', text: 'เลือก **Trello** (กรอก API Key, API Token, Board ID/URL) หรือ **GitHub** (กรอก GitHub Token, Owner, Repository)' },
+        { title: 'ทดสอบและบันทึกการเชื่อมต่อ', text: 'กดทดสอบการเชื่อมต่อและบันทึก แถบด้านบนจะเปลี่ยนเป็นป้ายสถานะสีเขียวแสดงชื่อบอร์ดที่เชื่อมแล้ว (เช่น `Trello: ...` หรือ `GitHub: owner/repo`)' },
       ] },
-      { t: 'h', id: 'board-pick', text: 'ขั้นตอนที่ 2 — เลือกการ์ดเข้าโครงการ' },
+
+      { t: 'h', id: 'board-pick', text: 'ขั้นตอนที่ 2 — คัดเลือกการ์ดจากบอร์ดสดเข้าโครงการ & RAG' },
       { t: 'steps', items: [
-        { title: 'แท็บ "บอร์ด สด"', text: 'ดูการ์ดทั้งหมดจากบอร์ดจริง แบบ **Kanban Board** หรือ **QA Execution Table**' },
-        { title: 'กรองและเลือก', text: 'ใช้ **ตัวกรอง** (Label, สมาชิก, ประเภท, สถานะ) แล้วติ๊กการ์ด หรือ **เลือกทั้งหมดที่แสดง**' },
-        { title: 'กด "บันทึกเข้าโครงการ & RAG (n)"', text: 'ระบบเก็บการ์ดและ Index เข้า RAG' },
+        { title: 'เปิดแท็บ "บอร์ด [Trello/GitHub] สด"', text: 'ระบบดึงการ์ดทั้งหมดจากบอร์ดจริงมาแสดงแยกตามคอลัมน์ พร้อมแต้ม Story Points (`pts`) และป้ายกำกับ (Labels)' },
+        { title: 'ค้นหาและกรองการ์ด', text: 'พิมพ์ในช่อง **ค้นหาชื่อการ์ด, รหัส, ป้ายกำกับ...** หรือกด **ตัวกรอง** เพื่อกรองตามสมาชิก (Members), ป้ายกำกับ (Labels), ประเภท, สถานะการบันทึก หรือความคืบหน้า (กด **ล้างตัวกรองทั้งหมด** เพื่อรีเซ็ต)' },
+        { title: 'เลือกการ์ดและบันทึกเข้า RAG', text: 'ติ๊กช่องสี่เหลี่ยมมุมขวาบนของการ์ดที่ต้องการ หรือกด **เลือกทั้งหมดที่แสดง** จากนั้นกดปุ่ม **บันทึกเข้าโครงการ & RAG (n)** ระบบจะเก็บการ์ดและ Index เข้า Vector Search ทันที' },
       ] },
-      { t: 'h', id: 'board-test', text: 'ขั้นตอนที่ 3 — ทดสอบการ์ด' },
+
+      { t: 'h', id: 'board-test', text: 'ขั้นตอนที่ 3 — จัดการการ์ดในโครงการ สั่ง Test Agent และคอมเมนต์' },
       { t: 'steps', items: [
-        { title: 'แท็บ "การ์ดในโครงการ & RAG"', text: 'ตารางการ์ดที่บันทึก: สถานะคอลัมน์, แต้ม / ความสำคัญ, สถานะ RAG, ผลทดสอบ AI Agent' },
-        { title: 'กด "Test Agent"', text: 'ระบบหาและรันทดสอบที่เกี่ยวข้องกับการ์ด แล้วแสดงผลในคอลัมน์ "ผลทดสอบ AI Agent"' },
-        { title: 'กด "เปิดดู"', text: 'ดูรายละเอียดการ์ดและผลทดสอบ' },
+        { title: 'สลับไปแท็บ "การ์ดในโครงการ & RAG"', text: 'สลับมุมมองได้ 2 แบบคือ **Kanban Board** (ลากวางย้ายคอลัมน์ได้) และ **QA Execution Table** (ตารางสรุปสถานะคอลัมน์, แต้ม/ความสำคัญ, สถานะ RAG และผลทดสอบ AI Agent)' },
+        { title: 'กด "Test Agent" บนการ์ดที่ต้องการ', text: 'ระบบจะสั่ง Card Tester วิเคราะห์และทดสอบการ์ดใบนั้น สถานะจะแสดง `กำลังทดสอบ...` และสรุปผลเป็น **PASSED** หรือ **FAILED**' },
+        { title: 'เปิดดูรายละเอียดและตอบกลับ (Card Detail Modal)', text: 'คลิกที่ตัวการ์ดหรือกดปุ่ม **เปิดดู** เพื่ออ่านคำอธิบายเต็ม ดูผลทดสอบ AI Agent เปลี่ยนสถานะคอลัมน์ ยกเลิกการบันทึก หรือพิมพ์คอมเมนต์พร้อมแนบภาพประกอบส่งกลับไปที่บอร์ด' },
+        { title: 'ดูสรุปแต้ม Agile', text: 'กดปุ่ม **Agile (n pts)** บนแถบด้านบนเพื่อเปิดหน้าต่างสรุป Story Points แยกตามคอลัมน์และสมาชิก พร้อมตัวเลือกไฮไลต์การ์ดที่ยังไม่ประเมินแต้ม (`Unestimated`)' },
       ] },
-      { t: 'ui', items: [
-        { b: 'เปลี่ยนโครงการ', d: 'สลับโครงการ' },
-        { b: 'บอร์ด สด', k: 'tab', d: 'การ์ดจาก Trello / GitHub แบบ Real-time' },
-        { b: 'การ์ดในโครงการ & RAG', k: 'tab', d: 'การ์ดที่บันทึกเข้าโครงการแล้ว' },
-        { b: 'Agile pts', d: 'แสดง Story Point' },
-        { b: 'ตั้งค่า Board', d: 'แก้การเชื่อมต่อบอร์ด' },
-        { b: 'Kanban Board / QA Execution Table', k: 'tab', d: 'สลับมุมมองกระดานหรือตาราง' },
-        { b: 'ตัวกรอง / ล้างตัวกรองทั้งหมด', d: 'กรองการ์ด' },
-        { b: '+ เลือกการ์ดเพิ่มจากบอร์ดสด', d: 'กลับไปเลือกการ์ดเพิ่ม' },
-        { b: 'Test Agent', d: 'สั่ง AI ทดสอบการ์ดนี้' },
-        { b: 'ลองใหม่อีกครั้ง / ตรวจสอบการตั้งค่า Board', d: 'เมื่อโหลดบอร์ดไม่สำเร็จ' },
+
+      { t: 'h', id: 'board-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['เปลี่ยนโครงการ', 'Navigation Button', 'ย้อนกลับไปหน้าเลือกโครงการเพื่อสลับโครงการ'],
+        ['บอร์ด [Provider] สด / การ์ดในโครงการ & RAG', 'Main Tabs', 'สลับระหว่างการ์ดสดจาก Trello/GitHub กับการ์ดที่บันทึกและทำ RAG แล้ว'],
+        ['Agile (n pts)', 'Modal Button', 'เปิดหน้าต่างสรุป Story Points รวม แยกคอลัมน์ และตั้งค่าตรวจการ์ด Unestimated'],
+        ['ตั้งค่า Board', 'Modal Button', 'ตั้งค่าหรือแก้ไข API Key / Token / Board ID ของ Trello หรือ GitHub'],
+        ['Kanban Board / QA Execution Table', 'Segmented Switch (แท็บการ์ดในโครงการ)', 'สลับมุมมองกระดานแบบลากวาง กับตารางควบคุมการทดสอบ'],
+        ['ค้นหาชื่อการ์ด, รหัส, ป้ายกำกับ...', 'Search Input', 'กรองการ์ดแบบ Real-time ตามชื่อ รหัส หรือ Label'],
+        ['ตัวกรอง / ล้างตัวกรองทั้งหมด', 'Filter Modal + Reset', 'กรองตามสมาชิก, Label, ประเภทการ์ด, สถานะบันทึก และความคืบหน้า'],
+        ['เลือกทั้งหมดที่แสดง / ล้างที่เลือก', 'Selection Buttons (แท็บบอร์ดสด)', 'เลือกหรือยกเลิกการเลือกการ์ดทั้งหมดที่ผ่านตัวกรองปัจจุบัน'],
+        ['บันทึกเข้าโครงการ & RAG (n)', 'Primary CTA Button', 'บันทึกการ์ดที่เลือกเข้าฐานข้อมูลโครงการและสร้าง RAG Vector Index'],
+        ['Test Agent', 'Card / Table Action Button', 'สั่ง AI Test Agent ทดสอบการ์ดใบนั้นและบันทึกผล PASSED / FAILED'],
+        ['เปิดดู / ยกเลิก / ล้างทั้งหมด', 'Card & Danger Buttons', 'เปิดดูรายละเอียดการ์ด, ยกเลิกการบันทึกรายใบ, หรือล้างการ์ดที่บันทึกทั้งหมดในโครงการ'],
+        ['รีเฟรช / + เลือกการ์ดเพิ่มจากบอร์ดสด', 'Toolbar Buttons', 'โหลดข้อมูลล่าสุดจากบอร์ดภายนอก หรือกลับไปเลือกการ์ดเพิ่มเติม'],
       ] },
+
+      { t: 'h', id: 'board-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** การ์ดงานที่ถูก Index เข้า RAG ของโครงการ, สถานะการทดสอบรายการ์ด (PASSED / FAILED), สรุป Agile Story Points และคอมเมนต์ที่ซิงค์กับบอร์ด',
+        '**เชื่อมต่อเมนูถัดไป:** การ์ดที่บันทึกเข้า RAG จะถูกดึงเป็นบริบทโดยอัตโนมัติใน **QA Research**, **QA Test Automation** และ **Master Agent**',
+      ] },
+      { t: 'callout', kind: 'info', text: 'การลากวางการ์ดข้ามคอลัมน์ในแท็บ **การ์ดในโครงการ & RAG** หรือการเปลี่ยนสถานะใน **QA Execution Table** จะอัปเดตสถานะของการ์ดให้สอดคล้องกันทั้งสองมุมมองทันที' },
     ]
   },
 
   // ───────────────────────────── QA Test Automation ─────────────────────────────
   {
-    id: 'qa-automation', group: 'quality', title: 'QA Test Automation', icon: '▶', agentView: 'qa_automate',
+    id: 'qa-automation', group: 'quality', title: 'QA Test Automation', icon: 'play', agentView: 'qa_automate',
+    summary: 'สร้างและรันสคริปต์ Playwright TypeScript 5 Phase พร้อม Test Data, Live Run และ Self-Healing',
+    tags: ['automation', 'playwright', 'e2e', 'test data', 'self-healing', 'live run', 'phase 5', 'ดร.จักรกฤษณ์'],
     blocks: [
-      { t: 'lead', text: 'สร้างและรัน Automated Test (Playwright TypeScript, Page Object Model) บนระบบจริงใน 5 Phase — ตั้งแต่วิเคราะห์ Requirement จนถึงรันพร้อมรูป/วิดีโอหลักฐาน และแยกสาเหตุว่าใครผิด' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **QA Test Automation & Playwright MCP Studio** แบบครบวงจรทั้ง **5 Phase** — ตั้งแต่วิเคราะห์ความคุ้มค่า (ROI) จาก Requirement ตรวจความครอบคลุม Test Case เตรียม Test Data จริงและให้ Playwright MCP เล่นเว็บจริง สร้างสคริปต์ `.spec.ts` (Page Object Model) จนถึงรันสดพร้อมภาพ/วิดีโอหลักฐาน แยกสาเหตุความล้มเหลว และซ่อมสคริปต์อัตโนมัติด้วย Self-Healing' },
       { t: 'agent', view: 'qa_automate' },
       { t: 'engines', items: [
-        { name: 'Automation Engine', file: 'agent_playwright_automation.py', text: 'เอนจินหลัก 5 Phase + SSRF Guard' },
-        { name: 'Agent 1 — Requirement', file: 'agent_1_ingestion.py', text: 'สกัด Requirement จาก SRS (Phase 1)' },
-        { name: 'Agent 3 — Alignment', file: 'agent_3_alignment.py', text: 'Coverage Requirement ↔ Test Case (Phase 2)' },
-        { name: 'Test Data Agent', file: 'agent_test_data.py', text: 'ตรวจและหา Test Data จริงจากระบบ แบบอ่านอย่างเดียว (Phase 3)' },
-        { name: 'Agent 5 — Runner / Self-Healing', file: 'agent_5_test_runner.py', text: 'รันแยก Environment และซ่อมสคริปต์อัตโนมัติ' },
-        { name: 'Live Runner', file: 'agent_live_run.py', text: 'รันแบบเห็นทีละขั้น พัก/ทำต่อได้ เก็บรูปและวิดีโอตอนพัง (Phase 5)' },
-        { name: 'Failure Cause', file: 'agent_failure_cause.py', text: 'แยกสาเหตุ: ระบบผิด / สคริปต์ผิด / Data ไม่พร้อม / รอ BA / สภาพแวดล้อม' },
-        { name: 'Portable Bundle', file: 'agent_portable_bundle.py', text: 'ชุดพร้อมรันบน Windows ไม่ต้องติดตั้ง Playwright (Phase 4)' },
-      ] },
-      { t: 'ui', title: 'แถบด้านบน', items: [
-        { b: 'เปลี่ยนโครงการ', d: 'สลับโครงการ' },
-        { b: 'ตั้งค่า & ดู MCP Tools', d: 'ดูเครื่องมือ MCP และคู่มือเชื่อม AI Client' },
-        { b: 'ซิงค์ Test Case', d: 'ดึง Test Case จากเอกสาร Test Case ใน Knowledge Base มาใหม่ (Expected Result ที่ปรับไว้จะไม่หาย)' },
-        { b: 'เปิด QA Consult / QA Diagram ↗', d: 'ลิงก์ไปเมนูที่เกี่ยวข้อง' },
-        { b: '1. … 5. (แท็บ Phase)', k: 'tab', d: 'ไปยัง Phase ที่ต้องการ หรือ **แสดงทุก Phase**' },
+        { name: 'Automation Engine', file: 'agent_playwright_automation.py', text: 'เอนจินหลัก 5 Phase + SSRF Guard ป้องกัน URL ภายใน' },
+        { name: 'Agent 1 — Requirement', file: 'agent_1_ingestion.py', text: 'สกัด Structured Requirements จากเอกสาร SRS (Phase 1)' },
+        { name: 'Agent 3 — Alignment', file: 'agent_3_alignment.py', text: 'ตรวจ Coverage Requirement ↔ Test Case และจัดลำดับ Business Flow (Phase 2)' },
+        { name: 'Test Data Agent', file: 'agent_test_data.py', text: 'ค้นหาและยืนยัน Test Data จริงจากระบบแบบอ่านอย่างเดียว (Phase 3)' },
+        { name: 'Agent 5 — Runner / Self-Healing', file: 'agent_5_test_runner.py', text: 'รันแยก Environment และซ่อมแซมโค้ดสคริปต์อัตโนมัติ (Phase 5)' },
+        { name: 'Live Runner & Failure Cause', file: 'agent_live_run.py', text: 'รันสดแบบเห็นหน้าจอ พัก/ทำต่อได้ เก็บรูป-วิดีโอ และแยกสาเหตุ 5 ประเภท' },
+        { name: 'Portable Bundle', file: 'agent_portable_bundle.py', text: 'สร้างแพ็กเกจ `.zip` พร้อมรันบน Windows ไม่ต้องติดตั้ง Playwright (Phase 4)' },
       ] },
 
-      { t: 'h', id: 'phase-1', text: 'Phase 1 — วิเคราะห์ Requirement & วางแผน Automate' },
+      { t: 'h', id: 'auto-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Quality & Testing → QA Test Automation** (ดร.จักรกฤษณ์ กลไกอัตโนมัติ) หรือกด **ส่งต่อไปวางแผน Automate** จาก **QA Research**',
+        '**สิทธิ์ผู้ใช้งาน (Role):** ใช้ได้ทั้ง **User** และ **Admin** ที่มีสิทธิ์เมนู `qa_automate` และสิทธิ์เข้าถึงโครงการนั้น',
+        '**เงื่อนไขก่อนเริ่ม:** ควรมีเอกสาร SRS (และ Test Case หากมี) ใน **Knowledge Base** ของโครงการ และเตรียม **Target URL** (Staging/UAT ที่เข้าถึงได้ — ไม่อนุญาต `localhost` หรือ IP ภายใน) พร้อม **บัญชีทดสอบ (Username / Password)** ที่ใช้งานได้จริง',
+        '**แถบเครื่องมือด้านบน:** สามารถเลือก **Browser Engine** (`Chromium` / `Firefox` / `WebKit`), เปิดดู **ตั้งค่า & ดู MCP Tools** (Built-in หรือ SSE Port 8000), กด **ซิงค์ Test Case**, หรือสลับ Phase 1–5 / **แสดงทุก Phase** ได้ตลอดเวลา',
+      ] },
+      { t: 'media', src: '/docs/screenshots/qa-automation.png', alt: 'หน้าจอ QA Test Automation แสดงแถบ 5 Phase และ Playwright MCP Studio', caption: 'หน้าจอจริง QA Test Automation — แถบควบคุม Playwright MCP, การ์ดเชื่อมต่อ Ecosystem และ Stepper 5 Phase', badge: 'หน้าจอจริง • QA Test Automation' },
+
+      { t: 'h', id: 'phase-1', text: 'Phase 1 — วิเคราะห์ Requirement & วางแผนกลยุทธ์ Automate' },
       { t: 'steps', items: [
-        { title: 'กด "สกัด Requirement จากเอกสาร (n ไฟล์)"', text: 'Agent 1 อ่านเอกสาร SRS ของโครงการและสกัด Requirement (ใช้เฉพาะเอกสาร SRS)' },
-        { title: 'ระบุโฟกัส (ทางเลือก)', text: 'เช่น "เน้นระบบชำระเงิน, ลดเวลา Regression ก่อน UAT"' },
-        { title: 'กด "วิเคราะห์ Requirement & วางแผน Automate"', text: 'AI จัดกลุ่ม: **ควรทำ Automate เต็มรูปแบบ (High ROI)** / **ทำเฉพาะจุดหลัก (Selective)** / **ไม่จำเป็นต้องเขียน (Manual)**' },
-        { title: 'กรองและเลือก', text: 'กรองตามกลุ่มหรือเอกสาร ค้นหา Requirement แล้วติ๊กข้อที่จะทำ' },
-        { title: 'ส่งต่อ', text: 'กด **นำแผนที่เลือก (n ข้อ) ไปตรวจความครอบคลุม & Flow (Phase 2) →** หรือ **ส่งแผนไปสร้างเอกสารใน QA Doc Creation**' },
+        { title: 'สกัด Requirement จากเอกสาร SRS', text: 'กดปุ่ม **สกัด Requirement จากเอกสาร (n ไฟล์)** เพื่อให้ Agent 1 อ่านเอกสาร SRS ของโครงการและแยกเป็น Structured Requirements (ดูรายละเอียดและค้นหาได้ในกล่องด้านล่าง)' },
+        { title: 'ระบุโฟกัสเพิ่มเติม (ไม่บังคับ) และสั่งวิเคราะห์', text: 'พิมพ์จุดเน้นในช่องโฟกัส เช่น `เน้นระบบชำระเงิน, ลดเวลา Regression ก่อน UAT` แล้วกด **วิเคราะห์ Requirement & วางแผน Automate**' },
+        { title: 'อ่านผล ROI และกรองกลุ่มตัดสินใจ', text: 'คลิกการ์ด KPI หรือปุ่มกรองเพื่อดู 3 กลุ่ม: **ควรทำ Automate เต็มรูปแบบ (High ROI)**, **ทำ Automate เฉพาะจุดหลัก (Selective)**, และ **ไม่จำเป็นต้องเขียน Automate (Manual)** พร้อมเหตุผล Pros / Cons และ Automation Execution Roadmap' },
+        { title: 'ติ๊กเลือก Requirement และส่งต่อ Phase 2', text: 'ติ๊กเลือกข้อกำหนดที่ต้องการทำสคริปต์ แล้วกด **นำแผนที่เลือก (n ข้อ) ไปตรวจความครอบคลุม & Flow (Phase 2) →** (หรือกด **ส่งแผนไปสร้างเอกสารใน QA Doc Creation**)' },
       ] },
 
-      { t: 'h', id: 'phase-2', text: 'Phase 2 — ตรวจความครอบคลุม & Business Flow' },
+      { t: 'h', id: 'phase-2', text: 'Phase 2 — ตรวจความครอบคลุม Test Case & วิเคราะห์ Business Flow' },
       { t: 'steps', items: [
-        { title: 'ดูตาราง Coverage', text: 'แต่ละเอกสาร SRS: จำนวนข้อกำหนด, มี Test Case รองรับ, % ครอบคลุม, จำนวน Test Case, ข้อที่มีแต่เคส Positive' },
-        { title: 'เลือกข้อที่ขาด', text: 'ติ๊กข้อที่ยังไม่มี Test Case — ติ๊ก "เพิ่มเคส Negative" ให้ข้อที่มีแต่ Positive และใส่เงื่อนไขที่ต้องถาม BA ถ้า SRS ไม่ชัด' },
-        { title: 'สร้าง Test Case ที่ขาด', text: 'กด **ส่งไปสร้าง Test Case ฉบับใหม่ →** (ไปที่ QA Document Creation)' },
+        { title: 'กด "เริ่มตรวจความครอบคลุม & วิเคราะห์ Flow"', text: 'ระบบจะนับจับคู่รหัส Requirement กับ `Req No.` ใน Test Case แบบ Deterministic และให้ AI สรุปลำดับ Business Flow (หากเล่นเว็บจริงใน Phase 3 แล้ว ปุ่มจะเปลี่ยนเป็น **ตรวจใหม่ โดยเทียบกับหน้าเว็บจริง (ผล MCP)**)' },
+        { title: 'ตรวจตาราง Coverage และสิ่งที่ยังขาด', text: 'ดู % ความครอบคลุมแยกตามไฟล์ SRS พร้อมแท็บรายการข้อกำหนดที่ **ยังไม่มี Test Case**, **มีแต่เคส Positive**, **AI แนะนำให้เพิ่ม**, และ **Orphan**' },
+        { title: 'ส่งสร้าง Test Case ที่ขาด (ถ้ามี)', text: 'ติ๊กเลือกข้อแนะนำจาก AI (เลือกทีละไฟล์ SRS) ติ๊กตัวเลือก **เพิ่มเคส Negative** หากต้องการ แล้วกด **ส่งไปสร้าง Test Case ฉบับใหม่ →** เพื่อไปสร้างต่อใน QA Document Creation' },
         { title: 'ไป Phase 3', text: 'กด **ไป Phase 3 (ดึง Test Case & เล่นเว็บจริงผ่าน MCP) →**' },
       ] },
 
-      { t: 'h', id: 'phase-3', text: 'Phase 3 — Test Case, Test Data & เล่นเว็บจริง' },
+      { t: 'h', id: 'phase-3', text: 'Phase 3 — ตั้งค่าเว็บเป้าหมาย เตรียม Test Data & เล่นเว็บจริง (MCP)' },
       { t: 'steps', items: [
-        { title: 'ตั้งเว็บเป้าหมายและบัญชีทดสอบ', text: 'กรอก Target URL (ไม่อนุญาต localhost / IP ภายใน) หรือเลือกจาก Target Sites ของโครงการ ใส่ Username / Password แล้วกด **บันทึกบัญชี** (เก็บแบบเข้ารหัส)' },
-        { title: 'เลือกรูปแบบการทำงาน', text: '**Studio กำหนดเอง** (จัดการเองทีละส่วน) หรือ **1-Click Express** (อัตโนมัติ 4 ขั้นในคลิกเดียว: Flow + Test Data + Script)' },
-        { title: 'จัดการคลัง Test Case', text: 'กรอง Positive / Negative, ค้นหา, ติ๊กเลือกข้อที่จะสร้างสคริปต์ — เพิ่มเองได้ด้วย **+ เพิ่ม Test Case เอง**' },
-        { title: 'เตรียม Test Data', text: 'กด **AI เติม Test Data ให้ข้อที่ยังว่าง** หรือใช้แผง "ค้นหาข้อมูลจริงจากระบบ" ให้ระบบ Login ไปอ่านค่าจริงจากเมนู (อ่านอย่างเดียว) แล้ว **✓ ใช้ข้อมูลที่เลือก**' },
-        { title: 'ไฟล์ทดสอบ', text: 'แท็บ **ไฟล์ทดสอบ** สร้างไฟล์ Excel สำหรับเคส Import จากแม่แบบ (ชื่อไฟล์, จำนวนแถว, เลขอ้างอิง, ค่าที่แทน)' },
-        { title: 'เล่นเว็บจริง (ทางเลือก)', text: 'กด **ส่ง Playwright MCP เข้าเล่นระบบบนเว็บจริง** ระบบเปิดเว็บ เดินตาม Flow และบันทึก Locator จริง' },
-        { title: 'ไป Phase 4', text: 'กด **สร้าง Playwright Script (n)** หรือ **ไป Phase 4 →**' },
-      ] },
-      { t: 'ui', title: 'คลัง Test Case & Test Data Studio', items: [
-        { b: '+ เพิ่ม Test Case เอง', d: 'กรอกรหัส TC, รหัส Req, โมดูล, ชื่อ, ขั้นตอน, Expected Result, Business Rule และ Test Data แล้ว **บันทึก Test Case**' },
-        { b: 'AI เติม Test Data ให้ข้อที่ยังว่าง', d: 'AI เสนอค่า Test Data ให้ข้อที่ยังไม่มี' },
-        { b: 'ดึง/สกัด Test Case ใหม่จากทุก Agent', d: 'ดึง Test Case จากเอกสารและผลของ Agent อื่นอีกครั้ง' },
-        { b: 'นำเข้า CSV / JSON — ส่งออก CSV / JSON', d: 'นำเข้าหรือส่งออก Test Case' },
-        { b: 'ทั้งหมด / Positive / Negative', k: 'tab', d: 'กรองประเภทเคส' },
-        { b: '✓ เลือกทั้งหมด', d: 'เลือกทุกข้อที่แสดง' },
-        { b: 'หาข้อมูลจริง + รันยืนยันจนผ่าน', d: 'ให้ระบบหา Test Data จริงแล้วรันยืนยันซ้ำจนผ่าน' },
-        { b: '✓ ข้อมูลนี้ใช้ได้จริง / ใช้ข้อมูลนี้', d: 'ยืนยันหรือเลือกค่าที่ระบบหาได้' },
-        { b: 'ค้นหาข้อมูลจริงจากระบบ', k: 'tab', d: 'ตารางเมนู → เส้นทางที่จะคลิก → ข้อมูลที่ต้องหา — ตั้ง **กฎคัดแถว** ได้' },
-        { b: 'ไฟล์ทดสอบ', k: 'tab', d: 'สร้างและจัดการไฟล์ Excel ที่ใช้ทดสอบ Import' },
-        { b: 'ลบ Test Case นี้', k: 'danger', d: 'ลบ Test Case' },
-      ] },
-      { t: 'callout', kind: 'info', text: 'ใต้ Expected Result ของการ์ด Test Case จะแสดงป้าย "ปรับตามระบบจริง" ถ้าข้อนั้นถูกปรับจากผลรัน — BA กด **✓ BA ยืนยัน & แก้เอกสาร** หรือ **✕ ไม่ยืนยัน (คืนค่าเดิม)** ได้ที่นี่' },
-
-      { t: 'h', id: 'phase-4', text: 'Phase 4 — สร้าง Playwright Script' },
-      { t: 'steps', items: [
-        { title: 'เลือกแหล่งที่มา', text: '**สร้างจาก Test Case ระบบ** / **สร้างจากการเล่นเว็บจริงด้วย Playwright MCP** / **Hybrid** (Test Case + เว็บจริง + Diagram — แนะนำ)' },
-        { title: 'กด "สร้าง Playwright Automate Script (.spec.ts)"', text: 'AI สร้างไฟล์ `.spec.ts` แยกตามเมนู แบบ Page Object Model' },
-        { title: 'ตรวจไฟล์', text: 'เปิดดูโค้ดแต่ละไฟล์ ข้อที่ยังทำไม่ได้จะเป็น `fixme` — กด **สร้างใหม่เฉพาะข้อนี้** เพื่อสร้างใหม่ทีละข้อ' },
-        { title: 'ดาวน์โหลด (ทางเลือก)', text: '**ดาวน์โหลดชุดพร้อมรัน (.zip)** รันบน Windows ได้เลย / **ชุดแบบเบา** (ต้องมี Node) / **เฉพาะไฟล์ .spec.ts**' },
-        { title: 'ไป Phase 5', text: 'กด **รันสคริปต์นี้ & วัดผลความแม่นยำ →**' },
+        { title: 'กรอก "เว็บเป้าหมาย & บัญชีทดสอบของโปรเจกต์"', text: 'กรอก **Target URL** (หรือคลิกเลือกจากปุ่ม **Target Sites ของโปรเจกต์**) พร้อม **Username** และ **Password** ระบบจะบันทึกบัญชีแบบเข้ารหัสให้ใช้ร่วมกันทั้ง Phase 3 และ Phase 5 (กด **ลบที่บันทึก** ได้)' },
+        { title: 'เลือกรูปแบบการทำงาน: Studio กำหนดเอง หรือ 1-Click Express', text: 'แท็บ **1-Click Express** จะรันอัตโนมัติ 4 ขั้นในคลิกเดียว (เล่นเว็บเก็บ Locator → เติม Test Data → เช็ก Phase 2 → สร้าง `.spec.ts`) ส่วนแท็บ **Studio กำหนดเอง** ให้ควบคุมทีละส่วนด้วย 3 โหมด: **จาก Test Case ระบบ**, **เล่นเว็บจริง (Playwright MCP)**, หรือ **Hybrid (แนะนำสูงสุด)**' },
+        { title: 'จัดการคลัง Test Case & เพิ่มเอง', text: 'ค้นหา/กรอง **ทั้งหมด / Positive / Negative**, ติ๊กเลือกข้อที่จะสร้างสคริปต์ (✓ เลือกทั้งหมด / ล้างที่เลือก) หรือกด **+ เพิ่ม Test Case เอง** — เมนู **จัดการข้อมูล & ซิงค์ ▾** มีคำสั่ง **AI เติม Test Data ให้ข้อที่ยังว่าง**, **ดึง/สกัด Test Case ใหม่จากทุก Agent**, และ **นำเข้า/ส่งออก CSV / JSON**' },
+        { title: 'ตรวจความพร้อม Test Data และหาข้อมูลจริงจากระบบ', text: 'ดูแถบ **ความพร้อมของ Test Data** — กด **หาข้อมูลจริง + รันยืนยันจนผ่าน** เพื่อให้ระบบ Login ไปดึงค่าจริง (อ่านอย่างเดียว) แล้วรันยืนยันสูงสุด 3 รอบ หรือเปิดแผง **หาข้อมูลจริง / ไฟล์ทดสอบ** เพื่อสร้างไฟล์ Excel จำลองสำหรับเคส Import' },
+        { title: 'ส่ง Playwright MCP เข้าเล่นเว็บจริง (โหมด Web Play / Hybrid)', text: 'พิมพ์คำสั่ง Flow ที่ต้องการให้เล่น แล้วกด **ส่ง Playwright MCP เข้าเล่นระบบบนเว็บจริง** ระบบจะเปิดเว็บ บันทึก **Recorded Actions & Locators** พร้อมภาพหน้าจอหลักฐาน จากนั้นกด **ไป Phase 4 (สร้าง Playwright Script .spec.ts) →**' },
       ] },
 
-      { t: 'h', id: 'phase-5', text: 'Phase 5 — รัน, Self-Healing & วัดผล' },
+      { t: 'h', id: 'phase-4', text: 'Phase 4 — สร้าง ตรวจสอบ และดาวน์โหลด Playwright Script (.spec.ts)' },
       { t: 'steps', items: [
-        { title: 'เลือกขอบเขตการรัน', text: '**รันทุกไฟล์**, **รันไฟล์ที่เลือก** หรือ **รันเฉพาะข้อที่เลือก** (Test Case ที่ติ๊กใน Phase 3)' },
-        { title: 'ดูหน้าต่างรันสด', text: 'เห็นภาพหน้าจอและขั้นตอนของ test ที่กำลังรัน — ปิดหน้าต่างได้ การรันทำต่อเบื้องหลัง' },
-        { title: 'ควบคุมการรัน', text: '**พักหลังข้อนี้**, **ข้ามข้อนี้**, **Stop** — รอบที่พักไว้กด **▶ รันต่อจากที่พักไว้** ได้ แม้ Backend restart' },
-        { title: 'อ่านผล', text: 'แต่ละข้อแสดงสาเหตุ: 🐞 ระบบที่ทดสอบผิด / สคริปต์ผิด / Data ไม่พร้อม (ม่วง) / รอ BA ยืนยัน / สภาพแวดล้อม พร้อม "ระบบจริง:" สิ่งที่ระบบทำจริง' },
-        { title: 'แก้สคริปต์', text: '**ตรวจคุณภาพสคริปต์ไฟล์นี้** (ผลรัน · Assertion · Locator) หรือ **ซ่อมแซมสคริปต์ด้วย Agent 5 (Self-Healing & Auto-Save)**' },
-        { title: 'รายงานความแม่นยำ', text: 'ตาราง TC / Expected Result / Assertion ในสคริปต์ / ผลรันจริง / ตรงกันไหม — กด **ส่งผลวัดความแม่นยำไปสร้างรายงานใน QA Doc Creation**' },
-      ] },
-      { t: 'ui', title: 'ปุ่มใน Phase 5 และหน้าต่างรัน', items: [
-        { b: 'รันทุกไฟล์ (n ไฟล์ · m Test Case)', d: 'รันทั้งชุด' },
-        { b: 'รันเฉพาะข้อที่เลือก', d: 'รันเฉพาะ Test Case ที่เลือกใน Phase 3' },
-        { b: '▶ รันต่อจากที่พักไว้ (เหลือ n test)', d: 'ทำต่อจากรอบที่พักไว้' },
-        { b: 'ประวัติการรัน', d: 'เปิดประวัติทุกรอบ (ดูหัวข้อถัดไป)' },
-        { b: 'ให้ AI รันจนผ่าน (MCP)', d: 'คู่มือเชื่อม Claude / Cursor ให้หา Test Data รัน และแก้สคริปต์จนผ่าน' },
-        { b: 'ติดตาม test ที่กำลังรัน', d: '(หน้าต่างรันสด) เลื่อนไปยัง test ปัจจุบันอัตโนมัติ' },
-        { b: 'ข้ามข้อนี้', d: 'ข้าม test ที่กำลังรัน' },
-        { b: 'ดาวน์โหลดรายงาน', d: 'ดาวน์โหลดรายงานผลรอบนี้' },
-        { b: 'ประวัติ / กลับไปดูสด', k: 'tab', d: 'สลับระหว่างผลสดกับประวัติในหน้าต่างเดียว' },
+        { title: 'เลือกแหล่งที่มาและกดสร้างสคริปต์', text: 'เลือก Radio **สร้างจาก Test Case ระบบ** / **สร้างจากการเล่นเว็บจริงด้วย Playwright MCP** / **สร้างแบบ Hybrid** แล้วกด **สร้าง Playwright Automate Script (.spec.ts)** ระบบแบ่งไฟล์ตามเมนู (ชุดละไม่เกิน 8 ข้อ) ใช้ `spectra_auth.ts` ร่วมกัน และสำรองชุดเก่าไว้ 3 รอบ' },
+        { title: 'ตรวจและแก้ไขโค้ดรายไฟล์', text: 'คลิกการ์ดไฟล์ `.spec.ts` เพื่อเปิดโค้ดใน Editor — แก้ไขได้โดยตรงแล้วกด **บันทึกโค้ด (Ctrl+S)** หากมีข้อที่ยังสร้างไม่ได้ให้กด **สร้างใหม่เฉพาะ n ข้อนี้**' },
+        { title: 'ดาวน์โหลดไปรันเครื่องอื่น (ทางเลือก)', text: 'เลือก **ดาวน์โหลดชุดพร้อมรัน (.zip)** (รวม Node + Playwright + Chromium ~150 MB ดับเบิลคลิก `run-tests.bat` บน Windows ได้เลย), **ดาวน์โหลดชุดแบบเบา (.zip)**, หรือ **เฉพาะไฟล์ .spec.ts**' },
+        { title: 'ส่งต่อไป Phase 5', text: 'กด **รันสคริปต์นี้ & วัดผลความแม่นยำ →**' },
       ] },
 
-      { t: 'h', id: 'run-history', text: 'ประวัติการรัน & ปรับ Test Case ตามระบบจริง' },
+      { t: 'h', id: 'phase-5', text: 'Phase 5 — รันสด, Self-Healing, ประวัติการรัน และปรับ Test Case' },
       { t: 'steps', items: [
-        { title: 'เลือกรอบ', text: 'ตารางทุกรอบ: ผ่าน / ไม่ผ่าน / Blocked / Data ไม่พร้อม / % ผ่าน / ใช้เวลา — คลิกเพื่อดูรายละเอียด' },
-        { title: 'ดูหลักฐาน', text: 'กด **📷 รูป** หรือ **🎬 วิดีโอ** เพื่อดูหน้าจอตอนที่ test ไม่ผ่าน' },
-        { title: 'รันข้อเดียวซ้ำ', text: 'กด **↻ รันข้อนี้อีกครั้ง**' },
-        { title: 'ปรับ Expected Result (ข้อ "รอ BA ยืนยัน")', text: 'กด **✎ ปรับ Test Case ตามระบบจริง** → AI เสนอข้อความใหม่จากสิ่งที่ระบบทำจริง → แก้ได้ → **บันทึก (รอ BA ยืนยัน)** มีผลใน QA Automation ทันที' },
-        { title: 'BA ตัดสินใจ', text: '**✓ BA ยืนยัน & แก้เอกสาร** = แก้ Expected Result ในเอกสาร Test Case ของ Knowledge Base ด้วย / **✕ ไม่ยืนยัน (คืนค่าเดิม)** = กลับไปใช้ค่าเดิม' },
-        { title: 'สร้างสคริปต์ใหม่', text: 'หลังปรับ Test Case ให้สร้างสคริปต์ข้อนั้นใหม่ใน Phase 4 แล้ว **รันข้อนี้อีกครั้ง**' },
-        { title: 'ออกเอกสาร', text: 'กด **ออกเอกสาร Test Case พร้อมผลของรอบนี้** (Excel)' },
+        { title: 'เลือกขอบเขตการรันทดสอบ', text: 'ติ๊ก **รันเฉพาะข้อที่ Test Data พร้อม** (แนะนำ) แล้วเลือกกด **รันไฟล์ที่เลือก & วัดผลความแม่นยำ**, **รันทุกไฟล์**, หรือ **รันเฉพาะข้อที่เลือก** (จากที่ติ๊กใน Phase 3)' },
+        { title: 'ติดตามและควบคุมในหน้าต่างรันสด (Live Run Modal)', text: 'เห็นภาพหน้าจอและขั้นตอนของ test ที่กำลังรันแบบสด — กด **ติดตาม test ที่กำลังรัน**, **พักหลังข้อนี้**, **ข้ามข้อนี้**, หรือ **Stop** (รอบที่พักไว้กด **▶ รันต่อจากที่พักไว้** ได้แม้ Backend restart และกด **ดาวน์โหลดรายงาน** ได้)' },
+        { title: 'วิเคราะห์ผลรัน ซ่อมสคริปต์ และวัดความแม่นยำ', text: 'ดูคะแนน 4 แกน (**ผ่านจริงบนระบบ**, **ได้รันจริง**, **Assertion ตรง Expected Result**, **Locator แบบ getBy***) และตาราง Traceability — หากล้มเหลวกด **ซ่อมแซมสคริปต์ด้วย Agent 5 (Self-Healing & Auto-Save)** หรือกด **ตรวจคุณภาพสคริปต์ไฟล์นี้** และส่งรายงานด้วย **ส่งผลวัดความแม่นยำไปสร้างรายงานใน QA Doc Creation**' },
+        { title: 'เปิด "ประวัติการรัน" ดูหลักฐานและปรับ Test Case ตามระบบจริง', text: 'กดปุ่ม **ประวัติการรัน** ดูรูป (`📷 รูป`) และวิดีโอ (`🎬 วิดีโอ`) ตอน test พัง, กด **↻ รันข้อนี้อีกครั้ง** — หากผลระบุ **รอ BA ยืนยัน** กด **✎ ปรับ Test Case ตามระบบจริง** แล้วให้ BA กด **✓ BA ยืนยัน & แก้เอกสาร** (อัปเดตเข้า KB) หรือ **✕ ไม่ยืนยัน (คืนค่าเดิม)** และกด **ออกเอกสาร Test Case พร้อมผลของรอบนี้** (Excel)' },
       ] },
-      { t: 'callout', kind: 'warn', text: 'บัญชีทดสอบ Login ได้ทีละที่ — ระหว่างที่คนอื่นหรือ AI (ผ่าน MCP) กำลังรัน ระบบจะแจ้งว่าไม่ว่างให้รอ และการ Deploy ใหม่จะหยุดการรันที่ค้างอยู่ ให้กด "พักหลังข้อนี้" ก่อน' },
+
+      { t: 'h', id: 'auto-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['Browser Engine (Chromium / Firefox / WebKit)', 'Dropdown (แถบด้านบน)', 'เลือกเบราว์เซอร์ที่ใช้เล่นเว็บและรัน Playwright'],
+        ['ตั้งค่า & ดู MCP Tools', 'Drawer Toggle + Select', 'สลับ Built-in Playwright MCP กับ Spectra MCP SSE Server (Port 8000) และดูรายชื่อ 5 MCP Tools'],
+        ['ซิงค์ Test Case', 'Action Button', 'ดึง Test Case ล่าสุดจาก Knowledge Base (ไม่ทับ Expected Result ที่ปรับไว้)'],
+        ['Phase 1–5 Tabs / แสดงทุก Phase', 'Stepper Tab Bar', 'สลับไปยังแต่ละ Phase หรือแสดงทุก Phase ต่อเนื่องในหน้าเดียว'],
+        ['Target URL + Username + Password', 'Unified Setup Bar (Phase 3)', 'กำหนดเว็บทดสอบและบัญชี Login (เข้ารหัส) ใช้ร่วมกันทั้ง 1-Click, MCP Play และ Phase 5'],
+        ['Studio กำหนดเอง / 1-Click Express', 'Workflow Tabs (Phase 3)', 'เลือกระหว่างจัดการเองทีละขั้น กับรัน Pipeline อัตโนมัติ 4 ขั้นในคลิกเดียว'],
+        ['+ เพิ่ม Test Case เอง / จัดการข้อมูล & ซิงค์ ▾', 'Modal & Tools Menu', 'เพิ่ม Test Case เอง, ให้ AI เติม Test Data, สกัดใหม่จากทุก Agent, หรือนำเข้า/ส่งออก CSV/JSON'],
+        ['หาข้อมูลจริง + รันยืนยันจนผ่าน / หาข้อมูลจริง / ไฟล์ทดสอบ', 'Test Data Studio Controls', 'ค้นหาข้อมูลจริงแบบอ่านอย่างเดียวแล้วรันยืนยันสูงสุด 3 รอบ และสร้างไฟล์ Excel ทดสอบ Import'],
+        ['ส่ง Playwright MCP เข้าเล่นระบบบนเว็บจริง', 'Primary Button (Phase 3)', 'เปิดเบราว์เซอร์จริงเดินตาม Flow บันทึก Accessibility Locators และภาพหลักฐาน'],
+        ['สร้าง Playwright Automate Script (.spec.ts)', 'Primary Button (Phase 4)', 'สร้างไฟล์ `.spec.ts` แยกตามเมนูตามโหมดที่เลือก (Test Case / Web Play / Hybrid)'],
+        ['ดาวน์โหลดชุดพร้อมรัน (.zip) / ชุดแบบเบา / .spec.ts', 'Download Buttons (Phase 4)', 'ส่งออกสคริปต์ไปรันเครื่องอื่นโดยไม่ฝังรหัสผ่าน (กรอกบัญชีใน `.env` เอง)'],
+        ['รันไฟล์ที่เลือก / รันทุกไฟล์ / รันเฉพาะข้อที่เลือก', 'Execution Buttons (Phase 5)', 'รัน Playwright จริงพร้อมหน้าต่าง Live Run Modal (มีสวิตช์ รันเฉพาะข้อที่ Test Data พร้อม)'],
+        ['▶ รันต่อจากที่พักไว้ / ประวัติการรัน / ให้ AI รันจนผ่าน (MCP)', 'Phase 5 Utility Buttons', 'รันต่อจากจุดที่พักไว้, เปิดดูประวัติและหลักฐานรูป/วิดีโอ, หรือเปิดคู่มือเชื่อม Claude/Cursor MCP'],
+        ['ซ่อมแซมสคริปต์ด้วย Agent 5 (Self-Healing & Auto-Save)', 'Heal Button (Phase 5)', 'ให้ AI วิเคราะห์ Error Log และแก้โค้ดสคริปต์ `.spec.ts` พร้อมบันทึกอัตโนมัติ'],
+      ] },
+
+      { t: 'h', id: 'auto-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** ไฟล์ `.spec.ts` มาตรฐาน Page Object Model, แพ็กเกจ `.zip` พร้อมรันบน Windows, หลักฐานรูป/วิดีโอรายข้อ, รายงานความแม่นยำ และไฟล์ Excel Test Case พร้อมผลรันจริง',
+        '**เชื่อมต่อเมนูถัดไป:** กด **ส่งผลวัดความแม่นยำไปสร้างรายงานใน QA Doc Creation** หรือใช้การ์ด **Spectra Agents Bridge** เพื่อสลับไป **QA Performance**, **QA Security** และสรุป Go/No-Go ที่ **Release & Ops Hub**',
+      ] },
+      { t: 'callout', kind: 'warn', text: 'บัญชีทดสอบควร Login ทีละ 1 Session — ระหว่างที่ผู้อื่นหรือ AI (ผ่าน MCP) กำลังรันอยู่ระบบจะแจ้งให้รอ และก่อน Deploy ระบบใหม่ควรกด **พักหลังข้อนี้** เพื่อไม่ให้รอบการรันถูกตัดกลางคัน' },
     ]
   },
 
   // ───────────────────────────── QA Performance ─────────────────────────────
   {
-    id: 'qa-performance', group: 'quality', title: 'QA Performance', icon: '⚡', agentView: 'qa_performance',
+    id: 'qa-performance', group: 'quality', title: 'QA Performance', icon: 'zap', agentView: 'qa_performance',
+    summary: 'สร้างสคริปต์ k6 (Load / Stress / Spike) จาก API Collections พร้อมกำหนด SLA Threshold',
+    tags: ['performance', 'k6', 'load test', 'stress test', 'spike', 'sla', 'vus', 'ดร.เวคิน'],
     blocks: [
-      { t: 'lead', text: 'สร้างสคริปต์ k6 สำหรับ Load / Stress / Spike Test จาก API ของโครงการ พร้อมเกณฑ์ Threshold (SLA) และให้ AI วิเคราะห์จาก Requirement' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **QA Performance (Performance AIAgent)** สำหรับสร้างสคริปต์ทดสอบประสิทธิภาพ **k6 (`.js`)** จาก API Collections ของโครงการ ดักจับ API เพิ่มได้ทั้งจาก Web Network Sniffer และ Chrome Extension พร้อมตั้งค่า **Virtual Users (VUs)**, **Ramp-up / Ramp-down**, เกณฑ์ **Pass/Fail Thresholds (SLA)** และโหมด **Performance Analytic AI** จาก Requirement' },
       { t: 'agent', view: 'qa_performance' },
-      { t: 'h', id: 'perf-config', text: 'สร้างสคริปต์ k6' },
+
+      { t: 'h', id: 'perf-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Quality & Testing → QA Performance** (ดร.เวคิน สมรรถนะเลิศ) หรือกดปุ่ม **Performance** จากการ์ด Spectra Agents Bridge ใน **QA Test Automation**',
+        '**สิทธิ์ผู้ใช้งาน (Role):** ใช้ได้ทั้ง **User** และ **Admin** ที่มีสิทธิ์เมนู `qa_performance` และสิทธิ์เข้าถึงโครงการนั้น',
+        '**เงื่อนไขก่อนเริ่ม:** เลือกโครงการที่มีรายการ API ใน **API Collections** (หากยังไม่มี สามารถดึง API สดได้ทันทีด้วยปุ่ม **🔍 แกะ API จากเว็บ** หรือ **🧩 Chrome Extension Live Sync** ภายในหน้านี้)',
+      ] },
+      { t: 'media', src: '/docs/screenshots/qa-performance.png', alt: 'หน้าจอ QA Performance แสดงฟอร์มตั้งค่า k6, เกณฑ์ Threshold และกล่องโค้ดสคริปต์', caption: 'หน้าจอจริง QA Performance — ตั้งค่า VUs/Duration, เลือก API, กำหนดเกณฑ์ Pass/Fail Thresholds และดู Generated K6 Script', badge: 'หน้าจอจริง • QA Performance' },
+
+      { t: 'h', id: 'perf-config', text: 'ขั้นตอนที่ 1 — ตั้งค่าและสร้างสคริปต์ k6 (Manual Config)' },
       { t: 'steps', items: [
-        { title: 'ตั้งชื่อ', text: '"ชื่อการทดสอบ" เช่น "Load Test - Login Flow" และ "ชื่อไฟล์สคริปต์" เช่น login_load_test.js เลือก "รูปแบบสคริปต์"' },
-        { title: 'เลือก API', text: 'ติ๊ก API จากคลัง API Collections (**เลือกทั้งหมด** / **ล้างการเลือก**) — ถ้ายังไม่มี กด **🔍 แกะ API จากเว็บ** หรือ **🧩 Chrome Extension Live Sync**' },
-        { title: 'กำหนดโหลด', text: '"Virtual Users (VUs)", "Duration (วินาที)", "Ramp-up" และ "Ramp-down" (วินาที)' },
-        { title: 'กำหนดเกณฑ์ผ่าน', text: 'เลือกชุดสำเร็จรูป (Standard 90% / Strict 99% / Stress 80%) หรือ **+ เพิ่มเกณฑ์ Threshold** เลือก Metric (p95, p99, Average, Max, Median) เงื่อนไข และค่าเป้าหมาย' },
-        { title: 'กด "สร้าง K6 Script"', text: 'สคริปต์แสดงในกล่อง "Generated K6 Script" — **Copy** หรือ **Download**' },
-        { title: 'รันด้วย k6', text: 'นำไฟล์ไปรันด้วย `k6 run <ไฟล์>.js` บนเครื่องที่ติดตั้ง k6' },
+        { title: 'ตั้งชื่อการทดสอบและชื่อไฟล์สคริปต์', text: 'กรอก **ชื่อการทดสอบ (Test Name)** เช่น `Load Test - Login Flow`, **ชื่อไฟล์สคริปต์ (Script File Name)** เช่น `login_load_test.js` และเลือก **รูปแบบสคริปต์ (Script Type)** (`Single API` แบบเลือก 1 เส้น หรือ `Scenario` แบบหลายเส้นต่อเนื่อง)' },
+        { title: 'เลือก API (หรือแกะ API ใหม่จากเว็บ)', text: 'เลือก API จากรายการโครงการ (โหมด Scenario มีปุ่ม **เลือกทั้งหมด** / **ล้างการเลือก**) — หากยังไม่มี API ให้กด **🔍 แกะ API จากเว็บ** ใส่ URL → **🔍 สแกนหา API** → ติ๊กเลือก → **📥 นำเข้า (n) API เข้าสู่ List** หรือกด **🧩 Chrome Extension Live Sync**' },
+        { title: 'กำหนดพารามิเตอร์โหลด', text: 'กรอก **Virtual Users (VUs)** (ผู้ใช้จำลองพร้อมกัน), **Duration (วินาที)** (เวลายิงโหลดหลัก), **Ramp-up (วินาที)** และ **Ramp-down (วินาที)**' },
+        { title: 'ตั้งเกณฑ์ผ่าน (Pass/Fail Thresholds)', text: 'เปิดสวิตช์ **🎯 เกณฑ์การทดสอบผ่าน (Pass/Fail Thresholds)** เลือกชุดสำเร็จรูป (**Standard (90%)**, **Strict (99%)**, **Stress Test**) หรือกด **+ เพิ่มเกณฑ์ Threshold** เพื่อเลือก Metric (`http_req_status_200`, `http_req_failed`, `p95`, `p99`, `avg`, `max` ฯลฯ), เงื่อนไข และค่าเป้าหมาย' },
+        { title: 'กด "สร้าง K6 Script" และนำไปรัน', text: 'AI จะสร้างโค้ดแสดงในแผง **สคริปต์ที่สร้าง (Generated K6 Script)** ฝั่งขวา — กด **Copy** หรือ **Download** แล้วนำไปรันด้วยคำสั่ง `k6 run <ชื่อไฟล์>.js` บนเครื่องที่ติดตั้ง k6' },
       ] },
-      { t: 'h', id: 'perf-ai', text: 'Performance Analytic AI' },
+
+      { t: 'h', id: 'perf-ai', text: 'ขั้นตอนที่ 2 — โหมด Performance Analytic AI (สร้างจาก Requirement)' },
       { t: 'steps', items: [
-        { title: 'กด "Performance Analytic"', text: 'เปิดโหมดวิเคราะห์' },
-        { title: 'เลือกเอกสารและ Skill', text: '"เลือกเอกสารที่เกี่ยวข้อง (Requirement / UAT)" และ "เลือก Skill AI สำหรับการวิเคราะห์"' },
-        { title: 'กด "วิเคราะห์และสร้าง Script อัตโนมัติ"', text: 'AI กำหนดเป้าหมายโหลดและเกณฑ์ SLA จาก Requirement — กด **บันทึก Script** เพื่อเก็บ' },
+        { title: 'กดปุ่ม "Performance Analytic" มุมขวาบน', text: 'เปิดหน้าต่าง **Performance Analytic AI**' },
+        { title: 'เลือกเอกสารและ AI Skill', text: 'ติ๊กเลือกไฟล์ใน **เลือกเอกสารที่เกี่ยวข้อง (Requirement / UAT)** และเลือก Skill ใน **เลือก Skill AI สำหรับการวิเคราะห์**' },
+        { title: 'กด "วิเคราะห์และสร้าง Script อัตโนมัติ"', text: 'AI จะวิเคราะห์เป้าหมายโหลดและเกณฑ์ SLA จากเอกสารแล้วเสนอชุดสคริปต์หลายสถานการณ์ ติ๊กเลือกชุดที่ต้องการแล้วกด **บันทึก Script (n)** เพื่อเก็บเข้าประวัติ' },
       ] },
-      { t: 'ui', items: [
-        { b: '🔍 แกะ API จากเว็บ', d: 'ใส่ URL หน้าเว็บ กด **🔍 สแกนหา API** แล้ว **📥 นำเข้า (n) API เข้าสู่ List**' },
-        { b: '🧩 Chrome Extension Live Sync', d: 'ดึง API ที่ Chrome Extension จับได้' },
-        { b: '+ เพิ่มเกณฑ์ Threshold / ลบเงื่อนไขนี้', d: 'จัดการเกณฑ์ผ่าน' },
-        { b: 'สร้าง K6 Script', d: 'ให้ AI สร้างสคริปต์' },
-        { b: 'Copy / Download', d: 'คัดลอกหรือดาวน์โหลดสคริปต์' },
-        { b: 'Performance Analytic', d: 'โหมดวิเคราะห์จาก Requirement' },
+
+      { t: 'h', id: 'perf-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['ชื่อการทดสอบ (Test Name)', 'Text Input', 'ตั้งชื่อสถานการณ์ทดสอบสำหรับบันทึกประวัติและคอมเมนต์ในสคริปต์'],
+        ['ชื่อไฟล์สคริปต์ (Script File Name)', 'Text Input (.js)', 'กำหนดชื่อไฟล์ที่จะดาวน์โหลด (ค่าเริ่มต้น `k6_performance_test.js`)'],
+        ['รูปแบบสคริปต์ (Script Type)', 'Dropdown (Single / Scenario)', 'เลือกยิง API เดี่ยว (Radio) หรือยิงหลาย API เป็น Flow ต่อเนื่อง (Checkbox)'],
+        ['🔍 แกะ API จากเว็บ', 'Modal Button (Web Network Sniffer)', 'ใส่ URL เว็บเพื่อสแกนดักจับ Network API Calls และนำเข้าลิสต์ทันที'],
+        ['🧩 Chrome Extension Live Sync', 'Modal Button', 'ซิงค์ API Endpoints ที่ดักจับจาก Spectra Chrome Extension เข้าโครงการ'],
+        ['Virtual Users (VUs) / Duration / Ramp-up / Ramp-down', 'Number Inputs (≥ 0–1)', 'กำหนดจำนวนผู้ใช้จำลอง ระยะเวลายิงโหลดหลัก เวลาไต่ระดับ และเวลาลดระดับ (วินาที)'],
+        ['🎯 เกณฑ์การทดสอบผ่าน (Pass/Fail Thresholds)', 'Toggle Switch + Presets + Rules', 'เปิด/ปิดเกณฑ์ SLA เลือก Preset (Standard 90% / Strict 99% / Stress Test) หรือเพิ่ม-ลบกฎเอง'],
+        ['สร้าง K6 Script', 'Primary Button', 'สั่ง AI สร้างโค้ด k6 ตาม API, โหลด และ Threshold ที่ตั้งไว้'],
+        ['Copy / Download', 'Action Buttons', 'คัดลอกโค้ดสคริปต์ลงคลิปบอร์ด หรือดาวน์โหลดเป็นไฟล์ `.js`'],
+        ['Performance Analytic', 'Modal Button', 'เปิดโหมดให้ AI อ่านเอกสาร Requirement/UAT เพื่อออกแบบและสร้างชุดสคริปต์อัตโนมัติ'],
       ] },
-      { t: 'callout', kind: 'tip', text: 'เริ่มจาก Smoke Test (VUs น้อย) ก่อนขยับเป็น Load และ Stress เพื่อไม่ให้ระบบเป้าหมายล่มกะทันหัน' },
+
+      { t: 'h', id: 'perf-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** ไฟล์สคริปต์ k6 (`.js`) พร้อมส่วน `options.stages`, `thresholds` และ `checks` ที่พร้อมรันบน CLI (`k6 run`) หรือ CI/CD pipeline และบันทึกประวัติไว้ในแถบ Sidebar',
+        '**เชื่อมต่อเมนูถัดไป:** API ที่นำเข้าผ่าน Web Sniffer หรือ Chrome Extension สามารถนำไปสแกนช่องโหว่ต่อได้ทันทีในเมนู **QA Security (โหมดสแกนคลัง API โครงการ)**',
+      ] },
+      { t: 'callout', kind: 'tip', text: 'ควรเริ่มจาก **Smoke Test** (VUs น้อย เช่น 5–10 VUs, Duration 30 วินาที) บน Environment Staging/UAT ก่อนขยับเป็น Load หรือ Stress Test เพื่อป้องกันไม่ให้ระบบเป้าหมายล่มกะทันหัน' },
     ]
   },
 
   // ───────────────────────────── QA Security ─────────────────────────────
   {
-    id: 'qa-security', group: 'quality', title: 'QA Security', icon: '⛨', agentView: 'qa_security',
+    id: 'qa-security', group: 'quality', title: 'QA Security', icon: 'shield', agentView: 'qa_security',
+    summary: 'สแกนช่องโหว่ 5 โหมด (DAST, API, SAST, GitHub, 3-Layer AI Agent) ตาม OWASP พร้อม Auth Matrix และ ZAP',
+    tags: ['security', 'owasp', 'zap', 'dast', 'sast', 'gitleaks', 'trivy', 'nuclei', 'auth matrix', 'ดร.ภูผา'],
     blocks: [
-      { t: 'lead', text: 'ตรวจช่องโหว่ตาม OWASP Top 10 / ASVS และมาตรฐานอื่น ได้ 4 โหมด: เว็บจริง (DAST), คลัง API ของโครงการ, Source Code และ GitHub Repository พร้อมเครื่องมือ Shift-Left, Auth Matrix และ ZAP Traffic' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **QA Security Scanner — Universal Web DAST, API & Code Audit** สำหรับตรวจช่องโหว่ตามมาตรฐาน OWASP Top 10 / ASVS ครบ **5 โหมด**: สแกนเว็บไซต์จริง (Live Web & SPA), สแกนคลัง API โครงการ, สแกน Source Code / อัปโหลดไฟล์, สแกน GitHub Repository, และ **QA Security AI Agent (3-Layer)** (Shift-Left Spec, Auth Matrix สลับสิทธิ์, ZAP Traffic) พร้อมออกรายงาน Excel / HTML / SARIF และใบรับรองความปลอดภัย (PDF Certificate)' },
       { t: 'agent', view: 'qa_security' },
       { t: 'engines', items: [
-        { name: 'QA Security Agent', file: 'qa_security_agent.py', text: '3 ชั้น: Rules → Shift-Left / Auth Matrix / ZAP → Gate' },
-        { name: 'Security Scanner', file: 'security_scanner_engine.py', text: 'Web / API Collection / SAST และส่งออก Excel / HTML / SARIF / Certificate' },
-        { name: 'ZAP Engine', file: 'zap_scanner_engine.py', text: 'Allowlist, กันยิง Production และ HITL Approval' },
-        { name: 'DevSecOps Stack', file: 'devsecops_starter_stack.py', text: 'Gitleaks (Secret), Trivy (Dependency), Nuclei (Template)' },
+        { name: 'QA Security Agent (3-Layer)', file: 'qa_security_agent.py', text: '6 หมวดมาตรฐาน → Shift-Left Spec / Auth Matrix / ZAP Traffic → Quality Gate' },
+        { name: 'Security Scanner Engine', file: 'security_scanner_engine.py', text: 'Deterministic Web DAST / API / SAST + ส่งออก Excel, HTML, SARIF, PDF Certificate' },
+        { name: 'OWASP ZAP Engine', file: 'zap_scanner_engine.py', text: 'Allowlist, ระบบเตือนและกันยิง Production พร้อม HITL Approval' },
+        { name: 'DevSecOps Starter Stack', file: 'devsecops_starter_stack.py', text: 'Gitleaks (Secret), Trivy (Dependency), Nuclei (Template), OWASP ZAP' },
       ] },
-      { t: 'h', id: 'sec-scan', text: 'สแกนความปลอดภัย' },
+
+      { t: 'h', id: 'sec-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Quality & Testing → QA Security** (ดร.ภูผา ปราการนิรภัย) หรือกดปุ่ม **Security** จากการ์ด Spectra Agents Bridge ใน **QA Test Automation**',
+        '**สิทธิ์ผู้ใช้งาน (Role):** ใช้ได้ทั้ง **User** และ **Admin** ที่มีสิทธิ์เมนู `qa_security` และสิทธิ์เข้าถึงโครงการนั้น',
+        '**เงื่อนไขก่อนเริ่ม:** ได้รับอนุญาตจากเจ้าของระบบเป้าหมายก่อนสแกน (แนะนำให้ทดสอบบน Staging / UAT / Localhost ก่อนเสมอ) หากสแกนระบบหลัง Login ให้เตรียม Bearer Token, Cookie, Basic Auth หรือ API Key',
+      ] },
+      { t: 'media', src: '/docs/screenshots/qa-security.png', alt: 'หน้าจอ QA Security แสดง 5 โหมดสแกน มาตรฐาน OWASP และผลลัพธ์ช่องโหว่', caption: 'หน้าจอจริง QA Security — เลือก 5 โหมดการตรวจสอบ, มาตรฐานอ้างอิง, ตั้งค่า Authentication และแผงรายงานผลช่องโหว่', badge: 'หน้าจอจริง • QA Security' },
+
+      { t: 'h', id: 'sec-scan', text: 'ขั้นตอนที่ 1 — เลือกโหมด มาตรฐาน และตั้งค่าเป้าหมายการสแกน' },
       { t: 'steps', items: [
-        { title: 'เลือกโหมด (ด้านบน)', text: '1) สแกนเว็บไซต์จริง 2) สแกนคลัง API โครงการ 3) สแกน Source Code / อัปโหลดไฟล์ 4) สแกน GitHub Repository' },
-        { title: 'เลือกมาตรฐาน', text: '"มาตรฐานความปลอดภัยที่ใช้อ้างอิง" — **เลือกทั้งหมด** หรือ **ค่าเริ่มต้น**' },
-        { title: 'ระบุเป้าหมาย (ฝั่งซ้าย)', text: 'เว็บ: URL + "ความลึกและเอนจินการสแกน (Scan Profile)" + "หน้าสูงสุดที่ Crawl" / API: เลือก API Collection + Base URL / Code: เลือกภาษาและวางโค้ด / GitHub: URL ของ Repository (Public)' },
-        { title: 'เว็บที่ต้อง Login', text: 'กด **ตั้งค่าการยืนยันตัวตน** เลือก Bearer Token / Cookie / Basic (Username, Password) หรือ Custom Header (**+ เพิ่ม Header**)' },
-        { title: 'เริ่มสแกน', text: 'กด Enter ในช่อง URL หรือปุ่มเริ่มสแกน — ดูความคืบหน้าทีละระยะ (**หยุดการสแกน** ได้)' },
-        { title: 'อ่านผล (ฝั่งขวา)', text: 'แท็บ **ช่องโหว่ & วิธีแก้ไข**, **Security Headers & TLS**, **Attack Surface & หน้าเว็บที่สำรวจ**, **รายงานฉบับเต็ม (Markdown)**' },
-        { title: 'ส่งออก', text: '**ออกรายงาน Excel (.xlsx)**, **HTML Report**, **ส่งออกเพิ่มเติม ▾** (SARIF / JSON / Markdown), **ออกใบรับรองความปลอดภัย (PDF Certificate)**' },
+        { title: 'เลือกโหมดการตรวจสอบ (5 การ์ดด้านบน)', text: '1) **สแกนเว็บไซต์จริง (Live Web & SPA)** 2) **สแกนคลัง API โครงการ** 3) **สแกน Source Code / อัปโหลดไฟล์** 4) **สแกน GitHub Repository** 5) **QA Security AI Agent (3-Layer)**' },
+        { title: 'เลือก "มาตรฐานความปลอดภัยที่ใช้อ้างอิง (Security Standards)"', text: 'คลิก Dropdown เพื่อเลือกได้มากกว่า 1 มาตรฐานพร้อมกัน (มีปุ่ม **เลือกทั้งหมด** และ **ค่าเริ่มต้น** คือ OWASP Top 10)' },
+        { title: 'กรอกเป้าหมายฝั่งซ้ายตามโหมดที่เลือก', text: '**เว็บจริง:** กรอก URL (หรือกดทางลัด `Local Backend (:5000)`, `Local Frontend (:5173)`, `example.com`) เลือก **Scan Profile** (เช็กป้ายสถานะ `OWASP ZAP`) และ **หน้าสูงสุดที่ Crawl** (`1–15`) | **คลัง API:** เลือก API Collection + Base URL | **Source Code:** เลือกภาษาแล้วลากไฟล์มาวางหรือวางโค้ด (ลองได้ด้วย **โหลดโค้ดตัวอย่าง**) | **GitHub:** วาง Public Repo URL' },
+        { title: 'ตั้งค่า Authentication (สำหรับเว็บ/API ที่ต้อง Login)', text: 'คลิกเปิด **ตั้งค่าการยืนยันตัวตน (Authentication & Custom Headers)** เลือกรูปแบบ (`Bearer Token`, `Cookie`, `Basic Auth`, `API Key`) และเพิ่ม Header เสริมด้วย **+ เพิ่ม Header**' },
+        { title: 'เลือก AI Enrichment (ไม่บังคับ) แล้วกดเริ่มสแกน', text: 'ติ๊ก **เปิดใช้ AI Security Architect วิเคราะห์เชิงลึกเพิ่มเติม** หากต้องการคำแนะนำจาก Gemini เพิ่มเติม แล้วกดปุ่ม **เริ่มสแกน...** (กด **หยุดการสแกน (Cancel Scan)** ได้ระหว่างรัน)' },
       ] },
-      { t: 'h', id: 'sec-tools', text: 'เครื่องมือขั้นสูง' },
-      { t: 'ui', items: [
-        { b: '1. Shift-Left Spec', k: 'tab', d: 'วาง SRS / Swagger / OpenAPI ให้ AI หาจุดเสี่ยงตั้งแต่ขั้นออกแบบ (**โหลดตัวอย่าง Spec**)' },
-        { b: '2. Auth Matrix', k: 'tab', d: 'ทดสอบสิทธิ์: ใส่ Staging URL, รายการ Endpoint พร้อม Role ที่อนุญาต (หรือ **ดึงจาก API Collection**) และ Token ของ Admin / User A / User B (ตรวจ IDOR) / Token หลัง Logout' },
-        { b: '3. ZAP Traffic', k: 'tab', d: 'ดูทราฟฟิกที่ผ่าน OWASP ZAP Proxy ของ Target URL' },
-        { b: 'จำ Token ในเซสชัน / ล้าง Token', d: 'จำ Token ที่ใส่ไว้ระหว่างใช้งาน (ไม่บันทึกถาวร)' },
-        { b: 'Local Backend / Local Frontend / example.com', d: 'ทางลัดเติม URL ตัวอย่าง' },
-        { b: 'CI/CD Gate', d: 'ดูผลแบบ Gate สำหรับ Pipeline' },
-        { b: 'ประวัติการสแกน (n)', d: 'ผลสแกนเก่า — **สแกนซ้ำ** หรือ **กลับไปดูผลสแกนปัจจุบัน**' },
-        { b: 'แปลไทยทั้งหมด / ต้นฉบับ EN', d: 'แปลคำอธิบายช่องโหว่เป็นภาษาไทย' },
-        { b: 'ส่ง Issue', d: 'ส่งช่องโหว่เป็น Issue ไป Jira / GitHub / Slack / Teams' },
-        { b: 'วิธีใช้งาน (Info)', d: 'คู่มือ 4 โหมด, 4 มาตรฐาน, การสแกนหลัง Login และการออกรายงาน' },
-        { b: 'ล้างผลลัพธ์ปัจจุบัน', k: 'danger', d: 'ล้างผลบนหน้าจอ' },
+
+      { t: 'h', id: 'sec-agent', text: 'ขั้นตอนที่ 2 — ใช้งานโหมด QA Security AI Agent (3-Layer)' },
+      { t: 'steps', items: [
+        { title: '1. Shift-Left Spec', text: 'วางเอกสาร SRS, User Story หรือ Swagger/OpenAPI (หรือกด **โหลดตัวอย่าง Spec**) เพื่อวิเคราะห์จุดเสี่ยง IDOR, Parameter Tampering, Role Bypass ตั้งแต่ขั้นออกแบบ พร้อมสร้าง Security Test Cases' },
+        { title: '2. Auth Matrix', text: 'กรอก **Staging / UAT Base URL** (บล็อก Production อัตโนมัติ), ใส่รายการ Endpoint (`METHOD /path | allowed_roles` หรือกด **ดึงจาก API Collection**), กรอก Token ของ **Admin / User A / User B (IDOR Check) / Revoked Token** (กด **จำ Token ในเซสชัน** หรือ **ล้าง Token** ได้) เพื่อทดสอบการสลับสิทธิ์' },
+        { title: '3. ZAP Traffic', text: 'กรอก **Target URL ใน OWASP ZAP Proxy** ติ๊กตัวเลือก **รัน Playwright E2E วิ่งผ่าน OWASP ZAP Passive Proxy** เพื่อดัก SPA/Cookies และตรวจหา Sensitive Data Exposure' },
       ] },
-      { t: 'callout', kind: 'warn', text: 'ถ้าเป้าหมายเป็น Production ระบบจะเตือนก่อนยิง Active Scan — เลือก **สลับใช้ ZAP Baseline (ปลอดภัยกว่า)** หรือ **ยกเลิก** / ยิงจริงเฉพาะเมื่อได้รับอนุญาตแล้วเท่านั้น' },
+
+      { t: 'h', id: 'sec-results', text: 'ขั้นตอนที่ 3 — อ่านผล ส่งออกรายงาน ออกใบรับรอง และส่ง Issue' },
+      { t: 'steps', items: [
+        { title: 'อ่านคะแนน Security Posture และกรองตามความรุนแรง', text: 'ดูเกรด (`A–F`) และคะแนน `/100` พร้อมปุ่มกรอง **ทั้งหมด / Critical / High / Medium / Low / Info** และแถบเปรียบเทียบผลสแกนก่อนหน้า (Security Diff)' },
+        { title: 'สำรวจผลลัพธ์และแปลภาษา', text: 'สลับดูแท็บผลลัพธ์ (**ช่องโหว่ & วิธีแก้ไข**, **Security Headers & TLS**, **Attack Surface**, **รายงานฉบับเต็ม**) กด **แปลไทยทั้งหมด / ต้นฉบับ EN** หรือกด **ส่ง Issue** ไปยัง Jira / GitHub / Slack / Teams' },
+        { title: 'ส่งออกรายงานและออกใบรับรอง', text: 'กด **ออกรายงาน Excel (.xlsx)**, **HTML Report**, ส่งออก **SARIF / JSON / Markdown**, เปิดโค้ด Pipeline จากปุ่ม **CI/CD Gate**, หรือกด **ออกใบรับรองความปลอดภัย (Certificate)** (เมื่อผ่านเกณฑ์) เพื่อกรอกชื่อผู้ลงนามและพิมพ์ PDF Certificate' },
+        { title: 'ดูประวัติและสแกนซ้ำ', text: 'กด **ประวัติการสแกน (n)** บนแถบด้านบนเพื่อเปิดดูผลสแกนย้อนหลัง หรือกด **สแกนซ้ำ** / **สแกนเป้าหมายนี้ซ้ำอีกครั้ง (Re-scan Now)**' },
+      ] },
+
+      { t: 'h', id: 'sec-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['5 โหมดการตรวจสอบ (Live Web / API / Code / GitHub / 3-Layer AI)', 'Mode Selector Tabs', 'เปลี่ยนประเภทเป้าหมายและเอนจินการตรวจสอบความปลอดภัย'],
+        ['มาตรฐานความปลอดภัยที่ใช้อ้างอิง', 'Multi-select Dropdown', 'เลือกมาตรฐาน Compliance (OWASP Top 10 ฯลฯ) พร้อมปุ่ม เลือกทั้งหมด / ค่าเริ่มต้น'],
+        ['URL เว็บไซต์เป้าหมาย / Scan Profile / หน้าสูงสุดที่ Crawl', 'URL + Select + Number (1–15)', 'กำหนดเป้าหมาย Web DAST, ความลึก (Quick Passive / ZAP Baseline / ZAP Active / Nuclei) และจำนวนหน้า'],
+        ['ตั้งค่าการยืนยันตัวตน (Authentication & Custom Headers)', 'Accordion (Bearer / Cookie / Basic / API Key)', 'ส่ง Credential และ Custom HTTP Headers สำหรับสแกนระบบหลัง Login'],
+        ['1. Shift-Left Spec / 2. Auth Matrix / 3. ZAP Traffic', 'Sub-tabs (โหมด 3-Layer AI)', 'ตรวจ Spec ก่อนเขียนโค้ด, ทดสอบสลับสิทธิ์ 4 Role Token, และตรวจ Traffic ผ่าน ZAP Proxy'],
+        ['เปิดใช้ AI Security Architect วิเคราะห์เชิงลึกเพิ่มเติม', 'Checkbox Toggle (Optional)', 'เสริมคำแนะนำจาก Gemini บนผลสแกน Deterministic 100%'],
+        ['เริ่มสแกน... / หยุดการสแกน (Cancel Scan)', 'Primary / Cancel Buttons', 'เริ่มหรือยกเลิกการสแกน พร้อมแสดงระยะการทำงานแบบ Real-time'],
+        ['Severity Filter Pills (Critical–Info)', 'Filter Chips', 'กรองรายการช่องโหว่ตามระดับความรุนแรง'],
+        ['ออกรายงาน Excel (.xlsx) / HTML Report / SARIF / CI/CD Gate', 'Export & Modal Buttons', 'ส่งออกรายงานหลายรูปแบบ และคัดลอกสคริปต์ GitHub Actions / GitLab CI Gate'],
+        ['ออกใบรับรองความปลอดภัย (Certificate)', 'Modal Button', 'กรอก Signatory, Title, Organization เพื่อออก PDF Security Verification Certificate'],
+        ['ประวัติการสแกน (n) / ล้างผลลัพธ์ปัจจุบัน / วิธีใช้งาน (Info)', 'Top Bar Controls', 'เปิดดูประวัติสแกนย้อนหลัง, ล้างหน้าจอผลลัพธ์, หรือเปิดคู่มือย่อในหน้า'],
+      ] },
+
+      { t: 'h', id: 'sec-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** คะแนน Security Posture (เกรด A–F), รายการช่องโหว่พร้อมแนวทางแก้ไข, ไฟล์ Excel / HTML / SARIF, และใบรับรอง PDF Certificate',
+        '**เชื่อมต่อเมนูถัดไป:** คะแนน Security Posture และ Blockers จะถูกส่งไปคำนวณอัตโนมัติในหน้า **Release & Ops Hub (แท็บ Release Go / No-Go และ Traceability Matrix)**',
+      ] },
+      { t: 'callout', kind: 'warn', text: 'หากระบบตรวจพบว่าเป้าหมายเป็นโดเมน **Production (PRD)** ระบบจะแสดงแถบเตือนความเสี่ยงสูง — สำหรับระบบใช้งานจริงควรเลือก **สลับใช้ ZAP Baseline (ปลอดภัยกว่า)** หรือ **Quick Passive** และใช้ **ยืนยันยิง Active Scan** เฉพาะเมื่อได้รับอนุญาตเป็นลายลักษณ์อักษรแล้วเท่านั้น' },
     ]
   },
 
   // ───────────────────────────── Release & Ops Hub ─────────────────────────────
   {
-    id: 'release-hub', group: 'quality', title: 'Release & Ops Hub', icon: '⛳',
+    id: 'release-hub', group: 'quality', title: 'Release & Ops Hub', icon: 'check-circle',
+    summary: 'ตัดสินใจ Go / No-Go, Traceability & Impact, ซิงค์ Issue (Jira/GitHub/Slack/Teams) และ AI Observability',
+    tags: ['release', 'go no-go', 'sign-off', 'traceability', 'impact', 'jira', 'slack', 'teams', 'observability'],
     blocks: [
-      { t: 'lead', text: 'รวมผลจากทุกเมนูเพื่อตัดสินใจ Go / No-Go ก่อนปล่อยระบบ ติดตาม Traceability ส่ง Issue และดูต้นทุน AI' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **Release Readiness & Platform Ops Hub** ศูนย์รวมข้อมูลจากทุกเมนูเพื่อประเมินความพร้อม **Go / No-Go** ก่อนปล่อยระบบขึ้น Production ออกเอกสาร **Release Sign-Off (HTML/PDF)** วิเคราะห์ผลกระทบเมื่อมีการแก้ Requirement (Change Impact) ส่ง Issue เข้า Jira / GitHub / Slack / Teams ในคลิกเดียว และติดตามงบประมาณ AI พร้อม Smart Model Router' },
       { t: 'engines', items: [
-        { name: 'Platform Intelligence', file: 'platform_intelligence.py', text: 'Go/No-Go Engine, Traceability, Change Impact และ Issue Sync' },
+        { name: 'Platform Intelligence', file: 'platform_intelligence.py', text: 'Go/No-Go Readiness Engine, Requirement Traceability Matrix, Change Impact, Issue Sync และ Model Router' },
       ] },
+
+      { t: 'h', id: 'rh-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Quality & Testing → Release & Ops Hub**',
+        '**สิทธิ์ผู้ใช้งาน (Role):** เข้าใช้งานได้ทั้ง **Admin** และ **User** ที่มีสิทธิ์เข้าถึงอย่างน้อย 1 เมนูในระบบ',
+        '**เงื่อนไขก่อนเริ่ม:** เลือกโครงการที่ต้องการในแถบ Sidebar — ยิ่งโครงการมีผลตรวจจาก **QA Consult**, **API Collections**, **QA Security** และ Structured Requirements ครบถ้วน คะแนน Readiness และ Traceability Matrix ยิ่งแม่นยำ',
+      ] },
+      { t: 'media', src: '/docs/screenshots/release-hub.png', alt: 'หน้าจอ Release & Ops Hub แสดงคะแนน Go/No-Go และ 4 แท็บหลัก', caption: 'หน้าจอจริง Release & Ops Hub — แบนเนอร์ตัดสินใจ Go/No-Go, การ์ด KPI 3 แกน และ 4 แท็บจัดการ Release Ops', badge: 'หน้าจอจริง • Release & Ops Hub' },
+
+      { t: 'h', id: 'rh-tabs', text: 'ขั้นตอนการใช้งานครบทั้ง 4 แท็บ' },
       { t: 'steps', items: [
-        { title: 'แท็บ 1. Release Go / No-Go', text: 'คะแนนความพร้อมจากผลตรวจเอกสาร ผลรัน Automation และ Security — กด **ดาวน์โหลด Release Sign-Off (HTML/PDF)** เพื่อลงนาม' },
-        { title: 'แท็บ 2. Traceability & Impact', text: '"Requirement Traceability Matrix" (Req ID → API ที่เกี่ยวข้อง → Security Findings → สถานะ) และ "Requirement Change Impact Analysis": พิมพ์การเปลี่ยนแปลง เช่น "เพิ่มการอัปโหลดสลิป" เพื่อดูหน้าจอ / API / Test Case ที่กระทบ' },
-        { title: 'แท็บ 3. Issue Tracker Sync', text: 'เลือก "ปลายทาง (Provider)" Jira / GitHub / Slack / Teams, "ความรุนแรง", "หัวข้อ Issue", "ตำแหน่งเป้าหมาย", "รายละเอียด", "แนวทางแก้ไข" → **Preview Payload** → **ส่งเข้า …**' },
-        { title: 'แท็บ 4. AI Observability & Jobs', text: 'ดูงานเบื้องหลังและต้นทุน AI — "Smart Model Router" ใส่จำนวนตัวอักษร Input แล้วกด **คำนวณโมเดล** เพื่อดูโมเดลที่คุ้มที่สุด' },
+        { title: 'แท็บ 1 — 1. Release Go / No-Go', text: 'ตรวจสอบแบนเนอร์ตัดสินใจ (**GO / CONDITIONAL / NO-GO**), คะแนน **Readiness Score (/100)**, เหตุผลประกอบ และ KPI 3 แกน (**Security Posture**, **API Collection Coverage**, **QA Artifacts & Reqs**) จากนั้นกดปุ่ม **ดาวน์โหลด Release Sign-Off (HTML/PDF)** มุมขวาบนเพื่อใช้ลงนามปล่อยระบบ' },
+        { title: 'แท็บ 2 — 2. Traceability & Impact', text: 'ในส่วน **Requirement Change Impact Analysis** พิมพ์การเปลี่ยนแปลงที่ต้องการ เช่น `แก้ไขระบบ Login / เพิ่มการอัปโหลดสลิป` แล้วกด **วิเคราะห์ผลกระทบ** เพื่อดู Requirement ที่กระทบและชุด Security & Regression ที่ต้องรันซ้ำ — ด้านล่างแสดงตาราง **Requirement Traceability Matrix** (`Req ID → Title → Linked APIs → Security Findings → Status`)' },
+        { title: 'แท็บ 3 — 3. Issue Tracker Sync', text: 'เลือก **ปลายทาง (Provider)** (`GitHub Issues`, `Jira (Bug Ticket)`, `Slack Webhook`, `Microsoft Teams Webhook`), เลือก **ความรุนแรง (Severity)**, กรอก **หัวข้อ Issue**, **ตำแหน่งเป้าหมาย (URL / Endpoint)**, **รายละเอียด**, และ **แนวทางแก้ไข (Remediation)** → กด **Preview Payload** เพื่อตรวจโครงสร้างข้อมูลก่อน แล้วกด **ส่งเข้า [PROVIDER]**' },
+        { title: 'แท็บ 4 — 4. AI Observability & Jobs', text: 'ตรวจสอบ **AI Acceptance Rate**, **Monthly AI Budget (฿)** และ **Background Job Queue** (`Running / Queued / Done`) — ใช้เครื่องมือ **Smart Model Router** เลือกประเภทงาน (`แปลภาษา`, `งาน QA ทั่วไป`, `Business Logic / Security`, `Deep SAST`) ใส่จำนวนตัวอักษร Input แล้วกด **คำนวณโมเดล** เพื่อดูโมเดลที่คุ้มค่าที่สุด' },
       ] },
-      { t: 'ui', items: [
-        { b: 'รีเฟรชข้อมูล', d: 'โหลดข้อมูลทุกแท็บใหม่' },
-        { b: 'ดาวน์โหลด Release Sign-Off', d: 'เอกสารสรุปการตัดสินใจปล่อยระบบ' },
-        { b: 'Preview Payload', d: 'ดูข้อมูลที่จะส่งก่อนส่ง Issue จริง' },
-        { b: 'ส่งเข้า <Provider>', d: 'ส่ง Issue' },
-        { b: 'คำนวณโมเดล', d: 'แนะนำโมเดล AI ตามขนาดงาน' },
+
+      { t: 'h', id: 'rh-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['รีเฟรชข้อมูล', 'Header Outline Button', 'โหลดข้อมูล Readiness, Traceability และ Observability ใหม่พร้อมกันทุกแท็บ'],
+        ['ดาวน์โหลด Release Sign-Off (HTML/PDF)', 'Header Primary Button', 'ส่งออกเอกสารสรุปผล Go/No-Go พร้อมคะแนนและหลักฐานสำหรับลงนามปล่อยระบบ'],
+        ['1. Release Go / No-Go | 2. Traceability & Impact | 3. Issue Tracker Sync | 4. AI Observability & Jobs', 'Main Tabs', 'สลับระหว่าง 4 โมดูลหลักของ Release & Ops Hub'],
+        ['ช่องพิมพ์การเปลี่ยนแปลง + วิเคราะห์ผลกระทบ', 'Text Input + Primary Button (แท็บ 2)', 'วิเคราะห์ว่า Change Request กระทบ Requirement ใดและต้องรัน Security Check ชุดไหนซ้ำ'],
+        ['ปลายทาง (Provider) / ความรุนแรง (Severity)', 'Dropdowns (แท็บ 3)', 'เลือก GitHub / Jira / Slack / MS Teams และระดับ Critical / High / Medium / Low'],
+        ['หัวข้อ Issue / ตำแหน่งเป้าหมาย / รายละเอียด / แนวทางแก้ไข', 'Text Inputs & Textareas (แท็บ 3)', 'กรอกรายละเอียด Defect หรือช่องโหว่ที่จะส่งไปยัง Issue Tracker'],
+        ['Preview Payload / ส่งเข้า <Provider>', 'Outline & Primary Buttons (แท็บ 3)', 'ดูตัวอย่าง JSON Payload (ใช้งานได้แม้ยังไม่ตั้ง Token ใน `.env`) หรือยิงส่งเข้าปลายทางจริง'],
+        ['Smart Model Router (ประเภทงาน + Input chars + คำนวณโมเดล)', 'Select + Number + Button (แท็บ 4)', 'คำนวณโมเดล AI ที่เหมาะสม, Tier และ % การประหยัดต้นทุน Token'],
       ] },
+
+      { t: 'h', id: 'rh-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** เอกสาร **Release Sign-Off (HTML/PDF)**, รายการผลกระทบจากการแก้ Requirement, Ticket/Alert บน Jira/GitHub/Slack/Teams และรายงานงบประมาณ AI รายเดือน',
+        '**เชื่อมต่อเมนูถัดไป:** หากผลเป็น **NO-GO** หรือพบ Security Blockers ให้กลับไปแก้ที่ **QA Security** / **QA Consult** / **QA Test Automation** แล้วกด **รีเฟรชข้อมูล** เพื่อประเมินใหม่',
+      ] },
+      { t: 'callout', kind: 'info', text: 'หากยังไม่ได้ตั้งค่า Webhook หรือ Token ของ Jira / GitHub / Slack / MS Teams ในไฟล์ `.env` ระบบยังคงอนุญาตให้กด **Preview Payload** เพื่อคัดลอกข้อความที่จัดรูปแบบแล้วไปวางแจ้งทีมพัฒนาได้ทันที' },
     ]
   },
 
   // ───────────────────────────── QA Research ─────────────────────────────
   {
-    id: 'qa-research', group: 'quality', title: 'QA Research', icon: '⌕', agentView: 'qa_research',
+    id: 'qa-research', group: 'quality', title: 'QA Research', icon: 'search', agentView: 'qa_research',
+    summary: 'ถาม-ตอบเชิงลึกจากเอกสารและผล Cross-Agent พร้อม 5 Research Lens และแหล่งอ้างอิง',
+    tags: ['research', 'lens', 'deep research', 'gap audit', 'change impact', 'voice', 'ดร.เมธาวี'],
     blocks: [
-      { t: 'lead', text: 'ถาม-ตอบเชิงลึกจากเอกสาร Requirement และผลงานของทุก Agent ในโครงการ พร้อมแหล่งอ้างอิงที่คลิกดูต้นฉบับได้ ถามด้วยเสียงได้' },
+      { t: 'lead', text: 'คู่มือการใช้งาน **QA Research** ห้องค้นคว้าและถาม-ตอบเชิงลึกจากเอกสาร Knowledge Base, Requirements, ผลตรวจ QA Consult, System Diagram และ Test Case ทั้งหมดของโครงการ มาพร้อม **5 โหมดการวิเคราะห์ (Research Lens)** แหล่งอ้างอิงที่คลิกตรวจสอบต้นฉบับได้ การป้อนคำถามด้วยเสียง (ไทย/อังกฤษ) และการส่งต่อคำตอบไปยังเมนูสร้างเอกสารหรือ Automation ได้ในคลิกเดียว' },
       { t: 'agent', view: 'qa_research' },
-      { t: 'table', head: ['Research Lens', 'ใช้เมื่อ'], rows: [
-        ['Deep QA Research', 'สังเคราะห์ข้อมูลจากเอกสารทุกแหล่งและ Cross-Agent พร้อมแหล่งอ้างอิง'],
-        ['Gap & Risk Audit', 'เปรียบเทียบ Requirement, Test Case และผล QA Consult หาจุดขัดแย้ง'],
-        ['Test Scenarios', 'สร้าง Positive / Negative / Boundary Test Cases จาก Business Rules'],
-        ['Change Impact', 'ประเมินผลกระทบต่อหน้าจอ, API และ Test Case เมื่อมีการแก้ไข'],
-        ['Quick Lookup', 'คำตอบสั้นเป็นตารางหรือรายการ พร้อมชื่อเอกสารอ้างอิง'],
+
+      { t: 'h', id: 'res-entry', text: 'ทางเข้าเมนู & เงื่อนไขก่อนเริ่ม' },
+      { t: 'list', items: [
+        '**ทางเข้า:** แถบเมนูซ้ายหมวด **Quality & Testing → QA Research** (ดร.เมธาวี วิจัยพัฒน์)',
+        '**สิทธิ์ผู้ใช้งาน (Role):** ใช้ได้ทั้ง **User** และ **Admin** ที่มีสิทธิ์เมนู `qa_research` และสิทธิ์เข้าถึงโครงการนั้น',
+        '**เงื่อนไขก่อนเริ่ม:** เลือกโครงการที่มีเอกสารใน **Knowledge Base** อย่างน้อย 1 ไฟล์ (หากยังไม่มี ระบบจะแสดงหน้าจอแนะนำพร้อมปุ่มลัด **ไปอัปโหลดเอกสารที่ Knowledge Base**)',
       ] },
+      { t: 'media', src: '/docs/screenshots/qa-research.png', alt: 'หน้าจอ QA Research แสดงแถบ 5 Research Lens ดัชนีฐานความรู้ และพื้นที่ถาม-ตอบ', caption: 'หน้าจอจริง QA Research — แถบเครื่องมือซ้าย (5 Research Lens, ดัชนีฐานความรู้, ขอบเขตเอกสาร) และพื้นที่สนทนาพร้อมปุ่มส่งต่อ', badge: 'หน้าจอจริง • QA Research' },
+
+      { t: 'h', id: 'res-lenses', text: 'เลือกโหมดการวิเคราะห์ (5 Research Lens)' },
+      { t: 'table', head: ['Research Lens', 'ใช้เมื่อ', 'ผลลัพธ์ที่ได้'], rows: [
+        ['Deep QA Research', 'ต้องการสังเคราะห์คำตอบเชิงลึกจากเอกสารทุกแหล่งและผล Cross-Agent', 'คำตอบแบบมีโครงสร้างครบถ้วนพร้อมแหล่งอ้างอิงทุกไฟล์'],
+        ['Gap & Risk Audit', 'เปรียบเทียบ Requirement, Test Case และผล QA Consult เพื่อหาช่องโหว่', 'รายการจุดขัดแย้ง ความเสี่ยง และสิ่งที่ตกหล่น'],
+        ['Test Scenarios', 'ต้องการระดมสมองสร้างกรณีทดสอบจาก Business Rules', 'ชุด Positive / Negative / Boundary Test Scenarios'],
+        ['Change Impact', 'มี Change Request และต้องการประเมินผลกระทบก่อนลงมือแก้', 'รายการหน้าจอ, API, เอกสาร และ Test Case ที่ต้องกระทบและต้อง Regression'],
+        ['Quick Lookup', 'ต้องการคำตอบสั้น กระชับ ตรงประเด็น', 'คำตอบรูปแบบตารางหรือรายการสั้นพร้อมชื่อเอกสารอ้างอิง'],
+      ] },
+
+      { t: 'h', id: 'res-steps', text: 'ขั้นตอนการค้นคว้าและการนำคำตอบไปใช้งานต่อ' },
       { t: 'steps', items: [
-        { title: 'ตรวจดัชนี', text: 'แถบ "ดัชนีฐานความรู้" แสดงจำนวนเอกสาร · Reqs · Audits — กด **อัปเดตดัชนีเอกสาร** หลังเพิ่มเอกสารใหม่' },
-        { title: 'เลือก Lens', text: 'เลือกโหมดให้ตรงกับงาน' },
-        { title: 'จำกัดเอกสาร (ทางเลือก)', text: 'กด **ดูทั้งหมด** แล้วติ๊กเอกสาร (**เลือกทั้งหมด** / **ล้าง**) หรือกด **จำกัดการค้นหาเฉพาะไฟล์นี้** จากแหล่งอ้างอิง' },
-        { title: 'ถามคำถาม', text: 'พิมพ์ หรือกด 🎤 **ป้อนคำถามด้วยเสียง** (สลับภาษาไทย / อังกฤษได้) แล้วกด **ค้นคว้า**' },
-        { title: 'ใช้คำตอบต่อ', text: '**ส่งไปสร้างเอกสาร** (QA Doc Creation), **ส่งต่อไปวางแผน Automate** (QA Test Automation), **เปิดผัง QA Diagram**, **เปิดผลตรวจ QA Consult**, **คัดลอก**' },
-        { title: 'ส่งออก', text: 'กด **ส่งออก .md** เพื่อเก็บบทสนทนา' },
+        { title: 'ตรวจและอัปเดตดัชนีฐานความรู้ (แถบซ้าย)', text: 'ดูสรุป **ดัชนีฐานความรู้** (`เอกสาร · Reqs · Audits`) กด **ดูทั้งหมด** เพื่อขยายดูรายละเอียดครบ 6 แหล่ง (Knowledge Base, Requirements, QA Documents, Consult Audits, System Diagram, Test Cases) และกดไอคอนรีเฟรช **อัปเดตดัชนีเอกสาร** หลังอัปโหลดไฟล์ใหม่' },
+        { title: 'เลือก Lens และจำกัดขอบเขตเอกสาร (ไม่บังคับ)', text: 'คลิกเลือก 1 ใน 5 โหมดใน **โหมดการวิเคราะห์ (Lens)** — หากต้องการค้นหาเฉพาะบางไฟล์ ให้ติ๊กไฟล์ในส่วน **ขอบเขตเอกสาร** (ใช้ช่อง **กรองชื่อเอกสาร...** หรือปุ่ม **เลือกทั้งหมด / ล้าง** ได้)' },
+        { title: 'ถามคำถาม (พิมพ์หรือใช้เสียง)', text: 'คลิกคำถามแนะนำบนหน้าจอ หรือพิมพ์คำถามในช่องด้านล่าง (กด `Shift+Enter` เพื่อขึ้นบรรทัดใหม่) หรือกดปุ่มไมโครโฟน **ป้อนคำถามด้วยเสียง** (สลับภาษาด้วยปุ่ม **TH / EN**) แล้วกด **ค้นคว้า** (กด **หยุด** ได้ขณะกำลังสตรีมคำตอบ)' },
+        { title: 'ตรวจสอบแหล่งอ้างอิง (Grounded Sources)', text: 'ใต้คำตอบแต่ละข้อจะมีแถบ **แหล่งอ้างอิง (n แหล่ง · m ส่วนข้อความ)** คลิกป้ายชื่อแหล่งอ้างอิงเพื่อเปิด Popover แล้วเลือก **จำกัดการค้นหาเฉพาะไฟล์นี้**, **เปิดผัง QA Diagram**, หรือ **เปิดผลตรวจ QA Consult**' },
+        { title: 'นำคำตอบไปใช้ต่อและส่งออก', text: 'ใต้คำตอบมีปุ่มลัด **คัดลอก**, **ส่งไปสร้างเอกสาร** (เปิด QA Document Creation พร้อมข้อมูล), และ **ส่งต่อไปวางแผน Automate** (เปิด QA Test Automation) — หรือกด **ส่งออก .md** ที่มุมซ้ายล่างเพื่อบันทึกบทสนทนาทั้งหมดเป็นไฟล์ Markdown' },
       ] },
-      { t: 'ui', items: [
-        { b: 'อัปเดตดัชนีเอกสาร', d: 'สร้างดัชนีค้นหาใหม่' },
-        { b: 'หยุด', d: 'หยุดคำตอบที่กำลังสร้าง' },
-        { b: 'ลองส่งคำถามนี้อีกครั้ง', d: 'ถามซ้ำเมื่อผิดพลาด' },
-        { b: 'กู้คืนประวัติที่ล้างไป', d: 'นำบทสนทนาที่ล้างกลับมา' },
-        { b: 'ไปอัปโหลดเอกสารที่ Knowledge Base', d: 'เมื่อโครงการยังไม่มีเอกสาร' },
+
+      { t: 'h', id: 'res-fields', text: 'คู่มืออธิบายทุก Field / ปุ่ม / ตัวเลือก' },
+      { t: 'table', head: ['Field / ปุ่ม / แถบเครื่องมือ', 'ประเภท / ค่าที่รับ', 'หน้าที่และผลลัพธ์'], rows: [
+        ['เปลี่ยนโครงการ (มุมซ้ายบน)', 'Navigation Button', 'ย้อนกลับไปหน้าเลือกโครงการเพื่อสลับโครงการค้นคว้า'],
+        ['ซ่อน/แสดงแถบเครื่องมือซ้าย', 'Sidebar Toggle Icon', 'พับหรือกาง Inspector Rail เพื่อเพิ่มพื้นที่อ่านคำตอบ'],
+        ['โหมดการวิเคราะห์ (Lens)', 'Radio Group (5 โหมด)', 'กำหนดกรอบการวิเคราะห์และรูปแบบคำตอบของ AI'],
+        ['ดัชนีฐานความรู้ + อัปเดตดัชนีเอกสาร', 'Collapsible Ledger + Refresh', 'ตรวจสอบจำนวนข้อมูลที่ถูก Index ทั้ง 6 แหล่ง และซิงค์ดัชนีใหม่'],
+        ['ขอบเขตเอกสาร + กรองชื่อเอกสาร...', 'Checkbox List + Search + เลือกทั้งหมด/ล้าง', 'จำกัดการค้นหาเฉพาะไฟล์ที่ติ๊ก (ผล QA Consult และ Diagram ยังคงเชื่อมประกอบ)'],
+        ['ช่องพิมพ์คำถาม (Composer)', 'Auto-resize Textarea', 'พิมพ์คำถามวิจัย (`Enter` ส่ง, `Shift+Enter` ขึ้นบรรทัดใหม่) พิมพ์ร่างคำถามถัดไประหว่างสตรีมได้'],
+        ['TH / EN + 🎤 ป้อนคำถามด้วยเสียง', 'Voice Controls', 'สลับภาษาการรับเสียง (ไทย/อังกฤษ) และสั่งพิมพ์ด้วยเสียงผ่าน Web Speech API'],
+        ['ค้นคว้า / หยุด / ลองส่งคำถามนี้อีกครั้ง', 'Submit & Recovery Buttons', 'ส่งคำถาม, หยุดการสตรีมคำตอบกลางคัน, หรือส่งซ้ำเมื่อเกิดข้อผิดพลาด'],
+        ['คัดลอก / ส่งไปสร้างเอกสาร / ส่งต่อไปวางแผน Automate', 'Answer Action Row', 'คัดลอกคำตอบ หรือส่งต่อบริบทไปสร้างเอกสาร / วางแผน Automate ข้ามเมนูทันที'],
+        ['ส่งออก .md / ล้างประวัติ / กู้คืนประวัติที่ล้างไป', 'Session Footer & Undo Bar', 'ดาวน์โหลดบทสนทนาเป็นไฟล์ `.md`, ล้างประวัติแชท (กดยืนยัน 2 ครั้ง) และกดกู้คืนได้ทันทีหากเผลอล้าง'],
       ] },
-      { t: 'callout', kind: 'tip', text: 'ใช้ Lens "Change Impact" ทุกครั้งที่มี Change Request เพื่อดูว่าต้องแก้เอกสารหรือ Regression Test จุดใดบ้าง' },
+
+      { t: 'h', id: 'res-next', text: 'ผลลัพธ์ การเชื่อมต่อไปเมนูถัดไป และข้อควรระวัง' },
+      { t: 'list', items: [
+        '**ผลลัพธ์:** บทวิเคราะห์เชิงลึกพร้อมแหล่งอ้างอิงที่ตรวจสอบย้อนกลับได้ และไฟล์บันทึกการค้นคว้า `.md`',
+        '**เชื่อมต่อเมนูถัดไป:** กด **ส่งไปสร้างเอกสาร** เพื่อนำผลการวิเคราะห์ไปสร้าง SRS/Test Case ใน **QA Document Creation** หรือกด **ส่งต่อไปวางแผน Automate** เพื่อส่งต่อไป **QA Test Automation**',
+      ] },
+      { t: 'callout', kind: 'tip', text: 'ใช้ Lens **Change Impact** ทุกครั้งที่มี Change Request เพื่อดูทันทีว่าต้องแก้เอกสารหน้าไหน และต้อง Regression Test จุดใดบ้างก่อนเริ่มลงมือแก้ไข' },
     ]
   },
 ];
