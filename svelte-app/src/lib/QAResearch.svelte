@@ -819,7 +819,7 @@
         abortController.abort();
         toast("การเชื่อมต่อใช้เวลานานเกินไป กรุณาลองส่งคำถามใหม่อีกครั้ง", "warning");
       }
-    }, 90000);
+    }, 180000);   // the first question after a backend start may still be loading the search model
 
     try {
       // Exclude any error entries from conversation history sent to LLM
@@ -1332,8 +1332,8 @@
                   <article class="brief-entry" class:error-entry={msg.isError}>
                     <div class="brief-header">
                       <div class="brief-identity">
-                        <span class="brief-mark" aria-hidden="true">S</span>
-                        <span class="brief-author">Spectra Research</span>
+                        <img class="brief-mark" src={qaAgent.portraitUrl} alt="" aria-hidden="true" />
+                        <span class="brief-author">{qaAgent.doctorName}</span>
                         <span class="brief-mode-tag">{getModeLabel(msg.mode)}</span>
                         {#if msg.isStreaming}
                           <span class="streaming-badge">กำลังสืบค้น...</span>
@@ -1475,8 +1475,8 @@
                 <article class="brief-entry loading" transition:fade={{ duration: 140 }}>
                   <div class="brief-header">
                     <div class="brief-identity">
-                      <span class="brief-mark" aria-hidden="true">S</span>
-                      <span class="brief-author">Spectra Research</span>
+                      <img class="brief-mark" src={qaAgent.portraitUrl} alt="" aria-hidden="true" />
+                      <span class="brief-author">{qaAgent.doctorName}</span>
                       <span class="brief-mode-tag">{activeModeObj.label}</span>
                     </div>
                   </div>
@@ -2408,17 +2408,14 @@
   }
 
   .brief-mark {
-    width: 24px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     border-radius: 8px;
+    object-fit: cover;
+    object-position: top;
+    border: 1px solid rgba(168, 85, 247, 0.45);
     background: linear-gradient(135deg, #6366f1, #a855f7);
-    color: #ffffff;
-    font-family: var(--font-en, "Outfit", sans-serif);
-    font-size: 12px;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    flex-shrink: 0;
   }
 
   .brief-author {

@@ -193,6 +193,10 @@ def _load_research_card_context(project_id, card_ids, include_all_cards, query="
         if conn: conn.close()
 
 
+# Characters of project context the research prompt holds (orchestrator.agents.QAResearchAgent)
+RESEARCH_CONTEXT_CHARS = 100000
+
+
 @bp.route('/api/research/chat', methods=['POST'])
 def research_chat():
     logger.info("Received request at /api/research/chat. Processing...")
@@ -214,17 +218,25 @@ def research_chat():
         logger.info(f"Querying comprehensive knowledge base for project {project_id} (mode={research_mode}, scoped_docs={len(doc_ids)})...")
         import db_ingestion
         import base64
+        # Cards first: the knowledge base gets what is left of the prompt, most relevant sections first
+        card_ctx = _load_research_card_context(project_id, card_ids, include_all_cards, message) or {}
+        kb_budget = max(30000, RESEARCH_CONTEXT_CHARS - len(card_ctx.get('context_str') or '') - 1000)
         ctx_data = db_ingestion.retrieve_comprehensive_qa_context(
-            project_id, message, history=history, doc_ids=doc_ids if doc_ids else None
+            project_id, message, history=history, doc_ids=doc_ids if doc_ids else None, budget=kb_budget
         )
         
         context_str = ctx_data.get('context_str', '')
         project_name = ctx_data.get('project_name', '')
         project_code = ctx_data.get('project_code', '')
 
-        card_ctx = _load_research_card_context(project_id, card_ids, include_all_cards, message) or {}
         if card_ctx.get('context_str'):
             context_str = f"{card_ctx['context_str']}\n\n{context_str}" if context_str else card_ctx['context_str']
+
+        # Container numbers in the question: the computed check digit goes first, as a fact the AI cannot compute
+        from container_check import context_section as _container_section
+        container_ctx = _container_section(message)
+        if container_ctx:
+            context_str = f"{container_ctx}\n\n{context_str}" if context_str else container_ctx
 
         logger.info(
             f"Assembled comprehensive QA context ({len(context_str)} chars, {ctx_data.get('docs_count', 0)} docs, "

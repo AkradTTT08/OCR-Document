@@ -144,6 +144,28 @@ elif os.environ.get('SPECTRA_SKIP_STARTUP_DDL', 'false').strip().lower() not in 
 app = create_app()
 
 
+def _preload_embedding_model():
+    """Load the search model now, not on the first QA Research question (40-100 s cold, past the page's wait)."""
+    try:
+        import db_ingestion
+        db_ingestion.get_model()
+        logger.info("Embedding model preloaded for QA Research / knowledge search")
+    except Exception as e:
+        logger.warning("Embedding model preload failed (it loads on first use instead): %s", e)
+
+
+def _serving():
+    """True when this process serves requests (python app.py or gunicorn), not when tests import the app."""
+    import sys
+    argv0 = os.path.basename(sys.argv[0] or "").lower()
+    return __name__ == '__main__' or 'gunicorn' in argv0 or 'gunicorn' in os.environ.get('SERVER_SOFTWARE', '').lower()
+
+
+if _serving() and os.environ.get('SPECTRA_PRELOAD_EMBEDDINGS', 'true').strip().lower() in ('1', 'true', 'yes'):
+    import threading as _preload_threading
+    _preload_threading.Thread(target=_preload_embedding_model, name='spectra-embed-preload', daemon=True).start()
+
+
 def _run_main_db_inits():
     """Initialize required DB tables without blocking Flask socket binding."""
     logger.info("กำลังเริ่มต้นตาราง DB ที่จำเป็น...")

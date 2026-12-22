@@ -1,4 +1,6 @@
 import os
+import re
+import threading
 import hashlib
 import psycopg2
 import logging
@@ -14,9 +16,16 @@ load_dotenv()
 MODEL_NAME = "paraphrase-multilingual-MiniLM-L12-v2"
 model = None
 
+_MODEL_LOCK = threading.Lock()
+
+
 def get_model():
     global model
-    if model is None:
+    if model is not None:
+        return model
+    with _MODEL_LOCK:   # the startup preload and a first question must not load it twice
+        if model is not None:
+            return model
         try:
             from sentence_transformers import SentenceTransformer
             logger.info(f"Loading embedding model: {MODEL_NAME}")
@@ -1082,7 +1091,97 @@ def reindex_project_documents(project_id: str):
         if conn: conn.close()
 
 
-def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list = None, doc_ids: list = None) -> dict:
+# --- QA Research context budget ---------------------------------------------------------------
+# The research prompt holds a fixed number of characters. Without a budget the context was built in a
+# fixed order (all requirements first) and cut at the end, so the excerpts that matched the question,
+# the QA Consult findings and the test cases never reached the model.
+_CONTEXT_ORDER = ("meta", "catalog", "memory", "excerpts", "reqs", "fulldocs", "audits", "testcases",
+                  "diagram", "generated", "overviews")
+_WORD_RE = re.compile(r'[A-Za-z0-9_\-\/\.]{3,}|[\u0E00-\u0E7F]{3,}')
+_REQ_CODE_RE = re.compile(r'\b[A-Z]{2,5}(?:-[A-Z0-9]{1,6})+\b')
+
+
+def _req_text(req: dict) -> str:
+    return " ".join(str(req.get(k) or "") for k in ("code", "title", "description", "steps", "expected"))
+
+
+def _req_full_lines(req: dict) -> str:
+    lines = [f"• **[{req.get('code') or 'REQ'}] {req.get('title') or 'Requirement'}**"]
+    if req.get('description'):
+        lines.append(f"  Description: {req['description']}")
+    if req.get('steps'):
+        lines.append(f"  Steps: {req['steps']}")
+    if req.get('expected'):
+        lines.append(f"  Expected Results: {req['expected']}")
+    return "\n".join(lines)
+
+
+def rank_requirements(reqs: list, query: str, excerpts_text: str = "") -> list:
+    """Requirements most related to the question first: words of the question found in the requirement,
+    and requirement codes named in the question or in the matching excerpts. Ties keep document order."""
+    words = {w.lower() for w in _WORD_RE.findall(query or "")}
+    named = set(_REQ_CODE_RE.findall(query or "")) | set(_REQ_CODE_RE.findall(excerpts_text or ""))
+    scored = []
+    for i, r in enumerate(reqs or []):
+        text = _req_text(r).lower()
+        score = sum(1 for w in words if w in text)
+        if str(r.get("code") or "") in named:
+            score += 5
+        scored.append((-score, i, r))
+    scored.sort(key=lambda t: (t[0], t[1]))
+    return [r for _, _, r in scored]
+
+
+def requirements_section(reqs: list, query: str, max_chars: int, excerpts_text: str = "") -> str:
+    """Every requirement is listed; the most relevant in full until max_chars, the rest by code and title."""
+    if not reqs:
+        return ""
+    ranked = rank_requirements(reqs, query, excerpts_text)
+    head = f"### [STRUCTURED REQUIREMENTS ({len(reqs)} items)]"
+    short = {id(r): f"• [{r.get('code') or 'REQ'}] {r.get('title') or 'Requirement'}" for r in reqs}
+    short_total = sum(len(v) + 1 for v in short.values())
+    full, used = [], len(head) + short_total + 200
+    for r in ranked:
+        block = _req_full_lines(r)
+        extra = len(block) + 1 - (len(short[id(r)]) + 1)
+        if used + extra > max_chars:
+            break
+        full.append(r)
+        used += extra
+    full_ids = {id(r) for r in full}
+    out = [head]
+    if full:
+        out.append("(ข้อกำหนดที่เกี่ยวข้องกับคำถามมากที่สุด — รายละเอียดเต็ม)")
+        out.extend(_req_full_lines(r) for r in full)
+    rest = [short[id(r)] for r in reqs if id(r) not in full_ids]
+    if rest:
+        out.append(f"(ข้อกำหนดอื่นอีก {len(rest)} ข้อ — ชื่อเท่านั้น ห้ามสรุปรายละเอียดที่ไม่ได้แสดงไว้)")
+        out.extend(rest)
+    return "\n".join(out)
+
+
+def _fit_context(named_parts: dict, reqs: list, query: str, chunks: list, budget: int) -> str:
+    """Sections in order of use to the question, each cut to what is left of the budget."""
+    excerpts_text = named_parts.get("excerpts", "")
+    left, out = int(budget), []
+    for key in _CONTEXT_ORDER:
+        text = named_parts.get(key)
+        if not text:
+            continue
+        if key == "reqs":
+            # keep room for the sections after it: requirements take at most 55% of what is left
+            text = requirements_section(reqs, query, max(2000, int(left * 0.55)), excerpts_text)
+        if left <= 200:
+            break
+        if len(text) > left:
+            text = text[: left - 60].rstrip() + "\n...(ตัดส่วนที่เหลือเพื่อให้พอดีกับขนาดคำถาม)"
+        out.append(text)
+        left -= len(text) + 2
+    return "\n\n".join(out)
+
+
+def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list = None, doc_ids: list = None,
+                                     budget: int = None) -> dict:
     """
     Assembles high-density, multi-layered knowledge context for QA Research:
     1. Project Metadata (Code, Name, Description)
@@ -1350,11 +1449,16 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
         
         # --- Build Unified Context String ---
         context_parts = []
+        named_parts = {}
+
+        def _add(key, text):
+            context_parts.append(text)
+            named_parts[key] = text
         sources_metadata = []
         
         # Section 1: Project Overview
         if project_info:
-            context_parts.append(
+            _add('meta', 
                 f"### [PROJECT METADATA]\n"
                 f"- Project Code: {project_info.get('code')}\n"
                 f"- Project Name: {project_info.get('name')}\n"
@@ -1373,14 +1477,14 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
                     "name": dc.get("filename", "Doc"),
                     "category": dc.get("category", "General")
                 })
-            context_parts.append("\n".join(catalog_lines))
+            _add('catalog', "\n".join(catalog_lines))
             
         # Section 2B: AI Self-Learning Memory & Domain Corrections
         if project_id:
             try:
                 memory_ctx = format_kb_feedback_memory_context(project_id, limit=12)
                 if memory_ctx:
-                    context_parts.append(memory_ctx)
+                    _add('memory', memory_ctx)
                     sources_metadata.append({
                         "type": "memory",
                         "name": "AI Self-Learning Memory (Domain Corrections)",
@@ -1402,7 +1506,7 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
                     req_lines.append(f"  Steps: {req['steps']}")
                 if req.get('expected'):
                     req_lines.append(f"  Expected Results: {req['expected']}")
-            context_parts.append("\n".join(req_lines))
+            _add('reqs', "\n".join(req_lines))
             sources_metadata.append({
                 "type": "requirements",
                 "name": f"Structured Requirements ({len(structured_reqs)} ข้อ)",
@@ -1416,14 +1520,14 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
                 cat = dinfo.get('category', 'General') if isinstance(dinfo, dict) else 'General'
                 cnt = dinfo.get('content', '') if isinstance(dinfo, dict) else str(dinfo)
                 doc_text_lines.append(f"\n--- BEGIN DOCUMENT: {fname} (Category: {cat}) ---\n{cnt}\n--- END DOCUMENT: {fname} ---\n")
-            context_parts.append("\n".join(doc_text_lines))
+            _add('fulldocs', "\n".join(doc_text_lines))
         elif total_markdown_len > 80000:
             doc_text_lines = ["### [KEY DOCUMENT EXCERPTS & SUMMARIES]"]
             for fname, dinfo in docs_content_map.items():
                 cnt = dinfo.get('content', '') if isinstance(dinfo, dict) else str(dinfo)
                 snippet = cnt[:3000]
                 doc_text_lines.append(f"\n--- DOCUMENT OVERVIEW: {fname} ---\n{snippet}\n...")
-            context_parts.append("\n".join(doc_text_lines))
+            _add('overviews', "\n".join(doc_text_lines))
             
         # Section 5: Relevant Semantic Chunks & Keyword Matches
         all_chunks = vector_chunks + keyword_chunks
@@ -1439,7 +1543,7 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
             chunk_lines = [f"### [HIGHLY RELEVANT EXCERPTS (Semantic & Keyword Search)]"]
             for idx, c in enumerate(unique_chunks[:25]):
                 chunk_lines.append(f"[Excerpt {idx+1} from {c.get('filename', 'Doc')} - Relevance: {c.get('similarity', 0):.2f}]:\n{c.get('chunk_text', '')}\n")
-            context_parts.append("\n".join(chunk_lines))
+            _add('excerpts', "\n".join(chunk_lines))
             
         # Section 6: QA Generated Artifacts (Agent 6: QA Document Creation)
         if qa_generated:
@@ -1451,7 +1555,7 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
                     "name": qa["name"],
                     "category": qa["type"]
                 })
-            context_parts.append("\n".join(qa_lines))
+            _add('generated', "\n".join(qa_lines))
 
         # Section 7: QA Consult Audit Findings & Exit Criteria
         if qa_consult_audits:
@@ -1460,7 +1564,7 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
                 audit_lines.append(f"- **{au['filename']}** (Group: {au['group_name']} | Exit Gate: {au['exit_status']} | Findings: {au['findings_count']})")
                 for tf in au['top_findings']:
                     audit_lines.append(f"  * {tf}")
-            context_parts.append("\n".join(audit_lines))
+            _add('audits', "\n".join(audit_lines))
             sources_metadata.append({
                 "type": "qa_consult",
                 "name": f"QA Consult Audits ({len(qa_consult_audits)} รายการ)",
@@ -1475,7 +1579,7 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
             ]
             if diagram_info.get("flowchart"):
                 diag_lines.append(f"System Flowchart:\n{diagram_info['flowchart']}")
-            context_parts.append("\n".join(diag_lines))
+            _add('diagram', "\n".join(diag_lines))
             sources_metadata.append({
                 "type": "diagram",
                 "name": f"QA Analysis Diagram ({diagram_info['sitemap_count']} หน้าจอ)",
@@ -1487,7 +1591,7 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
             tc_lines = [f"### [EXTRACTED AUTOMATION TEST CASES ({len(auto_testcases_sample)} items)]"]
             for tc in auto_testcases_sample:
                 tc_lines.append(f"- [{tc['tc_id']} | {tc['req_code']}] {tc['title']} ({tc['type']}) -> Expected: {tc['expected']} | Business Rule: {tc['business_rule']}")
-            context_parts.append("\n".join(tc_lines))
+            _add('testcases', "\n".join(tc_lines))
             sources_metadata.append({
                 "type": "testcases",
                 "name": f"System Test Cases ({len(auto_testcases_sample)} ข้อ)",
@@ -1497,7 +1601,8 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
         return {
             "project_name": project_info.get('name', ''),
             "project_code": project_info.get('code', ''),
-            "context_str": "\n\n".join(context_parts),
+            "context_str": (_fit_context(named_parts, structured_reqs, query, unique_chunks, budget) if budget
+                            else "\n\n".join(context_parts)),
             "docs_count": len(docs_catalog),
             "reqs_count": len(structured_reqs),
             "generated_docs_count": len(qa_generated),
