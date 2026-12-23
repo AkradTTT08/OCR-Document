@@ -2050,7 +2050,7 @@ def delete_qa_group(project_id: str, group_name: str, delete_history: bool = Tru
         # Delete from qa_groups
         cursor.execute("""
             DELETE FROM qa_groups
-            WHERE (project_id = %s::uuid OR project_id IS NULL)
+            WHERE project_id = %s::uuid
               AND (group_name = %s OR group_name = %s OR TRIM(LOWER(group_name)) = TRIM(LOWER(%s)));
         """, (project_id, group_name, clean_name, clean_name))
         
@@ -2059,7 +2059,7 @@ def delete_qa_group(project_id: str, group_name: str, delete_history: bool = Tru
             try:
                 cursor.execute("""
                     DELETE FROM qa_transactions
-                    WHERE (project_id = %s::uuid OR project_id IS NULL)
+                    WHERE project_id = %s::uuid
                       AND (group_name = %s OR group_name = %s OR TRIM(LOWER(group_name)) = TRIM(LOWER(%s)));
                 """, (project_id, group_name, clean_name, clean_name))
             except Exception as te:

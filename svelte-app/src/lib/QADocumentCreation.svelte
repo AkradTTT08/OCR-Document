@@ -296,7 +296,7 @@
   $: historyCounts = {
     all: generatedHistory.length,
     passed: generatedHistory.filter(d => d.qa_status === 'PASSED').length,
-    issues: generatedHistory.filter(d => d.qa_status === 'REJECTED' || d.qa_status === 'CONDITIONAL_PASSED' || (d.qa_findings_count && d.qa_findings_count > 0)).length,
+    issues: generatedHistory.filter(d => d.qa_status === 'REJECTED' || d.qa_status === 'CONDITIONAL_PASSED' || d.qa_status === 'INCOMPLETE' || (d.qa_findings_count && d.qa_findings_count > 0)).length,
     unscanned: generatedHistory.filter(d => d.status === 'Completed' && !d.qa_status).length,
     generating: generatedHistory.filter(d => d.status === 'Generating' || d.qa_status === 'Scanning').length
   };
@@ -308,7 +308,7 @@
       if (!hay.includes(q)) return false;
     }
     if (historyFilter === 'passed') return d.qa_status === 'PASSED';
-    if (historyFilter === 'issues') return d.qa_status === 'REJECTED' || d.qa_status === 'CONDITIONAL_PASSED' || (d.qa_findings_count && d.qa_findings_count > 0);
+    if (historyFilter === 'issues') return d.qa_status === 'REJECTED' || d.qa_status === 'CONDITIONAL_PASSED' || d.qa_status === 'INCOMPLETE' || (d.qa_findings_count && d.qa_findings_count > 0);
     if (historyFilter === 'unscanned') return d.status === 'Completed' && !d.qa_status;
     if (historyFilter === 'generating') return d.status === 'Generating' || d.qa_status === 'Scanning';
     return true;
@@ -910,7 +910,7 @@
       doc_type: doc.doc_type,
       findings: fList,
       exit_criteria_eval: {
-        status: doc.qa_status || (fList.length > 0 ? 'REJECTED' : 'PASSED'),
+        status: doc.qa_status || (fList.length > 0 ? 'REJECTED' : 'INCOMPLETE'),
         score_percentage: doc.qa_score ?? 0
       },
       source_doc_id: doc.id,
@@ -1358,6 +1358,16 @@
                           <span class="qa-score-chip">{doc.qa_score}%</span>
                         {/if}
                       </div>
+                    {:else if doc.qa_status === 'INCOMPLETE'}
+                      <button
+                        type="button"
+                        class="qa-badge qa-warn clickable"
+                        title="ระบบตรวจเอกสารนี้ได้ไม่ครบ จึงยังสรุปว่าผ่านไม่ได้"
+                        on:click={() => openFindingsModal(doc)}
+                      >
+                        <span class="badge-main">ตรวจไม่ครบ ({doc.qa_findings_count || 0} ข้อ)</span>
+                        <span class="view-detail-hint">ดูรายละเอียด</span>
+                      </button>
                     {:else if doc.qa_status === 'REJECTED' || (doc.qa_findings_count && doc.qa_findings_count > 0)}
                       <button 
                         type="button"
@@ -1621,7 +1631,9 @@
         <div class="findings-header-main">
           <div class="findings-header-row">
             <h3 id="findings-modal-title">ผลการตรวจสอบ QA (QA Audit Findings)</h3>
-            {#if selectedDocForFindings.qa_status === 'REJECTED' || (selectedDocForFindings.qa_findings_count > 0)}
+            {#if selectedDocForFindings.qa_status === 'INCOMPLETE'}
+              <span class="finding-status-tag tag-warn">ตรวจไม่ครบ ยังสรุปว่าผ่านไม่ได้</span>
+            {:else if selectedDocForFindings.qa_status === 'REJECTED' || (selectedDocForFindings.qa_findings_count > 0)}
               <span class="finding-status-tag tag-fail">ไม่ผ่านเกณฑ์</span>
             {:else if selectedDocForFindings.qa_status === 'CONDITIONAL_PASSED'}
               <span class="finding-status-tag tag-warn">ผ่านแบบมีข้อสังเกต</span>
@@ -1643,7 +1655,9 @@
       <div class="findings-list-container">
         {#if !selectedDocForFindings.qa_findings || selectedDocForFindings.qa_findings.length === 0}
           <div class="empty-findings">
-            {#if selectedDocForFindings.qa_status === 'REJECTED' || selectedDocForFindings.qa_status === 'CONDITIONAL_PASSED' || selectedDocForFindings.qa_findings_count > 0}
+            {#if selectedDocForFindings.qa_status === 'INCOMPLETE'}
+              <p class="empty-findings-text">ระบบตรวจเอกสารนี้ได้ไม่ครบ จึงยังสรุปว่าไม่มีข้อผิดพลาดไม่ได้ — ดูสาเหตุในเมนู QA Consult แล้วตรวจใหม่</p>
+            {:else if selectedDocForFindings.qa_status === 'REJECTED' || selectedDocForFindings.qa_status === 'CONDITIONAL_PASSED' || selectedDocForFindings.qa_findings_count > 0}
               <p class="empty-findings-text">ไม่พบรายการข้อบกพร่องแบบแยกรายข้อในฐานข้อมูล — กรุณาตรวจสอบรายละเอียดฉบับเต็มในเมนู QA Consult หรือกดปุ่มส่งแก้ไขอัตโนมัติด้านล่าง</p>
             {:else}
               <p class="empty-findings-text">ไม่พบข้อผิดพลาดหรือข้อบกพร่องที่ต้องแก้ไขในเอกสารนี้</p>

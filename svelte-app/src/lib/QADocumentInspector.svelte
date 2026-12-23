@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { fade, fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
+  import { authSrc } from "./authDownload.js";
 
   /** @type {Array<{page_number: number, label?: string, text?: string, has_image?: boolean, image_url?: string|null}>} */
   export let pages = [];
@@ -17,6 +18,8 @@
   /** @type {number | null} */
   export let selectedFindingIndex = null;
   export let isLoadingPages = false;
+  /** The scan did not cover everything, so "no findings" must not read as a pass */
+  export let incomplete = false;
 
   let onlyErrorPages = false;
   let viewMode = "split"; // 'split' | 'image' | 'highlight'
@@ -498,7 +501,7 @@
             {/if}
             — คลิกเลือกหน้าด้านล่างเพื่อดูตำแหน่งที่ผิดพลาดทันที
           {:else}
-            ไม่พบข้อผิดพลาดในเอกสาร {filename || ""} — สามารถเปิดตรวจเนื้อหาแต่ละหน้าได้ด้านล่าง
+            {incomplete ? "ตรวจไม่ครบ ไม่พบประเด็นในส่วนที่ตรวจได้ของ" : "ไม่พบข้อผิดพลาดในเอกสาร"} {filename || ""} — สามารถเปิดตรวจเนื้อหาแต่ละหน้าได้ด้านล่าง
           {/if}
         </p>
       </div>
@@ -690,7 +693,7 @@
                     พบ {activePageFindings.length} จุดผิดพลาด{activePageFailedCriteria.length > 0 ? ` และไม่ผ่านเกณฑ์ Gate ${activePageFailedCriteria.length} ข้อ` : ''} ในหน้านี้
                   </span>
                 {:else}
-                  <span class="img-clean-callout">ไม่พบข้อผิดพลาดในหน้านี้</span>
+                  <span class="img-clean-callout">{incomplete ? "ไม่พบประเด็นในหน้านี้ (เอกสารตรวจไม่ครบ)" : "ไม่พบข้อผิดพลาดในหน้านี้"}</span>
                 {/if}
                 <div class="zoom-btns">
                   <button type="button" on:click={() => imageZoom = Math.max(60, imageZoom - 20)} aria-label="ย่อภาพ">−</button>
@@ -702,10 +705,9 @@
                 <div class="image-frame-wrapper" style="width: {imageZoom}%;">
                   <div class="page-img-stage-box">
                     <img
-                      src={activePageObj.image_url}
+                      use:authSrc={activePageObj.image_url}
                       alt={`เอกสาร ${filename} ${activePageObj.label}`}
                       class="page-preview-img"
-                      loading="lazy"
                       decoding="async"
                     />
                     {#if activePageHighlightBoxes.length > 0}
@@ -801,7 +803,7 @@
           <span class="pane-count-pill" class:clean={activePageFindings.length === 0 && activePageFailedCriteria.length === 0}>
             {(activePageFindings.length + activePageFailedCriteria.length) > 0
               ? `${activePageFindings.length + activePageFailedCriteria.length} รายการ`
-              : "ไม่พบข้อผิดพลาด"}
+              : incomplete ? "ไม่พบประเด็น" : "ไม่พบข้อผิดพลาด"}
           </span>
         </div>
 
@@ -813,7 +815,7 @@
                   <polyline points="20 6 9 17 4 12"></polyline>
                 </svg>
               </div>
-              <div class="clean-title">หน้านี้ผ่านการตรวจสอบ</div>
+              <div class="clean-title">{incomplete ? "เอกสารนี้ตรวจไม่ครบ" : "หน้านี้ผ่านการตรวจสอบ"}</div>
               <p>ไม่พบประเด็นข้อผิดพลาดในหน้านี้</p>
               {#if errorPagesList.length > 0}
                 <button type="button" class="btn-jump-error" on:click={() => selectPage(errorPagesList[0].page_number)}>

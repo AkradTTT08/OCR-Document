@@ -19,7 +19,15 @@ logger = logging.getLogger(__name__)
 bp = Blueprint('qa_consult', __name__)
 
 from core.config import MASTER_DOC_TYPES, UPLOAD_FOLDER, _QA_CONSULT_PAGES_DIR
-from core.auth import get_request_user
+from core.auth import get_request_user, resolve_request_auth
+from core.project_access import (
+    allowed_project_keys,
+    authorize_project,
+    can_access,
+    report_error,
+    report_transaction_id,
+    transaction_error,
+)
 from core.qa_helpers import (
     _attach_finding_pages,
     _build_page_issue_summary,
@@ -37,12 +45,22 @@ from db_ingestion import search_knowledge_base
 from email_service import send_qa_report
 from excel_report import generate_qa_excel
 from ocr_engine import ocr_pdf_bytes
-from routes.exit_criteria import evaluate_document_exit_criteria
+from routes.exit_criteria import MAX_CONSULT_DOC_CHARS, evaluate_document_exit_criteria, incomplete_evaluation
 
-_ACTIVE_QA_CONSULT_CANCELS = {}
+_ACTIVE_QA_CONSULT_CANCELS = {}  # (owner, scan id) -> threading.Event
+
+
+def _scan_owner():
+    """Who a running scan belongs to, so that only they can cancel it."""
+    payload = resolve_request_auth() or {}
+    return str(payload.get('user_id') or payload.get('user') or '')
 
 @bp.route('/api/doc_types', methods=['GET'])
 def get_doc_types():
+    if request.args.get('project_id'):
+        _, err = authorize_project(request.args.get('project_id'))
+        if err:
+            return err
     conn = None
     try:
         from db_ingestion import get_db_connection
@@ -68,6 +86,27 @@ def get_doc_types():
         return jsonify(MASTER_DOC_TYPES)
     finally:
         if conn: conn.close()
+
+
+def _unread_page_numbers(pages_list, image_dir):
+    """PDF pages whose content did not reach the audit: no text on a page that is not blank, or only the
+    native text that had been judged unusable before OCR failed."""
+    unread = []
+    for p in pages_list:
+        num = int(p['page_number'])
+        if p.get('extraction_mode') == 'native_pdf_fallback':
+            unread.append(num)
+        elif not (p.get('text') or '').strip():
+            try:
+                from PIL import Image
+                with Image.open(os.path.join(image_dir, f'page_{num}.jpg')) as im:
+                    dark = sum(im.convert('L').histogram()[:200])
+                    blank = dark <= im.width * im.height * 0.0005
+            except Exception:
+                blank = False  # no image to prove it is blank
+            if not blank:
+                unread.append(num)
+    return unread
 
 
 @bp.route('/api/mcp/submit_document', methods=['POST', 'OPTIONS'])
@@ -117,7 +156,11 @@ def mcp_submit_document():
             except Exception as p_err:
                 logger.warning(f"Project resolution note in mcp submit: {p_err}")
                 resolved_pid = str(raw_project_id)
-        
+
+        resolved_pid, err = authorize_project(resolved_pid)
+        if err:
+            return err
+
         conn = get_db_connection()
         cur = conn.cursor()
         
@@ -176,7 +219,7 @@ def mcp_submit_document():
             }), 200
             
         # 4. Evaluate document against Exit Criteria (Scoped by project if available)
-        eval_result = evaluate_document_exit_criteria(doc_content, doc_type=doc_type, project_id=resolved_pid, qa_findings=[])
+        eval_result = evaluate_document_exit_criteria(doc_content, doc_type=doc_type, project_id=resolved_pid)
         
         if not eval_result:
             return jsonify({"status": "ERROR", "message": "Evaluation failed internally."}), 500
@@ -198,7 +241,7 @@ def mcp_submit_document():
             try:
                 qa_report_md = f"# MCP Automated Evaluation Report\n\n**Status:** {final_status}\n**Project:** {project_name} ({project_code})\n**Group:** {group_name}\n**Document Type:** {doc_type}\n\n### Recommendation\n{recommendation}\n\n### Exit Criteria Checklist Items\n"
                 for item in eval_result.get('items', []):
-                    status_icon = "✅ PASS" if item.get('status') == 'PASS' else ("❌ FAIL" if item.get('status') == 'FAIL' else "⚪ N/A")
+                    status_icon = "✅ PASS" if item.get('status') == 'PASS' else ("❌ FAIL" if item.get('status') == 'FAIL' else ("⚪ N/A" if item.get('status') == 'NA' else "❔ ประเมินไม่ได้"))
                     qa_report_md += f"- **[{status_icon}]** ข้อ {item.get('item_code')}: {item.get('question_text')} (ผล: {item.get('remarks') or '-'})\n"
                     
                 transaction_id = save_qa_transaction(
@@ -207,7 +250,7 @@ def mcp_submit_document():
                     group_type=group_type,
                     filename=filename,
                     doc_type=doc_type,
-                    extracted_text=doc_content[:250000],
+                    extracted_text=doc_content[:MAX_CONSULT_DOC_CHARS],
                     qa_report=qa_report_md,
                     total_pages=1,
                     email=target_email,
@@ -231,7 +274,7 @@ def mcp_submit_document():
                 logger.error(f"Failed to send email inside mcp_submit_document: {email_err}")
                 
         return jsonify({
-            "status": "PASS" if final_status in ['PASSED', 'CONDITIONAL_PASSED'] else "REJECTED",
+            "status": {"PASSED": "PASS", "CONDITIONAL_PASSED": "PASS", "INCOMPLETE": "INCOMPLETE"}.get(final_status, "REJECTED"),
             "session_id": session_id,
             "project_id": resolved_pid,
             "project_code": project_code,
@@ -259,6 +302,11 @@ def qa_consult_page_image(scan_id, page_num):
     safe_id = re.sub(r'[^a-zA-Z0-9_\-]', '', str(scan_id or ''))
     if not safe_id or page_num < 1:
         return jsonify({'error': 'Invalid parameters'}), 400
+    # A scan that could not be saved keeps its images under a random tmp_ key known only to its user
+    if not re.fullmatch(r'tmp_[0-9a-f]{12}', safe_id):
+        err = transaction_error(safe_id)
+        if err:
+            return err
     img_path = os.path.join(_QA_CONSULT_PAGES_DIR, safe_id, f"page_{page_num}.jpg")
     if not os.path.exists(img_path):
         return jsonify({'error': 'Page image not found'}), 404
@@ -269,6 +317,9 @@ def qa_consult_page_image(scan_id, page_num):
 def qa_consult_transaction_pages(transaction_id):
     """Load extracted pages + page-attributed findings for a saved QA Consult transaction."""
     try:
+        err = transaction_error(transaction_id)
+        if err:
+            return err
         from db_ingestion import get_db_connection
         conn = get_db_connection()
         cursor = conn.cursor()
@@ -356,16 +407,14 @@ def cancel_qa_consult_scan():
     try:
         data = request.get_json(silent=True) or {}
         scan_id = str(data.get('scan_id') or '').strip()
+        owner = _scan_owner()
         cancelled = False
-        if scan_id and scan_id in _ACTIVE_QA_CONSULT_CANCELS:
-            _ACTIVE_QA_CONSULT_CANCELS[scan_id].set()
-            cancelled = True
-            logger.info(f"QA Consult scan '{scan_id}' marked as cancelled by user.")
-        elif not scan_id:
-            for sid, ev in list(_ACTIVE_QA_CONSULT_CANCELS.items()):
+        # Only the caller's own scans; without a scan id, all of them
+        for (sid_owner, sid), ev in list(_ACTIVE_QA_CONSULT_CANCELS.items()):
+            if sid_owner == owner and (not scan_id or sid == scan_id):
                 ev.set()
                 cancelled = True
-            logger.info("All active QA Consult scans marked as cancelled by user.")
+                logger.info(f"QA Consult scan '{sid}' marked as cancelled by its user.")
         return jsonify({'success': True, 'cancelled': cancelled}), 200
     except Exception as e:
         logger.error(f"Error cancelling QA Consult scan: {e}")
@@ -411,6 +460,10 @@ def qa_consult_api():
 
         if not file or not email:
             return jsonify({'type': 'error', 'message': 'Missing file or email'}), 400
+
+        project_id, err = authorize_project(project_id)
+        if err:
+            return err
 
         skill_instructions = ""
         if skill_ids:
@@ -464,7 +517,8 @@ def qa_consult_api():
         import threading
         msg_queue = queue.Queue()
         cancel_event = threading.Event()
-        _ACTIVE_QA_CONSULT_CANCELS[client_scan_id] = cancel_event
+        cancel_key = (_scan_owner(), client_scan_id)
+        _ACTIVE_QA_CONSULT_CANCELS[cancel_key] = cancel_event
 
         def _ensure_not_cancelled():
             if cancel_event.is_set():
@@ -477,6 +531,7 @@ def qa_consult_api():
             temp_scan_key = f"tmp_{_uuid.uuid4().hex[:12]}"
             temp_img_dir = os.path.join(_QA_CONSULT_PAGES_DIR, temp_scan_key)
             pages_list = []
+            coverage_gaps = []  # why part of the document was not checked; any entry rules out a pass
             try:
                 _ensure_not_cancelled()
                 if file_is_excel:
@@ -560,6 +615,10 @@ def qa_consult_api():
                             })
                             msg_queue.put(None)
                             return
+                    unread = sorted({n for n, _ in ocr_error_pages} | set(_unread_page_numbers(pages_list, temp_img_dir)))
+                    if unread:
+                        coverage_gaps.append(
+                            f"อ่านเนื้อหาไม่ได้หรือได้ไม่ครบ {len(unread)} จาก {total_pages} หน้า (หน้า {', '.join(map(str, unread))})")
                     pages_list = annotate_pages_with_roles(pages_list)
                     extracted_text = format_pages_with_role_headers(pages_list)
                 
@@ -770,7 +829,7 @@ def qa_consult_api():
                     skill_instructions=skill_instructions or "",
                     kb_context=kb_context or "",
                     prev_report_context=prev_report_context,
-                    original_text=extracted_text[:450000],
+                    original_text=extracted_text,
                     instruction=instruction
                 )
                 
@@ -792,18 +851,22 @@ def qa_consult_api():
                     return
                 
                 report = qa_state.report
+                coverage_gaps.extend(qa_state.coverage_gaps)
                 
                 # 3b. Parse QA findings for Exit Criteria context and web display
-                from excel_report import parse_qa_report_with_ai as _parse_findings
+                from excel_report import parse_qa_report_parts
                 qa_findings = []
                 try:
-                    qa_findings = _parse_findings(report, original_filename)
+                    qa_findings, unparsed = parse_qa_report_parts(qa_state.report_parts or [report], original_filename)
+                    if unparsed:
+                        coverage_gaps.append('แปลงรายงานเป็นรายการประเด็นด้วย AI ไม่สำเร็จ รายการประเด็นอาจไม่ครบ ให้อ่านรายงานฉบับเต็มประกอบ')
                     qa_findings = _filter_false_future_be_date_findings(qa_findings, doc_text=extracted_text)
                     qa_findings = _attach_finding_pages(qa_findings, pages_list)
                     qa_findings = _filter_ocr_artifact_typo_findings(qa_findings, pages_list)
                     qa_findings = _filter_irrelevant_frontmatter_findings(qa_findings, pages_list)
                 except Exception as pf_err:
                     logger.error(f"Failed to parse QA findings: {pf_err}")
+                    coverage_gaps.append('จัดทำรายการประเด็นจากรายงานไม่สำเร็จ')
 
                 pages_list = attach_page_highlight_boxes(pages_list, qa_findings)
                 # Strip bulky internal native_text before sending SSE payload
@@ -820,9 +883,11 @@ def qa_consult_api():
                     msg_queue.put({'type': 'progress', 'pct': 85, 'message': 'กำลังตรวจสอบเกณฑ์ Exit Criteria Review Gate...' })
                     doc_type_str = ', '.join(doc_type) if isinstance(doc_type, list) else (doc_type or '')
                     doc_type_eval = doc_type_str if doc_type_str else (group_type or 'ALL')
-                    exit_criteria_eval = evaluate_document_exit_criteria(extracted_text, doc_type=doc_type_eval, project_id=project_id, qa_findings=qa_findings)
+                    exit_criteria_eval = evaluate_document_exit_criteria(extracted_text, doc_type=doc_type_eval, project_id=project_id, qa_findings=qa_findings, coverage_gaps=coverage_gaps)
                 except Exception as eval_err:
                     logger.error(f"Failed to evaluate document exit criteria: {eval_err}")
+                if not exit_criteria_eval:
+                    exit_criteria_eval = incomplete_evaluation('ประเมิน Exit Criteria ไม่สำเร็จ', coverage_gaps)
 
                 _ensure_not_cancelled()
                 # Save transaction to DB with parsed findings and exit criteria
@@ -834,7 +899,7 @@ def qa_consult_api():
                         group_type=group_type,
                         filename=original_filename,
                         doc_type=', '.join(doc_type) if isinstance(doc_type, list) else doc_type,
-                        extracted_text=extracted_text[:450000],
+                        extracted_text=extracted_text[:MAX_CONSULT_DOC_CHARS],
                         qa_report=report,
                         total_pages=total_pages,
                         email=email,
@@ -872,15 +937,17 @@ def qa_consult_api():
                         qf_json = json.dumps(qa_findings) if qa_findings else '[]'
                         
                         has_crit_high = any((f.get('severity') or '').lower() in ['critical', 'high'] for f in (qa_findings or []))
-                        gate_eval_status = (exit_criteria_eval.get('status') if exit_criteria_eval else None)
+                        gate_eval_status = exit_criteria_eval.get('status')
                         if has_crit_high or gate_eval_status == 'REJECTED':
                             eff_status = 'REJECTED'
+                        elif gate_eval_status not in ('PASSED', 'CONDITIONAL_PASSED'):
+                            eff_status = 'INCOMPLETE'
                         elif gate_eval_status == 'CONDITIONAL_PASSED' or qf_count > 0:
                             eff_status = 'CONDITIONAL_PASSED'
                         else:
-                            eff_status = gate_eval_status or 'PASSED'
+                            eff_status = 'PASSED'
 
-                        score_v = (exit_criteria_eval.get('score_percentage') if exit_criteria_eval else 100)
+                        score_v = exit_criteria_eval.get('score_percentage')
 
                         if source_generated_doc_id:
                             _cur.execute("""
@@ -891,8 +958,8 @@ def qa_consult_api():
                                     qa_findings = %s::jsonb,
                                     last_scanned_at = NOW(),
                                     last_transaction_id = %s
-                                WHERE id = %s::uuid
-                            """, (eff_status, score_v, qf_count, qf_json, transaction_id, source_generated_doc_id))
+                                WHERE id = %s::uuid AND project_id = %s::uuid
+                            """, (eff_status, score_v, qf_count, qf_json, transaction_id, source_generated_doc_id, project_id))
                         else:
                             _cur.execute("""
                                 UPDATE qa_generated_documents
@@ -981,8 +1048,8 @@ def qa_consult_api():
                 
                 # Notify strictly the user who initiated the document scan
                 if req_user:
-                    gate_status = (exit_criteria_eval.get('status') if exit_criteria_eval else 'COMPLETED')
-                    score_pct = (exit_criteria_eval.get('score_percentage', 0) if exit_criteria_eval else 100)
+                    gate_status = exit_criteria_eval.get('status')
+                    score_pct = exit_criteria_eval.get('score_percentage', 0)
                     noti_title = f"วิเคราะห์เอกสาร '{original_filename}' เสร็จสิ้น"
                     noti_msg = f"กลุ่ม '{group_name}' ผลประเมิน Gate: {gate_status} ({score_pct}%) พบประเด็น {len(qa_findings)} ข้อ"
                     noti_type = "success" if str(gate_status).upper() == "PASSED" else "warning"
@@ -1041,7 +1108,7 @@ def qa_consult_api():
                         pass
                 msg_queue.put(None)
             finally:
-                _ACTIVE_QA_CONSULT_CANCELS.pop(client_scan_id, None)
+                _ACTIVE_QA_CONSULT_CANCELS.pop(cancel_key, None)
 
         # Launch background worker thread: continues running even if client navigates away
         worker_thread = threading.Thread(target=run_qa_worker, daemon=True)
@@ -1111,9 +1178,13 @@ def qa_send_email():
         if excel_url:
             url_path = urllib.parse.unquote(urllib.parse.urlparse(excel_url).path)
             fname = os.path.basename(url_path)
+            err = report_error(fname)
+            if err and err[1] != 404:
+                return err
             for d in candidate_dirs:
                 candidate = d / fname
-                if candidate.exists():
+                # 404 = the scan was deleted: attach a fresh file built from the text sent, not the old one
+                if not err and candidate.is_file():
                     excel_file_path = str(candidate)
                     break
 
@@ -1166,7 +1237,7 @@ def qa_send_email():
 def download_qa_excel(filename):
     """Download generated QA Excel report with on-the-fly regeneration fallback"""
     try:
-        import os, re, urllib.parse
+        import os, urllib.parse
         from pathlib import Path
         
         reports_dir = Path(__file__).parent.parent.parent / "reports"
@@ -1174,6 +1245,9 @@ def download_qa_excel(filename):
         legacy_reports_dir = Path(__file__).parent.parent / "reports"
         
         raw_name = os.path.basename(urllib.parse.unquote(filename))
+        err = report_error(raw_name)
+        if err:
+            return err
         
         # 1. Direct match on disk (check /app/reports first, then legacy backend/reports)
         target_path = reports_dir / raw_name
@@ -1194,15 +1268,14 @@ def download_qa_excel(filename):
 
         # 3. If still not found, try to find transaction in DB and generate on the fly
         if not target_path.exists():
-            # Try to extract UUID / transaction_id from filename
-            uuid_match = re.search(r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})', raw_name)
+            # Rebuild only from the exact scan in the name; a similar file name may be another project's
+            tid = report_transaction_id(raw_name)
             row = None
             try:
                 from db_ingestion import get_db_connection
                 conn = get_db_connection()
                 cur = conn.cursor()
-                if uuid_match:
-                    tid = uuid_match.group(1)
+                if tid:
                     cur.execute("""
                         SELECT t.id, t.filename, t.doc_type, t.qa_report, t.group_name, t.group_type, p.project_code, t.qa_findings, t.exit_criteria_eval
                         FROM qa_transactions t
@@ -1210,19 +1283,6 @@ def download_qa_excel(filename):
                         WHERE CAST(t.id AS TEXT) = %s
                         LIMIT 1
                     """, (tid,))
-                    row = cur.fetchone()
-                else:
-                    # Try matching by filename inside QA_Report_<filename>_<id>.xlsx
-                    name_parts = raw_name.replace('QA_Report_', '').rsplit('_', 1)
-                    doc_cand = name_parts[0] if name_parts else raw_name
-                    cur.execute("""
-                        SELECT t.id, t.filename, t.doc_type, t.qa_report, t.group_name, t.group_type, p.project_code, t.qa_findings, t.exit_criteria_eval
-                        FROM qa_transactions t
-                        LEFT JOIN projects p ON t.project_id = p.project_id
-                        WHERE t.filename ILIKE %s OR %s ILIKE ('%' || REPLACE(t.filename, '.pdf', '') || '%')
-                        ORDER BY t.created_at DESC
-                        LIMIT 1
-                    """, (f"%{doc_cand}%", raw_name))
                     row = cur.fetchone()
                 cur.close()
                 conn.close()
@@ -1286,9 +1346,16 @@ def get_qa_transactions():
             LEFT JOIN projects p ON t.project_id = p.project_id
         """
         params = []
+        where = []
         if project_id:
-            sql += " WHERE t.project_id = %s::uuid"
+            where.append("t.project_id = %s::uuid")
             params.append(project_id)
+        allowed = allowed_project_keys()
+        if allowed is not None:
+            where.append("(LOWER(t.project_id::text) = ANY(%s) OR LOWER(p.project_code) = ANY(%s))")
+            params += [allowed, allowed]
+        if where:
+            sql += " WHERE " + " AND ".join(where)
             
         sql += " ORDER BY t.created_at DESC LIMIT %s"
         params.append(limit)
@@ -1329,6 +1396,9 @@ def get_qa_transactions():
 def delete_qa_transaction_api(transaction_id):
     """Delete a QA transaction by ID"""
     try:
+        err = transaction_error(transaction_id)
+        if err:
+            return err
         from db_ingestion import delete_qa_transaction
         success, msg = delete_qa_transaction(transaction_id)
         if success:
@@ -1348,7 +1418,7 @@ def handle_qa_groups():
     if request.method == 'GET':
         try:
             project_id = request.args.get('project_id')
-            groups = get_qa_groups(project_id)
+            groups = [g for g in get_qa_groups(project_id) if can_access(g['project_id'], g['project_code'])]
             return jsonify({'success': True, 'groups': groups})
         except Exception as e:
             logger.error(f"Error fetching qa_groups: {e}", exc_info=True)
@@ -1360,7 +1430,10 @@ def handle_qa_groups():
             if not data or not data.get('project_id') or not data.get('group_name'):
                 return jsonify({'error': 'project_id and group_name are required'}), 400
                 
-            success, msg = save_qa_group(data['project_id'], data['group_name'], data.get('group_type', 'Project Plan'))
+            project_id, err = authorize_project(data['project_id'])
+            if err:
+                return err
+            success, msg = save_qa_group(project_id, data['group_name'], data.get('group_type', 'Project Plan'))
             if success:
                 return jsonify({'success': True, 'message': msg})
             else:
@@ -1377,6 +1450,9 @@ def handle_qa_groups():
             if not project_id or not group_name:
                 return jsonify({'error': 'project_id and group_name are required'}), 400
                 
+            project_id, err = authorize_project(project_id)
+            if err:
+                return err
             success, msg = delete_qa_group(project_id, group_name, delete_history=True)
             if success:
                 return jsonify({'success': True, 'message': msg})
@@ -1398,6 +1474,9 @@ def delete_qa_group_post():
         if not project_id or not group_name:
             return jsonify({'error': 'project_id and group_name are required'}), 400
             
+        project_id, err = authorize_project(project_id)
+        if err:
+            return err
         success, msg = delete_qa_group(project_id, group_name, delete_history=True)
         if success:
             return jsonify({'success': True, 'message': msg})

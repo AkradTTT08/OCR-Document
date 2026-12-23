@@ -515,7 +515,7 @@ def _qa_consult_context(project_id, document_content, group_name="General", doc_
         skill_instructions=skill_instructions,
         kb_context=kb_context,
         prev_report_context=prev_report_context,
-        original_text=enriched_doc_content[:250000],
+        original_text=enriched_doc_content,
         instruction=full_instruction
     )
     
@@ -583,9 +583,12 @@ def _qa_consult_impl(
         
         # 6. Parse findings (with off-by-1 page verification & front-matter false-positive filtering) & Evaluate Exit Criteria
         qa_findings = []
+        coverage_gaps = list(result_state.coverage_gaps)
         try:
-            from excel_report import parse_qa_report_with_ai
-            qa_findings = parse_qa_report_with_ai(qa_report_content, filename)
+            from excel_report import parse_qa_report_parts
+            qa_findings, unparsed = parse_qa_report_parts(result_state.report_parts or [qa_report_content], filename)
+            if unparsed:
+                coverage_gaps.append("แปลงรายงานเป็นรายการประเด็นด้วย AI ไม่สำเร็จ รายการประเด็นอาจไม่ครบ ให้อ่านรายงานฉบับเต็มประกอบ")
             from core.qa_helpers import (
                 _filter_false_future_be_date_findings,
                 _attach_finding_pages,
@@ -597,6 +600,7 @@ def _qa_consult_impl(
                 qa_findings = _filter_irrelevant_frontmatter_findings(qa_findings, pages_list)
         except Exception as pf_err:
             logger.warning(f"Findings parsing note: {pf_err}")
+            coverage_gaps.append("จัดทำรายการประเด็นจากรายงานไม่สำเร็จ")
             
         exit_criteria_eval = None
         try:
@@ -609,10 +613,16 @@ def _qa_consult_impl(
                 enriched_doc_content,
                 doc_type=doc_type_eval,
                 project_id=resolved_pid,
-                qa_findings=qa_findings
+                qa_findings=qa_findings,
+                coverage_gaps=coverage_gaps
             )
         except Exception as eval_err:
             logger.warning(f"Exit criteria evaluation note: {eval_err}")
+            exit_criteria_eval = {
+                "status": "INCOMPLETE", "score_percentage": 0, "items": [],
+                "coverage_gaps": [*coverage_gaps, "ประเมิน Exit Criteria ไม่สำเร็จ"],
+                "summary_remarks": "ตรวจไม่ครบ จึงยังสรุปว่าผ่านไม่ได้: ประเมิน Exit Criteria ไม่สำเร็จ",
+            }
             
         # 7. Save transaction to QA database
         transaction_id = None
@@ -623,7 +633,7 @@ def _qa_consult_impl(
                 group_type=group_type,
                 filename=filename,
                 doc_type=doc_type or "Auto-detect",
-                extracted_text=enriched_doc_content[:250000],
+                extracted_text=enriched_doc_content[:450000],
                 qa_report=qa_report_content,
                 total_pages=max(len(pages_list), 1),
                 email=email,
@@ -1260,7 +1270,7 @@ async def submit_exit_criteria_result(prepare_id: str, items: list) -> str:
         transaction_id = save_qa_transaction(
             project_id=ctx["resolved_pid"], group_name=entry["group_name"], group_type=entry["group_type"],
             filename=entry["filename"], doc_type=entry["doc_type"] or "Auto-detect",
-            extracted_text=ctx["enriched_doc_content"][:250000], qa_report=report,
+            extracted_text=ctx["enriched_doc_content"][:450000], qa_report=report,
             total_pages=max(len(ctx["pages_list"]), 1), email=entry["email"], qa_findings=entry["qa_findings"],
             exit_criteria_eval=exit_eval, project_code=ctx["project_code"], project_name=ctx["project_name"],
         )
@@ -1321,7 +1331,7 @@ def evaluate_spectra_qa(
         session_id: (Optional) The session ID from a previous evaluation attempt to track circuit breaker loops.
         
     Returns:
-        A JSON string containing the evaluation status (PASS/REJECTED), circuit_breaker_hit flag, failed criteria, and recommendations.
+        A JSON string containing the evaluation status (PASS/REJECTED/INCOMPLETE; INCOMPLETE = not everything could be checked, so not a pass), circuit_breaker_hit flag, failed criteria, and recommendations.
     """
     import requests
     backend_base = os.environ.get("BACKEND_INTERNAL_URL") or ("http://backend:5000" if os.environ.get("DB_HOST") == "qa_agent_db" else "http://127.0.0.1:5000")
@@ -1353,14 +1363,14 @@ def evaluate_spectra_qa(
             resolved_pid = None
             if project_id:
                 resolved_pid, _, _ = _resolve_project(project_id)
-            eval_result = evaluate_document_exit_criteria(document_content, doc_type=document_type, project_id=resolved_pid, qa_findings=[])
+            eval_result = evaluate_document_exit_criteria(document_content, doc_type=document_type, project_id=resolved_pid)
             final_status = eval_result.get('status')
             failed_criteria_list = [
                 f"ข้อ {item.get('item_code')}: {item.get('question_text')} - {item.get('remarks')}"
                 for item in eval_result.get('items', []) if item.get('status') == 'FAIL'
             ]
             return json.dumps({
-                "status": "PASS" if final_status in ['PASSED', 'CONDITIONAL_PASSED'] else "REJECTED",
+                "status": {"PASSED": "PASS", "CONDITIONAL_PASSED": "PASS", "INCOMPLETE": "INCOMPLETE"}.get(final_status, "REJECTED"),
                 "circuit_breaker_hit": False,
                 "failed_criteria": failed_criteria_list,
                 "recommendation": eval_result.get('summary_remarks', '')

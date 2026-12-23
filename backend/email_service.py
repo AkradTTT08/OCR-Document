@@ -110,15 +110,18 @@ def send_qa_report_detailed(
         # Exit Criteria HTML Section
         exit_criteria_html = ''
         if exit_criteria_eval:
-            status = exit_criteria_eval.get('status', 'PASSED')
-            score = exit_criteria_eval.get('score_percentage', 100)
+            status = exit_criteria_eval.get('status') or 'INCOMPLETE'
+            score = exit_criteria_eval.get('score_percentage', 0)
             passed_cnt = exit_criteria_eval.get('passed_items', 0)
             failed_cnt = exit_criteria_eval.get('failed_items', 0)
             na_cnt = exit_criteria_eval.get('na_items', 0)
             
-            badge_bg = '#10B981'
-            badge_text = 'PASSED (ผ่านบริบูรณ์)'
-            if str(status).startswith('UNVERIFIED'):
+            badge_bg = '#64748B'
+            badge_text = 'INCOMPLETE (ตรวจไม่ครบ — ยังสรุปว่าผ่านไม่ได้)'
+            if status == 'PASSED':
+                badge_bg = '#10B981'
+                badge_text = 'PASSED (ผ่านบริบูรณ์)'
+            elif str(status).startswith('UNVERIFIED'):
                 badge_bg = '#64748B'
                 badge_text = 'UNVERIFIED (ประเมินโดย AI ฝั่ง MCP client — ยังไม่ใช่ผลยืนยันจาก Spectra)'
             elif status == 'CONDITIONAL_PASSED':
@@ -140,7 +143,7 @@ def send_qa_report_detailed(
                         </li>
                     """
                 failed_items_html += '</ul></div>'
-            else:
+            elif status == 'PASSED':
                 failed_items_html = '<p style="margin: 8px 0 0 0; color: #065f46; font-size: 13px;">✅ เอกสารผ่านเกณฑ์มาตรฐานครบทุกรายการ ไม่พบข้อผิดพลาดรุนแรง</p>'
 
             exit_criteria_html = f"""
@@ -150,7 +153,7 @@ def send_qa_report_detailed(
                         <span style="display: inline-block; padding: 6px 14px; background: {badge_bg}; color: white; border-radius: 20px; font-weight: bold; font-size: 13px;">{badge_text}</span>
                     </div>
                     <p style="margin: 4px 0; font-size: 14px; color: #4b5563;">
-                        คะแนนความสมบูรณ์: <strong style="color: #4f46e5;">{score}%</strong> (ผ่าน {passed_cnt} ข้อ / ไม่ผ่าน {failed_cnt} ข้อ / ข้าม {na_cnt} ข้อ)
+                        คะแนนความสมบูรณ์: <strong style="color: #4f46e5;">{score}%</strong> (ผ่าน {passed_cnt} ข้อ / ไม่ผ่าน {failed_cnt} ข้อ / ข้าม {na_cnt} ข้อ / ประเมินไม่ได้ {exit_criteria_eval.get('unknown_items', 0)} ข้อ)
                     </p>
                     <p style="margin: 4px 0; font-size: 13px; color: #6b7280; italic;">
                         {exit_criteria_eval.get('summary_remarks', '')}

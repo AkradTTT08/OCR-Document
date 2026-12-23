@@ -37,6 +37,8 @@ class QAState(BaseModel):
 
     # Execution details
     report: Optional[str] = None
+    report_parts: List[str] = Field(default_factory=list)  # one report per document part (QA Consult)
+    coverage_gaps: List[str] = Field(default_factory=list)  # why the document was not fully analysed
     status: str = "pending"
     error: Optional[str] = None
 

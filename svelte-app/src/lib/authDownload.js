@@ -52,3 +52,39 @@ export async function openWithAuth(url) {
     throw err;
   }
 }
+
+/** Svelte action: <img use:authSrc={url}> shows a protected image (a plain src sends no login). */
+export function authSrc(img, url) {
+  let current = null;
+  let objectUrl = '';
+
+  function clear() {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = '';
+    img.removeAttribute('src');
+  }
+
+  async function load(next) {
+    if (next === current) return;
+    current = next;
+    clear();
+    if (!next) return;
+    try {
+      const blob = await (await fetchOk(next)).blob();
+      if (current !== next) return; // another page was opened meanwhile
+      objectUrl = URL.createObjectURL(blob);
+      img.src = objectUrl;
+    } catch (err) {
+      console.warn('Could not load protected image:', err);
+    }
+  }
+
+  load(url);
+  return {
+    update: load,
+    destroy() {
+      current = null;
+      clear();
+    }
+  };
+}

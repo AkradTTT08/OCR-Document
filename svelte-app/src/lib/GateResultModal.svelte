@@ -5,10 +5,11 @@
   export let resultData = null;
   export let onClose = () => {};
 
-  $: status = resultData?.status || 'PASSED';
+  $: status = resultData?.status || 'INCOMPLETE';
   $: isPassed = status === 'PASSED';
   $: isConditional = status === 'CONDITIONAL_PASSED';
   $: isRejected = status === 'REJECTED';
+  $: isUnverified = status.startsWith('UNVERIFIED');
 
   // Generate random particles for animations
   const particles = Array.from({ length: 24 }).map((_, i) => ({
@@ -115,8 +116,10 @@
             <span class="main-icon">🎉</span>
           {:else if isConditional}
             <span class="main-icon">😊</span>
-          {:else}
+          {:else if isRejected}
             <span class="main-icon">❌</span>
+          {:else}
+            <span class="main-icon">❔</span>
           {/if}
         </div>
       </div>
@@ -130,6 +133,12 @@
         {:else if isConditional}
           <h2 id="gate-modal-title" class="status-title text-conditional">CONDITIONAL PASSED (ผ่านแบบมีเงื่อนไข)</h2>
           <p class="status-subtitle">ผ่านเกณฑ์สาระสำคัญ (หมวด 1, 2, 4) สามารถส่ง Final Clean Copy ได้เลย</p>
+        {:else if isUnverified}
+          <h2 id="gate-modal-title" class="status-title">UNVERIFIED (ยังไม่ใช่ผลยืนยันจาก Spectra)</h2>
+          <p class="status-subtitle">ผลนี้ประเมินโดย AI ฝั่ง MCP client</p>
+        {:else if !isRejected}
+          <h2 id="gate-modal-title" class="status-title">INCOMPLETE (ตรวจไม่ครบ)</h2>
+          <p class="status-subtitle">ยังสรุปว่าผ่านไม่ได้ เพราะมีส่วนที่ระบบตรวจหรือประเมินไม่ได้</p>
         {:else}
           <h2 id="gate-modal-title" class="status-title text-rejected">REJECTED (ไม่ผ่าน - ต้องส่งตรวจใหม่)</h2>
           <p class="status-subtitle">พบข้อผิดพลาดในสาระสำคัญ (หมวด 1 หรือ หมวด 2) จำเป็นต้องแก้ไขและส่งตรวจใหม่</p>
@@ -137,7 +146,7 @@
 
         <div class="metrics-grid">
           <div class="metric-box">
-            <span class="metric-val">{resultData.score_percentage ?? 100}%</span>
+            <span class="metric-val">{resultData.score_percentage ?? 0}%</span>
             <span class="metric-lbl">คะแนนสมบูรณ์</span>
           </div>
           <div class="metric-box green">

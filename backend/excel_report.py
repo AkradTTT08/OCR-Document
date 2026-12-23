@@ -27,11 +27,39 @@ except ImportError:
     logger.warning("openpyxl not installed. Install with: pip install openpyxl")
 
 
-def parse_qa_report_with_ai(report_text: str, filename: str) -> list[dict]:
+def parse_qa_report_parts(report_parts: list, filename: str) -> tuple[list[dict], int]:
+    """Findings of every report part, and how many parts the AI could not turn into findings."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _one(part):
+        info = {}
+        try:
+            return parse_qa_report_with_ai(part, filename, info), info.get('source') != 'regex'
+        except Exception as e:
+            logger.error(f"Failed to parse QA findings: {e}")
+            return [], False
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        parsed = list(pool.map(_one, report_parts))
+    rows, seen = [], set()
+    for part_rows, _ in parsed:
+        for row in part_rows or []:
+            if not isinstance(row, dict):
+                continue
+            key = (str(row.get('page_number')), str(row.get('issue') or '').strip())
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+    return rows, sum(1 for _, ok in parsed if not ok)
+
+
+def parse_qa_report_with_ai(report_text: str, filename: str, info: dict = None) -> list[dict]:
     """
     Use Gemini AI to parse the QA report text into structured rows for Excel.
-    Falls back to regex parsing if AI fails.
+    Falls back to regex parsing if AI fails; info['source'] then says 'regex' instead of 'ai'.
     """
+    info = info if info is not None else {}
+    info['source'] = 'ai'
     try:
         from ocr_engine import _get_gemini_client
         client = _get_gemini_client()
@@ -111,6 +139,7 @@ def parse_qa_report_with_ai(report_text: str, filename: str) -> list[dict]:
         logger.error(f"AI parsing failed, falling back to regex: {e}")
 
     # Fallback: basic regex parsing
+    info['source'] = 'regex'
     return parse_qa_report_regex(report_text, filename)
 
 
@@ -397,8 +426,12 @@ def generate_qa_excel(report_text: str, filename: str, doc_type: str = "Requirem
             f"Final Gate Result: {status_text} | Score: {score}% | "
             f"PASS: {exit_criteria_eval.get('passed_items',0)} | FAIL: {exit_criteria_eval.get('failed_items',0)} | N/A: {exit_criteria_eval.get('na_items',0)}"
         )
+        if exit_criteria_eval.get('unknown_items'):
+            sub_cell.value += f" | ประเมินไม่ได้: {exit_criteria_eval['unknown_items']}"
+        if exit_criteria_eval.get('coverage_gaps'):
+            sub_cell.value += " | ตรวจไม่ครบ: " + " / ".join(exit_criteria_eval['coverage_gaps'])
         sub_cell.font = Font(name='Tahoma', bold=True, size=11, color='FFFFFF')
-        status_color = '059669' if status_text == 'PASSED' else ('D97706' if status_text == 'CONDITIONAL_PASSED' else ('64748B' if str(status_text).startswith('UNVERIFIED') else 'DC2626'))
+        status_color = '059669' if status_text == 'PASSED' else ('D97706' if status_text == 'CONDITIONAL_PASSED' else ('64748B' if str(status_text).startswith(('UNVERIFIED', 'INCOMPLETE')) else 'DC2626'))
         sub_cell.fill = PatternFill(start_color=status_color, end_color=status_color, fill_type='solid')
         sub_cell.alignment = Alignment(horizontal='center', vertical='center')
         ws_exit.row_dimensions[2].height = 24
@@ -426,7 +459,7 @@ def generate_qa_excel(report_text: str, filename: str, doc_type: str = "Requirem
             vals = [
                 item.get('item_code', '-'), item.get('category', '-'), item.get('question_text', '-'),
                 item.get('target_metric', '100% (ผ่านบริบูรณ์)'), item.get('severity', 'Major'),
-                item_status, item_page_ref, item.get('remarks', '-') or '-', ev_text
+                ('ประเมินไม่ได้' if item_status == 'UNKNOWN' else item_status), item_page_ref, item.get('remarks', '-') or '-', ev_text
             ]
             for c_idx, val in enumerate(vals, 1):
                 c = ws_exit.cell(row=r_idx, column=c_idx, value=val)

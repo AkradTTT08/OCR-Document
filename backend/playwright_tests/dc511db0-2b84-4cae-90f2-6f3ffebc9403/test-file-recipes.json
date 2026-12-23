@@ -21,10 +21,10 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQAI999XIV001",
-      "SQAI999XIV002"
+      "SQAI9CXLE7001",
+      "SQAI9CXLE7002"
     ],
-    "made_at": "2026-12-16T13:43:38+07:00"
+    "made_at": "2026-12-23T16:21:44+07:00"
   },
   {
     "name": "MMAN-Import-Duplicate-Container.xlsx",
@@ -49,9 +49,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQAD999XJC001"
+      "SQAD9CXLEE001"
     ],
-    "made_at": "2026-12-16T13:43:39+07:00"
+    "made_at": "2026-12-23T16:21:44+07:00"
   },
   {
     "name": "MMAN-Import-Incomplete.xlsx",
@@ -75,9 +75,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQAM999XJM001"
+      "SQAM9CXLEK001"
     ],
-    "made_at": "2026-12-16T13:43:39+07:00"
+    "made_at": "2026-12-23T16:21:45+07:00"
   },
   {
     "name": "MMAN-Import-Invalid.xlsx",
@@ -101,9 +101,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQAV999XJQ001"
+      "SQAV9CXLEP001"
     ],
-    "made_at": "2026-12-16T13:43:40+07:00"
+    "made_at": "2026-12-23T16:21:46+07:00"
   },
   {
     "name": "TIFFA-MMAN-Export-Template.xlsx",
@@ -132,10 +132,10 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQAE999XJU001",
-      "SQAE999XJU002"
+      "SQAE9CXLEV001",
+      "SQAE9CXLEV002"
     ],
-    "made_at": "2026-12-16T13:43:40+07:00"
+    "made_at": "2026-12-23T16:21:46+07:00"
   },
   {
     "name": "CLIS-Import-Valid.xlsx",
@@ -154,10 +154,10 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQCU0342059",
-      "SQCU0342064"
+      "SQCU1770684",
+      "SQCU1770690"
     ],
-    "made_at": "2026-12-16T13:43:40+07:00"
+    "made_at": "2026-12-23T16:21:47+07:00"
   },
   {
     "name": "CLIS-Import-Duplicate-Container.xlsx",
@@ -176,9 +176,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQDU0342094"
+      "SQDU1770728"
     ],
-    "made_at": "2026-12-16T13:43:41+07:00"
+    "made_at": "2026-12-23T16:21:47+07:00"
   },
   {
     "name": "CLIS-Import-Invalid-Size.xlsx",
@@ -197,9 +197,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQEU0342122"
+      "SQEU1770763"
     ],
-    "made_at": "2026-12-16T13:43:41+07:00"
+    "made_at": "2026-12-23T16:21:47+07:00"
   },
   {
     "name": "CLIS-Import-Missing-Size.xlsx",
@@ -218,9 +218,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQFU0342168"
+      "SQFU1770807"
     ],
-    "made_at": "2026-12-16T13:43:41+07:00"
+    "made_at": "2026-12-23T16:21:48+07:00"
   },
   {
     "name": "CLIS-Import-Clean.xlsx",
@@ -240,10 +240,10 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQCU0342228",
-      "SQCU0342233"
+      "SQCU1770853",
+      "SQCU1770869"
     ],
-    "made_at": "2026-12-16T13:43:42+07:00"
+    "made_at": "2026-12-23T16:21:48+07:00"
   },
   {
     "name": "template-CLIS-Inbound-valid.xlsx",
@@ -257,10 +257,10 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQA999XKJ001",
-      "SQA999XKJ002"
+      "SQA9CXLFM001",
+      "SQA9CXLFM002"
     ],
-    "made_at": "2026-12-16T13:43:43+07:00"
+    "made_at": "2026-12-23T16:21:49+07:00"
   },
   {
     "name": "CLIS_Import_Duplicate.xlsx",
@@ -279,9 +279,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQGU0342310"
+      "SQGU1770945"
     ],
-    "made_at": "2026-12-16T13:43:43+07:00"
+    "made_at": "2026-12-23T16:21:49+07:00"
   },
   {
     "name": "CLIS_Import_Template.xlsx",
@@ -300,10 +300,10 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQHU0342340",
-      "SQHU0342355"
+      "SQHU1770980",
+      "SQHU1770996"
     ],
-    "made_at": "2026-12-16T13:43:43+07:00"
+    "made_at": "2026-12-23T16:21:50+07:00"
   },
   {
     "name": "CLIS_Import_Test.xlsx",
@@ -322,10 +322,10 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQJU0342389",
-      "SQJU0342394"
+      "SQJU1771032",
+      "SQJU1771048"
     ],
-    "made_at": "2026-12-16T13:43:44+07:00"
+    "made_at": "2026-12-23T16:21:50+07:00"
   },
   {
     "name": "container_template_v1.xlsx",
@@ -344,10 +344,10 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQKU0342422",
-      "SQKU0342438"
+      "SQKU1771078",
+      "SQKU1771083"
     ],
-    "made_at": "2026-12-16T13:43:44+07:00"
+    "made_at": "2026-12-23T16:21:51+07:00"
   },
   {
     "name": "Import_Test_Error.xlsx",
@@ -366,18 +366,18 @@
     "clear_hint": false,
     "bad_rows": 2,
     "last_keys": [
-      "SQLU0342456",
-      "SQLU0342461",
-      "SQLU0342477",
-      "SQLU0342482",
-      "SQLU0342498",
-      "SQLU0342501",
-      "SQLU0342517",
-      "SQLU0342522",
-      "SQLU0342538",
-      "SQLU0342543"
+      "SQLU1771115",
+      "SQLU1771120",
+      "SQLU1771136",
+      "SQLU1771141",
+      "SQLU1771157",
+      "SQLU1771162",
+      "SQLU1771178",
+      "SQLU1771183",
+      "SQLU1771199",
+      "SQLU1771202"
     ],
-    "made_at": "2026-12-16T13:43:44+07:00"
+    "made_at": "2026-12-23T16:21:51+07:00"
   },
   {
     "name": "Import_Valid_5.xlsx",
@@ -396,13 +396,13 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQNU0342561",
-      "SQNU0342577",
-      "SQNU0342582",
-      "SQNU0342598",
-      "SQNU0342601"
+      "SQNU1771220",
+      "SQNU1771236",
+      "SQNU1771241",
+      "SQNU1771257",
+      "SQNU1771262"
     ],
-    "made_at": "2026-12-16T13:43:45+07:00"
+    "made_at": "2026-12-23T16:21:51+07:00"
   },
   {
     "name": "MMAN_Error_Test.xlsx",
@@ -427,9 +427,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQAX999XLI001"
+      "SQAX9CXLGO001"
     ],
-    "made_at": "2026-12-16T13:43:45+07:00"
+    "made_at": "2026-12-23T16:21:52+07:00"
   },
   {
     "name": "TIFFAS-CLIS-Import-Template_EmptyMandatory.xlsx",
@@ -448,9 +448,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQPU0342635"
+      "SQPU1771296"
     ],
-    "made_at": "2026-12-16T13:43:46+07:00"
+    "made_at": "2026-12-23T16:21:52+07:00"
   },
   {
     "name": "TIFFAS-CLIS-Import-Template.xlsx",
@@ -469,9 +469,9 @@
     "clear_hint": false,
     "bad_rows": 1,
     "last_keys": [
-      "SQRU0342653",
-      "SQRU0342669"
+      "SQRU1771312",
+      "SQRU1771328"
     ],
-    "made_at": "2026-12-16T13:43:46+07:00"
+    "made_at": "2026-12-23T16:21:53+07:00"
   }
 ]

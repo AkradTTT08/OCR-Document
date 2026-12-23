@@ -11,6 +11,7 @@
   import { createEventDispatcher, onMount, onDestroy } from "svelte";
   import { fade } from "svelte/transition";
   import { toast } from "./toastStore.js";
+  import { downloadWithAuth } from "./authDownload.js";
   import { authUser, authEmail } from "./authStore.js";
   import { qaHistory, selectedHistory, loadQAHistoryFromDB, selectedProjectStore, qaSessionGroups, activeQAContext, loadQAGroupsFromDB, activeSidebarGroup, activeScanStatus, allGroups, qaRefinementFeedback } from "./qaHistoryStore.js";
   import GateResultModal from "./GateResultModal.svelte";
@@ -559,14 +560,13 @@
       { item_code: '4.3', category: 'Governance & Control', question_text: 'จัดทำเอกสารฉบับสะอาด (Clean Version) ที่ปิด Track Changes และ Remove Comment ร่างออกเรียบร้อย', target_metric: '0 Draft Comments (ฉบับสะอาด 100%)', severity: 'Major', is_mandatory: true }
     ];
 
-    let passedCnt = 0;
     let failedCnt = 0;
-    let naCnt = 0;
     let hasCat12Fail = false;
 
     const items = defaultItems.map(d => {
-      let st = 'PASS';
-      let rem = 'ตรวจสอบแล้วตรงตามเกณฑ์มาตรฐาน';
+      // No AI evaluation is stored for this result: only what the findings prove can be judged
+      let st = 'UNKNOWN';
+      let rem = 'ไม่มีผลประเมินของข้อนี้ — ไม่นับว่าผ่าน กรุณากด "ประเมินเกณฑ์ใหม่"';
       let evid = '';
       /** @type {number[]} */
       let pageNums = [];
@@ -594,14 +594,11 @@
         pageNums = Array.from(new Set(typos.map(f => Number(f.page_number)).filter(n => Number.isFinite(n) && n > 0)));
       }
 
-      if (st === 'PASS') passedCnt++;
-      else if (st === 'FAIL') {
+      if (st === 'FAIL') {
         failedCnt++;
         if (d.item_code.startsWith('1.') || d.item_code.startsWith('2.')) {
           hasCat12Fail = true;
         }
-      } else {
-        naCnt++;
       }
 
       return {
@@ -614,31 +611,24 @@
       };
     });
 
-    let finalStatus = 'PASSED';
-    let summaryRemarks = 'เอกสารผ่านเกณฑ์มาตรฐาน Exit Criteria ครบถ้วนบริบูรณ์ 100%';
-
-    if (failedCnt > 0) {
-      if (hasCat12Fail) {
-        finalStatus = 'REJECTED';
-        summaryRemarks = 'เอกสารไม่ผ่านเกณฑ์ Exit Criteria สาระสำคัญ (หมวด 1 หรือ 2) ต้องแก้ไขและส่งกลับมาตรวจใหม่';
-      } else {
-        finalStatus = 'CONDITIONAL_PASSED';
-        summaryRemarks = 'เอกสารผ่านเกณฑ์สาระสำคัญ (หมวด 1, 2, 4) พบข้อสังเกตเล็กน้อยในหมวดจัดหน้า/คำผิด (หมวด 3) สามารถแก้ไขและส่ง Final Copy ได้เลย';
-      }
-    }
-
-    const totalValid = items.length - naCnt;
-    const scorePct = totalValid > 0 ? Math.round((passedCnt / totalValid) * 100) : 100;
+    const unknownCnt = items.length - failedCnt;
+    const gaps = [`ไม่มีผลประเมิน Exit Criteria ${unknownCnt} จาก ${items.length} ข้อ`];
+    const finalStatus = hasCat12Fail ? 'REJECTED' : 'INCOMPLETE';
+    const summaryRemarks = hasCat12Fail
+      ? `เอกสารไม่ผ่านเกณฑ์ Exit Criteria สาระสำคัญ (หมวด 1 หรือ 2) และยังตรวจไม่ครบ: ${gaps[0]}`
+      : `ตรวจไม่ครบ จึงยังสรุปว่าผ่านไม่ได้: ${gaps[0]}`;
 
     return {
       template_id: 'universal-default',
       template_title: 'Universal Document Exit Criteria',
       status: finalStatus,
       total_items: items.length,
-      passed_items: passedCnt,
+      passed_items: 0,
       failed_items: failedCnt,
-      na_items: naCnt,
-      score_percentage: scorePct,
+      na_items: 0,
+      unknown_items: unknownCnt,
+      coverage_gaps: gaps,
+      score_percentage: 0,
       summary_remarks: summaryRemarks,
       items: items
     };
@@ -1223,7 +1213,8 @@
       const failed = g.items.filter((/** @type {any} */ i) => i.status === 'FAIL').length;
       const na = g.items.filter((/** @type {any} */ i) => i.status === 'NA' || i.status === 'N/A').length;
       const totalValid = g.items.length - na;
-      const score = totalValid > 0 ? Math.round((passed / totalValid) * 100) : 100;
+      const unknown = totalValid - passed - failed;
+      const score = totalValid > 0 ? Math.round((passed / totalValid) * 100) : 0;
       
       const hasCat12Fail = g.items.some((/** @type {any} */ i) => {
         if (i.status !== 'FAIL') return false;
@@ -1243,9 +1234,9 @@
       });
 
       let status = 'PASSED';
-      if (failed > 0) {
-        status = hasCat12Fail ? 'REJECTED' : 'CONDITIONAL_PASSED';
-      }
+      if (hasCat12Fail) status = 'REJECTED';
+      else if (unknown > 0 || totalValid === 0 || evalData.coverage_gaps?.length > 0) status = 'INCOMPLETE';
+      else if (failed > 0) status = 'CONDITIONAL_PASSED';
 
       return {
         ...g,
@@ -1253,11 +1244,15 @@
         passed,
         failed,
         na,
+        unknown,
         total: g.items.length,
         status
       };
     });
   })();
+
+  // Reasons the document was not fully checked; while any remain the result is never shown as a pass
+  $: coverageGaps = scanResult?.exit_criteria_eval?.coverage_gaps || [];
 
   $: activeTabItems = (() => {
     const evalData = scanResult?.exit_criteria_eval;
@@ -1284,15 +1279,16 @@
 
   $: activeTabStats = (() => {
     const evalData = scanResult?.exit_criteria_eval;
-    if (!evalData) return { score: 100, passed: 0, failed: 0, na: 0, status: 'PASSED' };
+    if (!evalData) return { score: 0, passed: 0, failed: 0, na: 0, unknown: 0, status: 'INCOMPLETE' };
 
     if (selectedCriteriaTab === 'all') {
       return {
-        score: evalData.score_percentage ?? 100,
+        score: evalData.score_percentage ?? 0,
         passed: evalData.passed_items ?? 0,
         failed: evalData.failed_items ?? 0,
         na: evalData.na_items ?? 0,
-        status: evalData.status || 'PASSED'
+        unknown: evalData.unknown_items ?? 0,
+        status: evalData.status || 'INCOMPLETE'
       };
     }
 
@@ -1303,16 +1299,18 @@
         passed: found.passed,
         failed: found.failed,
         na: found.na,
+        unknown: found.unknown,
         status: found.status
       };
     }
 
     return {
-      score: evalData.score_percentage ?? 100,
+      score: evalData.score_percentage ?? 0,
       passed: evalData.passed_items ?? 0,
       failed: evalData.failed_items ?? 0,
       na: evalData.na_items ?? 0,
-      status: evalData.status || 'PASSED'
+      unknown: evalData.unknown_items ?? 0,
+      status: evalData.status || 'INCOMPLETE'
     };
   })();
 
@@ -1577,7 +1575,8 @@
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP Error: ${response.status}`);
+        const errBody = await response.json().catch(() => ({}));
+        throw new Error(errBody.message || errBody.error || `HTTP Error: ${response.status}`);
       }
 
       const reader = response.body.getReader();
@@ -1788,6 +1787,19 @@
     }
   }
 
+  let isDownloadingExcel = false;
+  async function downloadExcel() {
+    if (isDownloadingExcel || !scanResult?.excel_url) return;
+    isDownloadingExcel = true;
+    try {
+      await downloadWithAuth(scanResult.excel_url, "QA_Report.xlsx");
+    } catch (err) {
+      toast(`ดาวน์โหลด Excel ไม่สำเร็จ: ${err.message}`, "error");
+    } finally {
+      isDownloadingExcel = false;
+    }
+  }
+
   function resetForm() {
     file = null;
     scanResult = null;
@@ -1935,7 +1947,8 @@
           group_type: scanResult.group_type || scanGroupType || '',
           extracted_text: scanResult.extracted_text || scanResult.raw_text || '',
           report: scanResult.report || '',
-          qa_findings: scanResult.qa_findings || []
+          qa_findings: scanResult.qa_findings || [],
+          coverage_gaps: scanResult.exit_criteria_eval?.coverage_gaps || []
         })
       });
       const data = await res.json();
@@ -1948,7 +1961,7 @@
         excel_url: data.excel_url || scanResult.excel_url
       };
       gateResultData = data.exit_criteria_eval;
-      toast(`ประเมิน Exit Criteria Review Gate ใหม่สำเร็จ (${data.exit_criteria_eval?.status || 'DONE'} — ${data.exit_criteria_eval?.score_percentage ?? 100}%)`, 'success');
+      toast(`ประเมิน Exit Criteria Review Gate ใหม่สำเร็จ (${data.exit_criteria_eval?.status || 'DONE'} — ${data.exit_criteria_eval?.score_percentage ?? 0}%)`, data.exit_criteria_eval?.status === 'INCOMPLETE' ? 'error' : 'success');
     } catch (err) {
       console.error('Re-evaluate exit criteria error:', err);
       toast('เกิดข้อผิดพลาดในการประเมิน Exit Criteria ใหม่: ' + err.message, 'error');
@@ -3013,20 +3026,14 @@
           {/if}
 
           {#if scanResult.excel_url}
-            <a 
-              href={scanResult.excel_url} 
-              download 
-              target="_blank" 
-              rel="noopener noreferrer" 
-              class="btn-download-excel"
-            >
+            <button type="button" class="btn-download-excel" on:click={downloadExcel} disabled={isDownloadingExcel}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="7 10 12 15 17 10"></polyline>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
               ดาวน์โหลด Excel
-            </a>
+            </button>
           {/if}
 
           <button type="button" class="btn-outline-action" on:click={resetForm} disabled={isSendingEmail}>
@@ -3048,6 +3055,17 @@
         </div>
       </div>
 
+      {#if coverageGaps.length > 0}
+        <div class="coverage-warning" role="alert">
+          <strong>⚠️ ตรวจไม่ครบ — ยังสรุปว่าผ่านไม่ได้</strong>
+          <ul>
+            {#each coverageGaps as gap}
+              <li>{gap}</li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+
       <!-- Quick Navigation Bar -->
       <div class="quick-nav-bar">
         <span class="nav-label">
@@ -3066,7 +3084,7 @@
           </button>
         {:else}
           <button type="button" class="btn-quick-nav" on:click={() => scrollToSection('qa-findings-section')} style="border-color: rgba(52, 211, 153, 0.3);">
-            ✅ QA Audit Findings (ผ่าน)
+            {coverageGaps.length > 0 ? '⚠️ QA Audit Findings (ตรวจไม่ครบ)' : '✅ QA Audit Findings (ผ่าน)'}
           </button>
         {/if}
         {#if scanResult.exit_criteria_eval}
@@ -3090,6 +3108,7 @@
         pageIssueSummary={scanResult.page_issue_summary || null}
         filename={scanResult.filename || ""}
         isLoadingPages={isLoadingInspectorPages}
+        incomplete={coverageGaps.length > 0}
       />
 
       <!-- QA Findings Report Card (Always show) -->
@@ -3099,6 +3118,8 @@
             <h3>📊 QA Audit Findings Report</h3>
             {#if scanResult.qa_findings && scanResult.qa_findings.length > 0}
               <span class="template-badge">ประเด็นที่พบจากการวิเคราะห์</span>
+            {:else if coverageGaps.length > 0}
+              <span class="template-badge">⚠️ ตรวจไม่ครบ</span>
             {:else}
               <span class="template-badge" style="background: rgba(52, 211, 153, 0.15); color: #34d399; border-color: rgba(52, 211, 153, 0.3);">✅ ผ่านการตรวจสอบ</span>
             {/if}
@@ -3111,6 +3132,10 @@
               <button type="button" class="btn-mini-autofix" on:click={sendFindingsToDocCreation} disabled={isSendingToDocCreation}>
                 🔄 ส่งแก้ไขใน QA Doc Creation
               </button>
+            {:else if coverageGaps.length > 0}
+              <span class="gate-status-pill status-incomplete">
+                ไม่พบประเด็นในส่วนที่ตรวจได้
+              </span>
             {:else}
               <span class="gate-status-pill status-passed">
                 ✅ ไม่พบข้อผิดพลาด
@@ -3172,6 +3197,12 @@
                     <td class="remarks-cell">{finding.recommendation || '-'}</td>
                   </tr>
                 {/each}
+              {:else if coverageGaps.length > 0}
+                <tr>
+                  <td colspan="7" style="text-align: center; padding: 40px 20px;">
+                    ไม่พบประเด็นในส่วนที่ตรวจได้ แต่ยังตรวจเอกสารไม่ครบ จึงยังสรุปว่าไม่มีข้อผิดพลาดไม่ได้
+                  </td>
+                </tr>
               {:else}
                 <tr>
                   <td colspan="7" style="text-align: center; padding: 40px 20px;">
@@ -3234,7 +3265,7 @@
                 <span class="tab-badge">{scanResult.exit_criteria_eval.items ? scanResult.exit_criteria_eval.items.length : 0} ข้อ</span>
                 {#if scanResult.exit_criteria_eval.failed_items > 0}
                   <span class="tab-status-dot red" title="มีข้อที่ไม่ผ่าน"></span>
-                {:else}
+                {:else if scanResult.exit_criteria_eval.status === 'PASSED'}
                   <span class="tab-status-dot green" title="ผ่านทุกข้อ"></span>
                 {/if}
               </button>
@@ -3279,6 +3310,12 @@
               <span class="stat-num">{activeTabStats.na}</span>
               <span class="stat-lbl">ข้าม (N/A)</span>
             </div>
+            {#if activeTabStats.unknown > 0}
+              <div class="summary-stat gray">
+                <span class="stat-num">{activeTabStats.unknown}</span>
+                <span class="stat-lbl">ประเมินไม่ได้</span>
+              </div>
+            {/if}
           </div>
 
           <!-- Categorized Checklist Items -->
@@ -3323,7 +3360,7 @@
                       </td>
                       <td class="status-cell" style="text-align: center;">
                         <span class="badge-status status-tag-{item.status.toLowerCase()}">
-                          {item.status === 'PASS' ? '✅ PASS' : item.status === 'FAIL' ? '❌ FAIL' : '⚪ N/A'}
+                          {item.status === 'PASS' ? '✅ PASS' : item.status === 'FAIL' ? '❌ FAIL' : item.status === 'UNKNOWN' ? '❔ ประเมินไม่ได้' : '⚪ N/A'}
                         </span>
                       </td>
                       <td style="text-align: center;">
@@ -4889,6 +4926,8 @@
     color: #34d399;
     text-decoration: none;
     border-radius: 10px;
+    font-family: inherit;
+    cursor: pointer;
     font-weight: 600;
     font-size: 13px;
     transition: all 0.2s ease;
@@ -5003,6 +5042,23 @@
     background: rgba(16, 185, 129, 0.18);
     border: 1px solid rgba(16, 185, 129, 0.4);
     color: #34d399;
+  }
+  .coverage-warning {
+    margin: 0 0 16px;
+    padding: 14px 18px;
+    border-radius: 12px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    color: var(--text-main, #f8fafc);
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .coverage-warning ul { margin: 6px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+  .gate-status-pill.status-incomplete,
+  .tab-status-pill.status-incomplete {
+    background: rgba(148, 163, 184, 0.18);
+    border: 1px solid rgba(148, 163, 184, 0.45);
+    color: #cbd5e1;
   }
   .gate-status-pill.status-conditional_passed {
     background: rgba(245, 158, 11, 0.18);
@@ -5325,6 +5381,7 @@
 
   .status-tag-pass { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.38); }
   .status-tag-fail { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.38); }
+  .status-tag-unknown { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
   .status-tag-na { background: rgba(148, 163, 184, 0.16); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.35); }
 
   .badge-sev {

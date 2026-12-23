@@ -20,6 +20,7 @@ bp = Blueprint('exit_criteria', __name__)
 
 from datetime import datetime
 from core.auth import admin_required, get_request_user_payload, token_required
+from core.project_access import allowed_project_keys, authorize_project, can_access, forbidden
 from core.qa_helpers import (
     _is_false_future_be_date_claim,
     _split_text_into_logical_pages,
@@ -220,23 +221,60 @@ def _normalize_doc_type_aliases(raw_doc_type: str, doc_text: str = '') -> list:
     return candidates
 
 
-class _SkipGemini(Exception):
-    """The answer came from the MCP client's model; no Gemini call."""
-
-
 EXIT_CRITERIA_DOC_PLACEHOLDER = (
     "(ใช้เนื้อหาเอกสารฉบับเดียวกับที่ได้รับใน prepare_qa_consult — มีแผนผังโครงสร้างหน้า "
     "และป้าย --- [หน้า N | บทบาทหน้า] --- อยู่แล้ว ไม่ต้องส่งซ้ำ)"
 )
 
 
+# Longest document text sent to the Exit Criteria AI and stored with a QA transaction.
+MAX_CONSULT_DOC_CHARS = 450000
+# Before parts were introduced the audit AI only read this much of a document.
+_LEGACY_AUDIT_CHARS = 120000
+
+_UNKNOWN_REMARK = 'ระบบยังประเมินข้อนี้ไม่ได้ (AI ไม่ได้ให้ผลของข้อนี้) — ไม่นับว่าผ่าน กรุณาประเมินใหม่หรือให้ผู้ตรวจยืนยัน'
+
+
+def _clean_gaps(coverage_gaps) -> list:
+    """Unique non-empty reasons why the document was not fully checked."""
+    if not isinstance(coverage_gaps, (list, tuple)):
+        return []
+    return list(dict.fromkeys(str(g).strip() for g in coverage_gaps if str(g or '').strip()))
+
+
+def incomplete_evaluation(reason: str, coverage_gaps: list = None) -> dict:
+    """Gate result to use when the evaluation itself could not run: never a pass."""
+    gaps = _clean_gaps([*(coverage_gaps or []), reason])
+    return {
+        'template_id': '', 'template_title': 'Exit Criteria', 'status': 'INCOMPLETE',
+        'total_items': 0, 'passed_items': 0, 'failed_items': 0, 'na_items': 0, 'unknown_items': 0,
+        'score_percentage': 0, 'coverage_gaps': gaps,
+        'summary_remarks': 'ตรวจไม่ครบ จึงยังสรุปว่าผ่านไม่ได้: ' + ' / '.join(gaps),
+        'items': []
+    }
+
+
+def _stored_coverage_gaps(stored_eval, extracted_text: str) -> list:
+    """Gaps of the original scan. Re-evaluating the criteria does not re-read the document, so they still apply."""
+    stored = stored_eval if isinstance(stored_eval, dict) else {}
+    gaps = _clean_gaps(stored.get('coverage_gaps'))
+    size = len(extracted_text or '')
+    if 'coverage_gaps' not in stored and size > _LEGACY_AUDIT_CHARS:
+        gaps.append(f'การสแกนครั้งนั้น AI อ่านเพียง {_LEGACY_AUDIT_CHARS:,} ตัวอักษรแรกจาก {size:,} — ต้องสแกนเอกสารใหม่')
+    return gaps
+
+
 def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', project_id = None, qa_findings: list = None, custom_items_override: list = None, dry_run: bool = False,
-                                    prompt_only: bool = False, ai_items: list = None):
+                                    prompt_only: bool = False, ai_items: list = None, coverage_gaps: list = None):
     """
     Evaluates document text against Exit Criteria items using Gemini AI + Deterministic QA Findings Cross-Check.
     Combines universal baseline criteria ('ALL') with specific criteria for doc_type (e.g. SRS, Test Case, Project Plan).
     Supports custom_items_override and dry_run=True for sandbox testing without DB side-effects.
     Returns evaluation summary, status, and itemized results.
+
+    Never passes what was not checked: an item without a valid AI answer is 'UNKNOWN', and any UNKNOWN item
+    or coverage gap (pages not read, parts not analysed) turns a would-be pass into 'INCOMPLETE'.
+    qa_findings=None means no audit findings are available; [] means the audit found none.
 
     For an MCP client that evaluates with its own model (saves Spectra's Gemini tokens):
       prompt_only=True  -> no AI call; returns {'prompt', 'items', 'template_title', 'template_id'} with the
@@ -249,7 +287,11 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
     import re
     import uuid
     from db_ingestion import get_db_connection
-    from ocr_engine import _get_gemini_client
+    from gemini_utils import generate_content_with_rotation, resolve_configured_model, _safe_extract_response_text
+
+    gaps = _clean_gaps(coverage_gaps)
+    if len(doc_text or '') > MAX_CONSULT_DOC_CHARS:
+        gaps.append(f'เอกสารยาว {len(doc_text):,} ตัวอักษร การประเมินเกณฑ์อ่านได้เพียง {MAX_CONSULT_DOC_CHARS:,} ตัวอักษรแรก')
 
     DEFAULT_UNIVERSAL_ITEMS = [
         ('1.1', 'Defect & Comment Resolution', 'ต้องไม่มีข้อบกพร่อง (Defect) ระดับ Critical หรือ High คงค้างในเอกสาร', '0 Critical/High Bugs (ผ่าน 100%)', 'Critical', True, 1),
@@ -519,7 +561,7 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
 
     _doc_pages_for_ec = annotate_pages_with_roles(_split_text_into_logical_pages(doc_text or ""))
     _ec_structure_map = build_document_structure_map(_doc_pages_for_ec)
-    _doc_text_for_prompt = EXIT_CRITERIA_DOC_PLACEHOLDER if prompt_only else doc_text[:450000]
+    _doc_text_for_prompt = EXIT_CRITERIA_DOC_PLACEHOLDER if prompt_only else (doc_text or "")[:MAX_CONSULT_DOC_CHARS]
     if not prompt_only and _ec_structure_map and not _doc_text_for_prompt.startswith("=== แผนผังโครงสร้างหน้าเอกสาร"):
         _doc_text_for_prompt = f"{_ec_structure_map}\n\n{_doc_text_for_prompt}"
 
@@ -580,91 +622,70 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                       for info in items_dict.values()],
         }
 
-    eval_items_res = []
-    if ai_items is not None:
-        eval_items_res = [it for it in ai_items if isinstance(it, dict)]
-    try:
-        if ai_items is not None:
-            raise _SkipGemini()
-        client = _get_gemini_client()
-        qa_consult_primary = os.environ.get('QA_CONSULT_MODEL', 'gemini-3.1-flash-lite')
-        gemini_model = os.environ.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')
-        fallback_models = []
-        for m in [qa_consult_primary, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', gemini_model, 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite']:
-            if m and m not in fallback_models:
-                fallback_models.append(m)
-        
-        for model_name in fallback_models:
-            try:
-                res = client.models.generate_content(model=model_name, contents=prompt)
-                if res and res.text:
-                    clean_text = res.text.strip()
-                    if clean_text.startswith("```"):
-                        clean_text = re.sub(r'^```(?:json)?\s*', '', clean_text)
-                        clean_text = re.sub(r'\s*```$', '', clean_text)
-                    json_match = re.search(r'\[[\s\S]*\]', clean_text)
-                    if json_match:
-                        clean_text = json_match.group(0)
-                    eval_items_res = json.loads(clean_text)
-                    
-                    if hasattr(res, 'usage_metadata'):
-                        try:
-                            from db_ingestion import log_api_usage
-                            used_model = getattr(res, 'model_version', None) or model_name
-                            log_api_usage("Exit_Criteria", used_model, res.usage_metadata)
-                        except Exception as usage_err:
-                            logger.error(f"Failed to log API usage: {usage_err}")
-                    break
-            except Exception as e:
-                logger.warning(f"Exit criteria AI eval attempt failed with {model_name}: {e}")
-                continue
-    except _SkipGemini:
-        pass
-    except Exception as client_err:
-        logger.error(f"Failed to initialize Gemini client for exit criteria: {client_err}")
+    def _ask_ai(ask: str) -> list:
+        """The AI's JSON array, or [] when the call or its answer is unusable."""
+        try:
+            res, _ = generate_content_with_rotation(
+                contents=ask,
+                preferred_model=resolve_configured_model('QA_CONSULT_MODEL', 'gemini-3.1-flash-lite'),
+                max_output_tokens=16384,
+                timeout_ms=120000,
+                endpoint_name="Exit_Criteria",
+            )
+            found = re.search(r'\[[\s\S]*\]', _safe_extract_response_text(res))
+            parsed = json.loads(found.group(0)) if found else []
+            return [it for it in parsed if isinstance(it, dict)]
+        except Exception as e:
+            logger.warning(f"Exit criteria AI evaluation failed: {e}")
+            return []
 
-    # Build multi-key normalized lookup map so prefixed codes like "[Test Case-1.1]" or "TestCase-1.1" resolve cleanly
     def _norm_code(c: str) -> str:
-        s = str(c or '').strip()
-        s = re.sub(r'^\[+|\]+$', '', s).strip()
-        return s
+        return re.sub(r'^\[+|\]+$', '', str(c or '').strip()).strip()
 
-    results_map = {}
-    results_map_compact = {}
-    ordered_ai_items = []
-    for idx_ai, item in enumerate(eval_items_res):
-        if not isinstance(item, dict):
-            continue
-        ordered_ai_items.append(item)
-        raw_c = _norm_code(item.get('item_code', ''))
-        if raw_c:
-            results_map[raw_c] = item
-            results_map[raw_c.upper()] = item
-            compact_c = re.sub(r'\s+', '', raw_c).upper()
-            results_map_compact[compact_c] = item
+    def _compact_code(c: str) -> str:
+        return re.sub(r'\s+', '', _norm_code(c)).upper()
 
-    def _lookup_ai_eval(item_code: str, raw_base_code: str, item_idx: int) -> dict:
-        nc = _norm_code(item_code)
-        if nc in results_map:
-            return results_map[nc]
-        if nc.upper() in results_map:
-            return results_map[nc.upper()]
-        comp = re.sub(r'\s+', '', nc).upper()
-        if comp in results_map_compact:
-            return results_map_compact[comp]
-        # Try base code if unambiguous or when only 1 template was returned
-        nb = _norm_code(raw_base_code)
-        if nb and nb in results_map and len(items_dict) == len(ordered_ai_items):
-            return results_map[nb]
-        # Positional fallback when AI returned exact same number of items in order
-        if len(ordered_ai_items) == len(items_dict) and 0 <= item_idx < len(ordered_ai_items):
-            return ordered_ai_items[item_idx]
-        return {}
-    
+    _status_alias = {'PASSED': 'PASS', 'FAILED': 'FAIL', 'N/A': 'NA'}
+
+    def _ai_status(ev: dict) -> str:
+        st = str((ev or {}).get('status') or '').strip().upper()
+        st = _status_alias.get(st, st)
+        return st if st in ('PASS', 'FAIL', 'NA') else ''
+
+    known_codes = {_compact_code(c) for c in items_dict}
+
+    def _match_answers(answers: list) -> dict:
+        """item_code -> the AI's answer; tolerates codes like "[Test Case-1.1]" or a missing prefix."""
+        by_code = {_compact_code(it.get('item_code')): it for it in answers if _compact_code(it.get('item_code'))}
+        same_count = len(answers) == len(items_dict)
+        matched = {}
+        for idx, (code, info) in enumerate(items_dict.items()):
+            hit = by_code.get(_compact_code(code))
+            if hit is None and same_count:
+                hit = by_code.get(_compact_code(info.get('raw_code')))
+                # By position only when that answer does not name another item of the checklist
+                if hit is None and _compact_code(answers[idx].get('item_code')) not in known_codes:
+                    hit = answers[idx]
+            if hit is not None:
+                matched[code] = hit
+        return matched
+
+    if ai_items is not None:
+        ai_by_code = _match_answers([it for it in ai_items if isinstance(it, dict)])
+    else:
+        ai_by_code = _match_answers(_ask_ai(prompt))
+        missing = [c for c in items_dict if not _ai_status(ai_by_code.get(c))]
+        if missing:
+            logger.warning(f"Exit criteria: {len(missing)}/{len(items_dict)} items unanswered, asking once more")
+            again = _match_answers(_ask_ai(
+                f"{prompt}\n\nรอบนี้ให้ตอบเฉพาะ item_code ต่อไปนี้ให้ครบทุกข้อ: {json.dumps(missing, ensure_ascii=False)}"))
+            ai_by_code.update({c: again[c] for c in missing if _ai_status(again.get(c))})
+
     evaluated_items = []
     passed_count = 0
     failed_count = 0
     na_count = 0
+    unknown_count = 0
     
     has_cat1_2_fail = False
     
@@ -675,16 +696,16 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
     has_sections = doc_lower.count('## ') >= 3 or doc_lower.count('section') >= 3
     is_well_structured = has_document_control and has_sections and (len(high_critical) == 0)
     
-    for item_idx, (item_code, item_info) in enumerate(items_dict.items()):
+    for item_code, item_info in items_dict.items():
         raw_base_code = item_info.get('raw_code', item_code)
         base_code_clean = re.sub(r'^.*-', '', str(raw_base_code or item_code)).strip()
         q_lower = (item_info.get('question_text') or '').lower()
         cat_text = item_info.get('category') or ''
 
-        ai_eval = _lookup_ai_eval(item_code, raw_base_code, item_idx)
-        status = (ai_eval.get('status') or '').strip().upper() if ai_eval else ''
-        remarks = (ai_eval.get('remarks') or '').strip() if ai_eval else ''
-        evidence = (ai_eval.get('evidence_text') or '').strip() if ai_eval else ''
+        ai_eval = ai_by_code.get(item_code) or {}
+        status = _ai_status(ai_eval)
+        remarks = str(ai_eval.get('remarks') or '').strip()
+        evidence = str(ai_eval.get('evidence_text') or '').strip()
 
         # Deterministic Cross-Check 1: Item 1.1 ("ไม่มี Defect ระดับ Critical / High คงค้างในเอกสาร")
         is_crit_defect_gate_item = (
@@ -703,7 +724,7 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                     top_lines.append(f"...และอีก {len(high_critical) - 4} รายการ (ดูครบทั้งหมดในตาราง QA Audit Findings)")
                 remarks = f"ไม่ผ่านเกณฑ์ — ตรวจพบข้อบกพร่องความรุนแรงระดับ Critical/High ในเอกสารจำนวน {len(high_critical)} รายการ (เป้าหมายต้องเป็น 0 รายการ)"
                 evidence = "\n".join(top_lines)
-            elif status == 'FAIL' and len(high_critical) == 0:
+            elif status == 'FAIL' and qa_findings is not None:
                 status = 'PASS'
                 remarks = 'ผลการตรวจ QA Analysis ไม่พบ Defect ระดับ Critical หรือ High คงค้างในเอกสาร (0 Critical/High Findings)'
                 evidence = 'QA Audit Findings: 0 Critical / 0 High'
@@ -785,7 +806,7 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                 evidence = f'QA Findings พบคำผิด {len(typos)} รายการ (ไม่เกินเกณฑ์)' if typos else 'ไม่พบคำผิดจาก QA Analysis'
 
         # Fallback reasoning from findings if AI evaluation didn't return a valid status for this item
-        if not status or status not in ['PASS', 'FAIL', 'NA']:
+        if not status:
             if is_crit_defect_gate_item and high_critical:
                 status = 'FAIL'
                 top_lines = [
@@ -802,8 +823,9 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                 remarks = f"พบคำผิดหรือการสะกดคำไม่ถูกต้อง {len(typos)} รายการ"
                 evidence = typos[0].get('issue', '')
             else:
-                status = 'PASS'
-                remarks = 'ตรวจสอบแล้วตรงตามเกณฑ์มาตรฐาน'
+                status = 'UNKNOWN'
+                remarks = _UNKNOWN_REMARK
+                evidence = ''
 
         if status == 'PASS':
             passed_count += 1
@@ -827,8 +849,10 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                 or not is_cat3_formatting
             ):
                 has_cat1_2_fail = True
-        else:
+        elif status == 'NA':
             na_count += 1
+        else:
+            unknown_count += 1
 
         # Resolve page numbers AND exact location deterministically with Page-Role Awareness
         _page_roles_map = {int(dp['page_number']): dp for dp in _doc_pages_for_ec if dp.get('page_number')}
@@ -926,10 +950,19 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
         })
 
     total_items = len(evaluated_items)
-    score_pct = round((passed_count / (total_items - na_count)) * 100, 2) if (total_items - na_count) > 0 else 100.0
+    score_pct = round((passed_count / (total_items - na_count)) * 100, 2) if (total_items - na_count) > 0 else 0.0
+
+    if unknown_count:
+        gaps.append(f'ประเมินเกณฑ์ไม่ได้ {unknown_count} จาก {total_items} ข้อ')
+    if na_count == total_items:
+        gaps.append('ไม่มีเกณฑ์ข้อใดถูกประเมินจริง (ทุกข้อเป็น N/A)')
+    gaps = _clean_gaps(gaps)
 
     # Determine Final Gate Assessment Rule (synchronized with Critical/High QA Findings)
-    if failed_count == 0 and len(high_critical) == 0:
+    if gaps and not has_cat1_2_fail and len(high_critical) == 0:
+        final_status = 'INCOMPLETE'
+        summary_remarks = 'ตรวจไม่ครบ จึงยังสรุปว่าผ่านไม่ได้: ' + ' / '.join(gaps)
+    elif failed_count == 0 and len(high_critical) == 0:
         final_status = 'PASSED'
         summary_remarks = 'เอกสารผ่านเกณฑ์มาตรฐาน Exit Criteria ครบถ้วนบริบูรณ์ 100%'
     elif not has_cat1_2_fail and len(high_critical) == 0:
@@ -938,6 +971,8 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
     else:
         final_status = 'REJECTED'
         summary_remarks = f'เอกสารไม่ผ่านเกณฑ์ Exit Criteria สาระสำคัญ (ไม่ผ่าน {failed_count} ข้อ / Critical-High Findings {len(high_critical)} รายการ) ต้องแก้ไขและส่งกลับมาตรวจใหม่'
+        if gaps:
+            summary_remarks += ' — และยังตรวจไม่ครบ อาจมีปัญหาอื่นอีก: ' + ' / '.join(gaps)
 
     # Save evaluation log in DB if possible (skip on dry_run)
     if conn and not dry_run:
@@ -1010,6 +1045,8 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
         'passed_items': passed_count,
         'failed_items': failed_count,
         'na_items': na_count,
+        'unknown_items': unknown_count,
+        'coverage_gaps': gaps,
         'score_percentage': score_pct,
         'summary_remarks': summary_remarks,
         'items': evaluated_items
@@ -1037,13 +1074,14 @@ def reevaluate_exit_criteria_api():
         group_name = data.get('group_name') or 'General'
         group_type = data.get('group_type') or ''
         project_code = ''
+        coverage_gaps = _clean_gaps(data.get('coverage_gaps'))
 
         if transaction_id:
             conn = get_db_connection()
             cur = conn.cursor()
             cur.execute("""
                 SELECT t.project_id, t.filename, t.doc_type, t.extracted_text, t.qa_report,
-                       t.qa_findings, t.group_name, t.group_type, p.project_code
+                       t.qa_findings, t.group_name, t.group_type, p.project_code, t.exit_criteria_eval
                 FROM qa_transactions t
                 LEFT JOIN projects p ON t.project_id = p.project_id
                 WHERE CAST(t.id AS TEXT) = %s
@@ -1054,6 +1092,8 @@ def reevaluate_exit_criteria_api():
             conn.close()
             if not row:
                 return jsonify({'error': 'ไม่พบข้อมูลประวัติการตรวจเอกสาร (Transaction Not Found)'}), 404
+            if not can_access(row[0], row[8]):
+                return forbidden()
             project_id = str(row[0]) if row[0] else project_id
             filename = row[1] or filename
             doc_type = doc_type_override or row[2] or row[7] or 'ALL'
@@ -1063,6 +1103,11 @@ def reevaluate_exit_criteria_api():
             group_name = row[6] or group_name
             group_type = row[7] or group_type
             project_code = row[8] or ''
+            coverage_gaps = _stored_coverage_gaps(row[9], row[3])
+        elif project_id:
+            project_id, err = authorize_project(project_id)
+            if err:
+                return err
 
         if not extracted_text.strip() and not qa_report.strip():
             return jsonify({'error': 'ไม่พบเนื้อหาเอกสารสำหรับประเมิน Exit Criteria ใหม่'}), 400
@@ -1072,7 +1117,8 @@ def reevaluate_exit_criteria_api():
             eval_source_text,
             doc_type=doc_type or group_type or 'ALL',
             project_id=project_id,
-            qa_findings=qa_findings
+            qa_findings=qa_findings,
+            coverage_gaps=coverage_gaps
         )
 
         excel_download_url = ''
@@ -1142,6 +1188,10 @@ def handle_exit_criteria_templates():
             if doc_type:
                 query += " AND (UPPER(TRIM(t.doc_type)) = UPPER(TRIM(%s)) OR UPPER(TRIM(t.doc_type)) = 'ALL')"
                 params.append(doc_type)
+            allowed = allowed_project_keys()
+            if allowed is not None:
+                query += " AND (t.project_id IS NULL OR LOWER(t.project_id::text) = ANY(%s) OR LOWER(p.project_code) = ANY(%s))"
+                params += [allowed, allowed]
                 
             query += " GROUP BY t.template_id, p.project_name, p.project_code ORDER BY (CASE WHEN UPPER(TRIM(t.doc_type)) = 'ALL' THEN 0 ELSE 1 END), t.created_at DESC;"
             cur.execute(query, params)
@@ -1256,6 +1306,10 @@ def handle_single_exit_criteria_template(template_id):
                 cur.close()
                 conn.close()
                 return jsonify({'error': 'Template not found'}), 404
+            if t[1] and not can_access(t[1], t[10]):
+                cur.close()
+                conn.close()
+                return forbidden()
                 
             cur.execute("""
                 SELECT item_id, item_code, category, question_text, target_metric, severity, is_mandatory, order_index
@@ -1401,6 +1455,10 @@ def preview_effective_exit_criteria():
         raw_pid = request.args.get('project_id')
         safe_p_id = str(raw_pid).strip() if (raw_pid and str(raw_pid).strip() and str(raw_pid).lower() not in ('none', 'all', 'global')) else None
         candidate_types = _normalize_doc_type_aliases(doc_type, '')
+        if safe_p_id:
+            safe_p_id, err = authorize_project(safe_p_id)
+            if err:
+                return err
 
         conn = get_db_connection()
         cur = conn.cursor()

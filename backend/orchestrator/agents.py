@@ -1,11 +1,13 @@
 import re
 import logging
-from typing import Dict, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Dict, Iterator, List, Optional
 
 from gemini_utils import (
     build_fallback_models,
     build_untrusted_block,
     classify_gemini_error,
+    extract_response_finish_reason,
     generate_content_with_rotation,
     get_bangkok_now,
     resolve_configured_model,
@@ -247,9 +249,53 @@ class FinalReviewerAgent:
         return state
 
 
+# A document longer than this is audited in parts, so the model reads all of it.
+CONSULT_PART_CHARS = 100000
+CONSULT_MAX_PARTS = 12
+_PAGE_HEADER_RE = re.compile(r"(?m)^---\s*\[(?:หน้า|Page)\s+(\d+)[^\]]*\]\s*---\s*$")
+
+
+def split_document_for_consult(text: str, max_chars: int = CONSULT_PART_CHARS) -> List[Dict[str, str]]:
+    """Split at page boundaries into parts of at most max_chars: [{'text', 'pages'}]. Nothing is dropped."""
+    text = text or ""
+    if len(text) <= max_chars:
+        return [{"text": text, "pages": ""}]
+    heads = list(_PAGE_HEADER_RE.finditer(text))
+    cuts = [0] + [m.start() for m in heads if m.start() > 0] + [len(text)]
+    blocks = []  # (page number or None, text)
+    for start, end in zip(cuts, cuts[1:]):
+        block = text[start:end]
+        head = _PAGE_HEADER_RE.match(block)
+        page = int(head.group(1)) if head else None
+        # A single page or sheet longer than a part is cut at a line end; its header is repeated
+        prefix = f"{head.group(0)}\n(ต่อจากส่วนก่อนหน้าของหน้าเดียวกัน)\n" if head else ""
+        while len(block) > max_chars:
+            cut = block.rfind("\n", max_chars // 2, max_chars)
+            cut = cut + 1 if cut > 0 else max_chars
+            blocks.append((page, block[:cut]))
+            block = prefix + block[cut:]
+        blocks.append((page, block))
+    parts, buf, pages = [], "", []
+
+    def _flush():
+        label = "" if not pages else (f"หน้า {pages[0]}" if pages[0] == pages[-1] else f"หน้า {pages[0]}-{pages[-1]}")
+        parts.append({"text": buf, "pages": label})
+
+    for page, block in blocks:
+        if buf and len(buf) + len(block) > max_chars:
+            _flush()
+            buf, pages = "", []
+        buf += block
+        if page is not None:
+            pages.append(page)
+    if buf:
+        _flush()
+    return parts
+
+
 class QAConsultAgent:
     @staticmethod
-    def build_prompt(state: QAState):
+    def build_prompt(state: QAState, doc_text: Optional[str] = None, part_note: str = ""):
         """(system_instruction, user_prompt) of the audit. Used for Gemini here and handed to an
         MCP client's own model by prepare_qa_consult, so both audit with the same rules."""
         now_dt = get_bangkok_now()
@@ -330,8 +376,10 @@ class QAConsultAgent:
 
         parts.append(
             "เอกสารที่ผู้ใช้อัปโหลด (สำหรับตรวจสอบเท่านั้น):\n"
-            + build_untrusted_block("uploaded_document", state.original_text, max_chars=120000)
+            + build_untrusted_block("uploaded_document", state.original_text if doc_text is None else doc_text, max_chars=0)
         )
+        if part_note:
+            parts.append(part_note)
 
         if state.instruction:
             parts.append(
@@ -357,35 +405,82 @@ class QAConsultAgent:
                 state.status = "failed"
                 return state
 
-            system_instruction, user_prompt = QAConsultAgent.build_prompt(state)
-
             qa_consult_primary = resolve_configured_model("QA_CONSULT_MODEL", "gemini-3.1-flash-lite")
             gemini_model = resolve_configured_model("GEMINI_MODEL", "gemini-3.1-flash-lite")
-            fallback_models = [
-                qa_consult_primary,
-                "gemini-3.1-flash-lite",
-                "gemini-3.1-flash-lite",
-                gemini_model,
-                "gemini-3.1-flash-lite",
-                "gemini-3.1-flash-lite",
-            ]
 
-            response, _model_used = generate_content_with_rotation(
-                contents=user_prompt,
-                system_instruction=system_instruction,
-                preferred_model=qa_consult_primary,
-                fallback_models=fallback_models,
-                allow_preview=True,
-                temperature=0.2,
-                max_output_tokens=16384,
-                timeout_ms=90000,
-                endpoint_name="QAConsult_Agent",
-                require_text=True,
-            )
+            doc_parts = split_document_for_consult(state.original_text)
+            gaps = []
+            if len(doc_parts) > CONSULT_MAX_PARTS:
+                gaps.append(f"เอกสารยาวเกินไป AI วิเคราะห์เพียง {CONSULT_MAX_PARTS} จาก {len(doc_parts)} ส่วน")
+                doc_parts = doc_parts[:CONSULT_MAX_PARTS]
+            total = len(doc_parts)
+            # The page map sits before the first page header; every part needs it
+            first_head = _PAGE_HEADER_RE.search(state.original_text or "")
+            page_map = state.original_text[:first_head.start()].strip()[:6000] if (total > 1 and first_head) else ""
 
-            report_text = _safe_extract_response_text(response)
-            if not report_text.strip():
-                raise RuntimeError("Empty response from Gemini in QAConsultAgent.")
+            def _part_name(idx: int) -> str:
+                pages = doc_parts[idx]["pages"]
+                return f"ส่วนที่ {idx + 1}/{total}" + (f" ({pages})" if pages else "")
+
+            def _analyse(idx: int):
+                """(report, cut_off) of one part."""
+                text, note = doc_parts[idx]["text"], ""
+                if total > 1:
+                    if idx and page_map:
+                        text = f"{page_map}\n\n{text}"
+                    note = (
+                        f"หมายเหตุจากระบบ: เอกสารยาวจึงแบ่งตรวจ ข้อความข้างต้นคือ{_part_name(idx)} ส่วนอื่นถูกตรวจแยกต่างหาก "
+                        "ให้ตรวจเฉพาะเนื้อหาในส่วนนี้ให้ครบทุกหน้า และห้ามรายงานว่าหัวข้อหรือข้อมูลขาดหายทั้งเอกสาร "
+                        "หรือเอกสารถูกตัดทอน เพียงเพราะไม่ปรากฏในส่วนนี้"
+                    )
+                system_instruction, user_prompt = QAConsultAgent.build_prompt(state, doc_text=text, part_note=note)
+                last_err = None
+                for _ in range(2 if total > 1 else 1):
+                    try:
+                        response, _model_used = generate_content_with_rotation(
+                            contents=user_prompt,
+                            system_instruction=system_instruction,
+                            preferred_model=qa_consult_primary,
+                            fallback_models=[gemini_model],
+                            allow_preview=True,
+                            temperature=0.2,
+                            max_output_tokens=16384,
+                            timeout_ms=90000,
+                            endpoint_name="QAConsult_Agent",
+                            require_text=True,
+                        )
+                        text_out = _safe_extract_response_text(response)
+                        if not text_out.strip():
+                            raise RuntimeError("Empty response from Gemini in QAConsultAgent.")
+                        return text_out, "MAX_TOKENS" in extract_response_finish_reason(response)
+                    except Exception as part_err:
+                        last_err = part_err
+                        logger.warning(f"QAConsultAgent {_part_name(idx)} failed: {part_err}")
+                return last_err, False
+
+            if total == 1:
+                results = [_analyse(0)]
+            else:
+                logger.info(f"QAConsultAgent: {len(state.original_text)} chars audited in {total} parts")
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    results = list(pool.map(_analyse, range(total)))
+
+            state.report_parts = [out for out, _ in results if isinstance(out, str)]
+            if not state.report_parts:
+                raise results[0][0]
+            sections = []
+            for idx, (out, cut_off) in enumerate(results):
+                name = _part_name(idx) if total > 1 else "เอกสาร"
+                if not isinstance(out, str):
+                    gaps.append(f"AI วิเคราะห์{name} ไม่สำเร็จ")
+                    continue
+                if cut_off:
+                    gaps.append(f"รายงานของ{name} ยาวเกินกำหนดและถูกตัด อาจมีประเด็นตกหล่น")
+                sections.append(f"# ผลการตรวจ{name}\n\n{out}" if total > 1 else out)
+            state.coverage_gaps = gaps
+            report_text = "\n\n".join(sections)
+            if gaps:
+                report_text = "> ⚠️ **ตรวจไม่ครบทั้งเอกสาร:** " + " / ".join(gaps) + "\n\n" + report_text
 
             state.report = report_text
             state.status = "completed"

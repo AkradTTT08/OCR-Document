@@ -1870,7 +1870,7 @@
                         </span>
                         <strong class="sb-score">{sandboxResult.score_percentage}%</strong>
                         <span class="sb-counts">
-                            (ผ่าน {sandboxResult.passed_items} · ไม่ผ่าน {sandboxResult.failed_items} · N/A {sandboxResult.na_items})
+                            (ผ่าน {sandboxResult.passed_items} · ไม่ผ่าน {sandboxResult.failed_items} · N/A {sandboxResult.na_items} · ประเมินไม่ได้ {sandboxResult.unknown_items ?? 0})
                         </span>
                     </div>
                     <p class="sb-summary">{sandboxResult.summary_remarks}</p>
@@ -1878,7 +1878,7 @@
                         {#each sandboxResult.items || [] as it}
                             <div class="sb-item-row" class:fail={it.status === 'FAIL'}>
                                 <span class="sb-code">{it.item_code}</span>
-                                <span class="sb-st {it.status.toLowerCase()}">{it.status}</span>
+                                <span class="sb-st {it.status.toLowerCase()}">{it.status === 'UNKNOWN' ? 'ประเมินไม่ได้' : it.status}</span>
                                 <div class="sb-detail">
                                     <div class="sb-q">{it.question_text}</div>
                                     <div class="sb-rem">{it.remarks}</div>
