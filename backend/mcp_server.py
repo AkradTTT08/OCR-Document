@@ -13,7 +13,7 @@ import ipaddress
 from urllib.parse import urlparse
 from PIL import Image
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 
 # ตั้งค่า Logging
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -90,6 +90,53 @@ def _get_internal_backend_headers() -> dict:
     except Exception as exc:
         logger.warning(f"Could not mint internal MCP JWT header: {exc}")
     return headers
+
+# ------------------------------------------
+# Who is calling: QA Consult tools need the caller's personal API key and only give that person's projects.
+# Same rules as the web APIs (core/project_access.py).
+# ------------------------------------------
+_KEY_REQUIRED = ("ต้องเชื่อมต่อ MCP ด้วย API Key ส่วนตัว (sqa_...) — ขอจากผู้ดูแลในเมนู QA Member แล้วใส่เป็น header "
+                 "'Authorization: Bearer sqa_...' (หรือ env SPECTRA_API_KEY เมื่อรันแบบ stdio)")
+_KEY_INVALID = "API Key ไม่ถูกต้อง ถูกยกเลิกแล้ว หรือบัญชีถูกปิดใช้งาน — ขอ Key ใหม่จากผู้ดูแลในเมนู QA Member"
+_PROJECT_DENIED = "ไม่พบโปรเจกต์นี้ หรือคุณไม่มีสิทธิ์เข้าถึง — ใช้ list_projects เพื่อดูโปรเจกต์ที่คุณใช้ได้"
+
+
+def _error(message, code):
+    return json.dumps({"status": "ERROR", "code": code, "message": message}, ensure_ascii=False)
+
+
+def _authenticate(ctx):
+    """Returns (caller, error_json); exactly one is None. caller: id, key, projects (None = every project)."""
+    from core.auth import decode_api_token, has_menu_access
+    from core.project_access import project_keys_for
+    key = mcp_automation._caller_key(ctx)
+    if not key.startswith("sqa_"):
+        return None, _error(_KEY_REQUIRED, "API_KEY_REQUIRED")
+    payload = decode_api_token(key)
+    if not payload or not payload.get("user_id"):
+        return None, _error(_KEY_INVALID, "API_KEY_INVALID")
+    ok, _, code = has_menu_access(payload, required_scopes=("mcp", "api"))
+    if not ok:
+        message = ("ต้องเปลี่ยนรหัสผ่านในหน้าเว็บ Spectra ก่อนจึงจะใช้ API Key ได้" if code == "PASSWORD_CHANGE_REQUIRED"
+                   else "API Key นี้ไม่ได้เปิดสิทธิ์ใช้งาน MCP (scope mcp)")
+        return None, _error(message, code)
+    return {"id": str(payload["user_id"]), "key": key, "projects": project_keys_for(payload)}, None
+
+
+def _may_use(caller, project_id, project_code=None) -> bool:
+    from core.project_access import keys_allow
+    return keys_allow(caller["projects"], project_id, project_code)
+
+
+def _authorize(ctx, project):
+    """Returns (caller, (project_id, name, code), error_json) for a tool that works on one project."""
+    caller, err = _authenticate(ctx)
+    if err:
+        return None, None, err
+    found = _resolve_project(project, caller["projects"])
+    if not found[0]:
+        return None, None, _error(_PROJECT_DENIED, "PROJECT_FORBIDDEN")
+    return caller, found, None
 
 # ==========================================
 # Tool 1: OCR & Document Extraction
@@ -211,14 +258,19 @@ def ocr_document(source: str, lang: str = "tha+eng") -> str:
     except Exception as e:
         return f"Unexpected error during OCR processing: {str(e)}"
 
-def _resolve_project(project_id_or_code: str):
+def _resolve_project(project_id_or_code: str, allowed=None):
     """Resolves project ID, name, and code from UUID, project_code, or project_name.
+    allowed: only look among these project ids/codes (None = every project), so that a name shared by
+    two projects cannot lead to the one the caller may not see.
     Returns ("", "", "") when the project cannot be matched to an existing project."""
     if not project_id_or_code:
         return "", "", ""
     try:
         from db_ingestion import get_projects
         projects = get_projects()
+        if allowed is not None:
+            from core.project_access import keys_allow
+            projects = [p for p in projects if keys_allow(allowed, p.get("id"), p.get("project_code"))]
         clean_target = str(project_id_or_code).strip().lower()
         for p in projects:
             p_id = str(p.get("id") or p.get("project_id", "")).strip().lower()
@@ -237,38 +289,45 @@ def _resolve_project(project_id_or_code: str):
 # ==========================================
 
 @mcp.tool()
-def list_projects() -> str:
+def list_projects(ctx: Context = None) -> str:
     """
-    Retrieves the list of all available QA projects in the system.
+    Retrieves the list of QA projects you have access to.
     Returns project ID, code, name, description, status, and document counts.
     """
     try:
+        caller, err = _authenticate(ctx)
+        if err:
+            return err
         from db_ingestion import get_projects
-        projects = get_projects()
+        projects = [p for p in get_projects() if _may_use(caller, p.get("id"), p.get("project_code"))]
         return json.dumps(projects, indent=2, ensure_ascii=False)
     except Exception as e:
         logger.error(f"Error in list_projects: {e}", exc_info=True)
         return json.dumps({"status": "ERROR", "message": str(e)})
 
 @mcp.tool()
-def list_groups(project_id: str = None) -> str:
+def list_groups(project_id: str = None, ctx: Context = None) -> str:
     """
     Retrieves the list of existing QA Groups in a given project.
     
     Args:
-        project_id: (Optional) The UUID or Code of the project. If not provided, lists all QA groups.
+        project_id: (Optional) The UUID or Code of the project. If not provided, lists the QA groups of every project you have access to.
         
     Returns:
         JSON list of existing groups (group_name, group_type, project_id, project_code, created_at).
     """
     try:
+        caller, err = _authenticate(ctx)
+        if err:
+            return err
         from db_ingestion import get_qa_groups
         resolved_pid = None
         if project_id:
-            resolved_pid, _, _ = _resolve_project(project_id)
+            resolved_pid, _, _ = _resolve_project(project_id, caller["projects"])
             if not resolved_pid:
-                return json.dumps({"status": "ERROR", "message": f"Project '{project_id}' not found."}, ensure_ascii=False)
-        groups = get_qa_groups(project_id=resolved_pid)
+                return _error(_PROJECT_DENIED, "PROJECT_FORBIDDEN")
+        groups = [g for g in get_qa_groups(project_id=resolved_pid)
+                  if _may_use(caller, g.get("project_id"), g.get("project_code"))]
         return json.dumps(groups, indent=2, ensure_ascii=False)
     except Exception as e:
         logger.error(f"Error in list_groups: {e}", exc_info=True)
@@ -279,7 +338,7 @@ def list_groups(project_id: str = None) -> str:
 # ==========================================
 
 @mcp.tool()
-def get_project_context(project_id: str, query: str = "") -> str:
+def get_project_context(project_id: str, query: str = "", ctx: Context = None) -> str:
     """
     Fetches the Knowledge Base (RAG) context, active Markdown documents, and golden reference data for a given project.
     Only retrieves resources that exist within that specific project.
@@ -292,10 +351,11 @@ def get_project_context(project_id: str, query: str = "") -> str:
         JSON string containing the project documents list and relevant RAG context chunks.
     """
     try:
+        _, project, err = _authorize(ctx, project_id)
+        if err:
+            return err
+        resolved_pid, proj_name, proj_code = project
         from db_ingestion import get_project_markdown_documents_summary, search_knowledge_base, get_kb_feedback_memories
-        resolved_pid, proj_name, proj_code = _resolve_project(project_id)
-        if not resolved_pid:
-            return json.dumps({"status": "ERROR", "message": f"Project '{project_id}' not found."}, ensure_ascii=False)
         
         # 1. Available MD Documents in this project only
         docs_summary = get_project_markdown_documents_summary(resolved_pid, limit=20)
@@ -696,9 +756,9 @@ _QA_DEFAULT_WAIT = int(os.environ.get("MCP_QA_WAIT_SECONDS", "25"))
 _QA_MAX_WAIT = 50                       # keep below common client timeouts (~60s)
 
 
-def _qa_job_key(project_id, filename, group_name, doc_type, document_content):
+def _qa_job_key(owner, project_id, filename, group_name, doc_type, document_content):
     h = hashlib.sha256()
-    for part in (project_id, filename, group_name, doc_type, document_content):
+    for part in (owner, project_id, filename, group_name, doc_type, document_content):
         h.update(str(part or "").encode("utf-8", "ignore"))
         h.update(b"\x1f")
     return h.hexdigest()
@@ -785,7 +845,8 @@ async def qa_consult(
     email: str = None,
     filename: str = "MCP_Audited_Document.md",
     instruction: str = "",
-    wait_seconds: int = _QA_DEFAULT_WAIT
+    wait_seconds: int = _QA_DEFAULT_WAIT,
+    ctx: Context = None
 ) -> str:
     """
     Runs the Agent QA Consult multi-agent analysis to audit, cross-examine, and review a document against the project's knowledge base.
@@ -817,19 +878,17 @@ async def qa_consult(
         COMPLETED: Structured QA Audit Report (Conformity, Errors, Missing Requirements, Exit Criteria, Recommendations) plus transaction_id.
         PROCESSING: job_id to poll with get_qa_consult_result.
     """
+    # Check the caller and project up-front so bad input fails immediately instead of after a queued job
+    caller, project, err = await asyncio.to_thread(_authorize, ctx, project_id)
+    if err:
+        return err
+    resolved_pid, project_name, project_code = project
     if not document_content or not str(document_content).strip():
         return json.dumps({"status": "ERROR", "message": "document_content is empty."}, ensure_ascii=False)
 
-    # Resolve project up-front so bad input fails immediately instead of after a queued job
-    resolved_pid, project_name, project_code = await asyncio.to_thread(_resolve_project, project_id)
-    if not resolved_pid:
-        return json.dumps({
-            "status": "ERROR",
-            "message": f"Project '{project_id}' not found. Use list_projects to get a valid project UUID or project_code."
-        }, ensure_ascii=False)
-
     _cleanup_qa_jobs()
-    key = _qa_job_key(resolved_pid, filename, group_name, doc_type, document_content)
+    # The owner is part of the key: an identical document sent by someone else is that person's own job
+    key = _qa_job_key(caller["id"], resolved_pid, filename, group_name, doc_type, document_content)
     now = time.time()
     reused = False
     with _QA_JOBS_LOCK:
@@ -842,6 +901,7 @@ async def qa_consult(
             job_id = uuid.uuid4().hex[:12]
             job = {
                 "id": job_id, "key": key, "status": "QUEUED",
+                "owner": caller["id"], "project_id": resolved_pid, "project_code": project_code,
                 "filename": filename, "group_name": group_name,
                 "project": f"{project_name} ({project_code})" if project_code else project_name,
                 "created_at": now, "started_at": None, "finished_at": None,
@@ -870,7 +930,7 @@ async def qa_consult(
 
 
 @mcp.tool()
-async def get_qa_consult_result(job_id: str, wait_seconds: int = 20) -> str:
+async def get_qa_consult_result(job_id: str, wait_seconds: int = 20, ctx: Context = None) -> str:
     """
     Gets the status/result of a qa_consult job that returned status "PROCESSING".
     Waits up to `wait_seconds` (max 50) for completion before returning.
@@ -880,9 +940,13 @@ async def get_qa_consult_result(job_id: str, wait_seconds: int = 20) -> str:
         job_id: The job_id returned by qa_consult.
         wait_seconds: (Optional) Seconds to wait for completion. Default 20, max 50.
     """
+    caller, err = await asyncio.to_thread(_authenticate, ctx)
+    if err:
+        return err
     with _QA_JOBS_LOCK:
         job = _QA_JOBS.get(str(job_id).strip())
-    if not job:
+    # Someone else's job looks the same as an unknown one
+    if not job or job["owner"] != caller["id"] or not _may_use(caller, job["project_id"], job["project_code"]):
         return json.dumps({
             "status": "NOT_FOUND",
             "message": "Unknown job_id (it may have expired or the server restarted). "
@@ -946,7 +1010,7 @@ def _fetch_qa_transactions(project_id=None, filename=None, transaction_id=None, 
 
 
 @mcp.tool()
-async def list_qa_transactions(project_id: str, filename: str = None, limit: int = 10) -> str:
+async def list_qa_transactions(project_id: str, filename: str = None, limit: int = 10, ctx: Context = None) -> str:
     """
     Lists recent saved QA Consult transactions for a project (newest first).
     Use this to recover results of earlier qa_consult calls (e.g. after a client timeout).
@@ -957,10 +1021,10 @@ async def list_qa_transactions(project_id: str, filename: str = None, limit: int
         limit: (Optional) Max rows, default 10, max 50.
     """
     try:
-        resolved_pid, _, _ = await asyncio.to_thread(_resolve_project, project_id)
-        if not resolved_pid:
-            return json.dumps({"status": "ERROR", "message": f"Project '{project_id}' not found."}, ensure_ascii=False)
-        rows = await asyncio.to_thread(_fetch_qa_transactions, resolved_pid, filename, None, limit, False)
+        _, project, err = await asyncio.to_thread(_authorize, ctx, project_id)
+        if err:
+            return err
+        rows = await asyncio.to_thread(_fetch_qa_transactions, project[0], filename, None, limit, False)
         return json.dumps({"status": "SUCCESS", "count": len(rows), "transactions": rows},
                           indent=2, ensure_ascii=False, default=str)
     except Exception as e:
@@ -969,7 +1033,7 @@ async def list_qa_transactions(project_id: str, filename: str = None, limit: int
 
 
 @mcp.tool()
-async def get_qa_transaction(transaction_id: str) -> str:
+async def get_qa_transaction(transaction_id: str, ctx: Context = None) -> str:
     """
     Retrieves the full saved result (QA report, findings, Exit Criteria) of a QA Consult transaction.
 
@@ -977,7 +1041,14 @@ async def get_qa_transaction(transaction_id: str) -> str:
         transaction_id: The transaction_id returned by qa_consult / list_qa_transactions.
     """
     try:
+        caller, err = await asyncio.to_thread(_authenticate, ctx)
+        if err:
+            return err
+        if not str(transaction_id or "").strip():   # an empty id would match the newest scan of any project
+            return json.dumps({"status": "ERROR", "message": "transaction_id is empty."}, ensure_ascii=False)
         rows = await asyncio.to_thread(_fetch_qa_transactions, None, None, transaction_id, 1, True)
+        if rows and not _may_use(caller, rows[0]["project_id"], rows[0]["project_code"]):
+            return _error("คุณไม่มีสิทธิ์เข้าถึงผลตรวจนี้", "PROJECT_FORBIDDEN")
         if not rows:
             return json.dumps({"status": "NOT_FOUND", "message": f"Transaction '{transaction_id}' not found."}, ensure_ascii=False)
         return json.dumps({"status": "SUCCESS", **rows[0]}, indent=2, ensure_ascii=False, default=str)
@@ -1029,10 +1100,14 @@ def _cleanup_client_qa():
             _CLIENT_QA.pop(min(_CLIENT_QA, key=lambda k: _CLIENT_QA[k]["created_at"]), None)
 
 
-def _client_qa_get(prepare_id):
+def _client_qa_get(prepare_id, caller):
+    """The prepared scan, only for the person who prepared it and while they still have the project."""
     _cleanup_client_qa()
     with _CLIENT_QA_LOCK:
-        return _CLIENT_QA.get(str(prepare_id or "").strip())
+        entry = _CLIENT_QA.get(str(prepare_id or "").strip())
+    if not entry or entry["owner"] != caller["id"]:
+        return None
+    return entry if _may_use(caller, entry["ctx"]["resolved_pid"], entry["ctx"]["project_code"]) else None
 
 
 def _client_qa_missing(prepare_id):
@@ -1127,7 +1202,8 @@ async def prepare_qa_consult(
     skill_id: str = None,
     email: str = None,
     filename: str = "MCP_Audited_Document.md",
-    instruction: str = ""
+    instruction: str = "",
+    ctx: Context = None
 ) -> str:
     """
     QA Consult where YOU (the calling model) write the audit, so Spectra spends no AI tokens.
@@ -1148,37 +1224,40 @@ async def prepare_qa_consult(
         group_name / group_type / doc_type / skill_id / filename / instruction: as in qa_consult.
         email: (Optional) Who receives the report when the result is saved.
     """
+    caller, project, err = await asyncio.to_thread(_authorize, ctx, project_id)
+    if err:
+        return err
     if not document_content or not str(document_content).strip():
         return json.dumps({"status": "ERROR", "message": "document_content is empty."}, ensure_ascii=False)
     try:
-        ctx = await asyncio.to_thread(_qa_consult_context, project_id, document_content, group_name, doc_type,
-                                      skill_id, filename, instruction)
+        prepared = await asyncio.to_thread(_qa_consult_context, project[0], document_content, group_name, doc_type,
+                                           skill_id, filename, instruction)
     except Exception as e:
         logger.error(f"prepare_qa_consult failed: {e}", exc_info=True)
         return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
-    if not ctx:
+    if not prepared:
         return json.dumps({
             "status": "ERROR",
             "message": f"Project '{project_id}' not found. Use list_projects to get a valid project UUID or project_code."
         }, ensure_ascii=False)
     from orchestrator.agents import QAConsultAgent
-    system_instruction, user_prompt = QAConsultAgent.build_prompt(ctx["state"])
+    system_instruction, user_prompt = QAConsultAgent.build_prompt(prepared["state"])
 
     prepare_id = uuid.uuid4().hex
     _cleanup_client_qa()
     with _CLIENT_QA_LOCK:
         _CLIENT_QA[prepare_id] = {
-            "created_at": time.time(), "ctx": ctx, "group_name": group_name, "group_type": group_type,
+            "created_at": time.time(), "owner": caller["id"], "ctx": prepared, "group_name": group_name, "group_type": group_type,
             "doc_type": doc_type, "filename": filename, "email": email,
             "qa_report": None, "qa_findings": None,
         }
-    logger.info(f"prepare_qa_consult {prepare_id} for '{filename}' ({ctx['project_code']})")
+    logger.info(f"prepare_qa_consult {prepare_id} for '{filename}' ({prepared['project_code']})")
     return json.dumps({
         "status": "READY",
         "prepare_id": prepare_id,
-        "project_id": ctx["resolved_pid"],
-        "project_code": ctx["project_code"],
-        "project_name": ctx["project_name"],
+        "project_id": prepared["resolved_pid"],
+        "project_code": prepared["project_code"],
+        "project_name": prepared["project_name"],
         "group_name": group_name,
         "next_step": ("Write the audit report yourself following audit.system_instruction for audit.user_prompt, "
                       "then call submit_qa_consult_report(prepare_id, qa_report, qa_findings)."),
@@ -1189,7 +1268,8 @@ async def prepare_qa_consult(
 
 
 @mcp.tool()
-async def submit_qa_consult_report(prepare_id: str, qa_report: str, qa_findings: list = None) -> str:
+async def submit_qa_consult_report(prepare_id: str, qa_report: str, qa_findings: list = None,
+                                   ctx: Context = None) -> str:
     """
     Step 2 of 3 of the client-side QA Consult (see prepare_qa_consult).
     Send the audit report you wrote and its open issues. Spectra cleans the findings with its own rules
@@ -1201,7 +1281,10 @@ async def submit_qa_consult_report(prepare_id: str, qa_report: str, qa_findings:
         qa_report: Your full markdown QA Consult Audit Report.
         qa_findings: JSON array of open issues in the findings_format given by prepare_qa_consult.
     """
-    entry = _client_qa_get(prepare_id)
+    caller, err = await asyncio.to_thread(_authenticate, ctx)
+    if err:
+        return err
+    entry = _client_qa_get(prepare_id, caller)
     if not entry:
         return _client_qa_missing(prepare_id)
     report = str(qa_report or "").strip()
@@ -1213,12 +1296,12 @@ async def submit_qa_consult_report(prepare_id: str, qa_report: str, qa_findings:
         findings = _clean_client_findings(_as_list(qa_findings, "qa_findings"))
     except ValueError as ve:
         return json.dumps({"status": "ERROR", "message": str(ve)}, ensure_ascii=False)
-    ctx = entry["ctx"]
-    findings = await asyncio.to_thread(_postprocess_findings, findings, ctx["enriched_doc_content"], ctx["pages_list"])
+    scan = entry["ctx"]
+    findings = await asyncio.to_thread(_postprocess_findings, findings, scan["enriched_doc_content"], scan["pages_list"])
     doc_type_eval = entry["doc_type"] if entry["doc_type"] else (entry["group_type"] or "ALL")
     try:
         evaluator = _import_exit_evaluator()
-        ec = await asyncio.to_thread(evaluator, ctx["enriched_doc_content"], doc_type_eval, ctx["resolved_pid"],
+        ec = await asyncio.to_thread(evaluator, scan["enriched_doc_content"], doc_type_eval, scan["resolved_pid"],
                                      findings, None, False, True)
     except Exception as e:
         logger.error(f"Exit criteria prompt failed: {e}", exc_info=True)
@@ -1237,7 +1320,7 @@ async def submit_qa_consult_report(prepare_id: str, qa_report: str, qa_findings:
 
 
 @mcp.tool()
-async def submit_exit_criteria_result(prepare_id: str, items: list) -> str:
+async def submit_exit_criteria_result(prepare_id: str, items: list, ctx: Context = None) -> str:
     """
     Step 3 of 3 of the client-side QA Consult (see prepare_qa_consult).
     Send your verdict for every Exit Criteria item: JSON array of
@@ -1246,7 +1329,10 @@ async def submit_exit_criteria_result(prepare_id: str, items: list) -> str:
     written by the MCP client (status UNVERIFIED_* instead of PASSED), sends the email if one was given,
     and returns the final result with transaction_id.
     """
-    entry = _client_qa_get(prepare_id)
+    caller, err = await asyncio.to_thread(_authenticate, ctx)
+    if err:
+        return err
+    entry = _client_qa_get(prepare_id, caller)
     if not entry:
         return _client_qa_missing(prepare_id)
     if entry.get("qa_report") is None:
@@ -1257,22 +1343,22 @@ async def submit_exit_criteria_result(prepare_id: str, items: list) -> str:
         return json.dumps({"status": "ERROR", "message": str(ve)}, ensure_ascii=False)
     if not ai_items:
         return json.dumps({"status": "ERROR", "message": "items is empty: evaluate every Exit Criteria item."}, ensure_ascii=False)
-    ctx = entry["ctx"]
+    scan = entry["ctx"]
     doc_type_eval = entry["doc_type"] if entry["doc_type"] else (entry["group_type"] or "ALL")
     report = CLIENT_EVALUATED_NOTE + "\n\n" + entry["qa_report"]
 
     def _finish():
         from db_ingestion import save_qa_transaction
         evaluator = _import_exit_evaluator()
-        exit_eval = evaluator(ctx["enriched_doc_content"], doc_type=doc_type_eval, project_id=ctx["resolved_pid"],
+        exit_eval = evaluator(scan["enriched_doc_content"], doc_type=doc_type_eval, project_id=scan["resolved_pid"],
                               qa_findings=entry["qa_findings"], ai_items=ai_items)
         exit_eval = mark_client_evaluated(exit_eval)
         transaction_id = save_qa_transaction(
-            project_id=ctx["resolved_pid"], group_name=entry["group_name"], group_type=entry["group_type"],
+            project_id=scan["resolved_pid"], group_name=entry["group_name"], group_type=entry["group_type"],
             filename=entry["filename"], doc_type=entry["doc_type"] or "Auto-detect",
-            extracted_text=ctx["enriched_doc_content"][:450000], qa_report=report,
-            total_pages=max(len(ctx["pages_list"]), 1), email=entry["email"], qa_findings=entry["qa_findings"],
-            exit_criteria_eval=exit_eval, project_code=ctx["project_code"], project_name=ctx["project_name"],
+            extracted_text=scan["enriched_doc_content"][:450000], qa_report=report,
+            total_pages=max(len(scan["pages_list"]), 1), email=entry["email"], qa_findings=entry["qa_findings"],
+            exit_criteria_eval=exit_eval, project_code=scan["project_code"], project_name=scan["project_name"],
         )
         if entry["email"]:
             try:
@@ -1294,9 +1380,9 @@ async def submit_exit_criteria_result(prepare_id: str, items: list) -> str:
         "status": "SUCCESS",
         "evaluated_by": "mcp_client",
         "transaction_id": transaction_id,
-        "project_id": ctx["resolved_pid"],
-        "project_code": ctx["project_code"],
-        "project_name": ctx["project_name"],
+        "project_id": scan["resolved_pid"],
+        "project_code": scan["project_code"],
+        "project_name": scan["project_name"],
         "group_name": entry["group_name"],
         "doc_type": entry["doc_type"] or "Auto-detect",
         "exit_criteria": exit_eval,
@@ -1314,14 +1400,15 @@ def evaluate_spectra_qa(
     target_email: str = "",
     ai_skill: str = None,
     filename: str = "MCP_Document.md",
-    session_id: str = None
+    session_id: str = None,
+    ctx: Context = None
 ) -> str:
     """
     Evaluates a document's content against Spectra QA Exit Criteria, Rules, and Project Knowledge Base.
     
     Args:
         document_content: The full text/markdown content of the drafted document.
-        project_id: (Optional) The UUID or Code of the project.
+        project_id: The UUID or Code of the project. Optional only for users with access to every project.
         group_name: (Optional) The QA Group name in the project (e.g., 'Sprint 1', 'General'). Defaults to 'General'.
         group_type: (Optional) The QA Group type (e.g., 'Project Plan', 'Sprint 1'). Defaults to 'Project Plan'.
         document_type: (Optional) Category of the document (e.g. 'Requirement', 'SRS', 'SDD', 'TestCase', 'Manual', 'ALL').
@@ -1333,6 +1420,16 @@ def evaluate_spectra_qa(
     Returns:
         A JSON string containing the evaluation status (PASS/REJECTED/INCOMPLETE; INCOMPLETE = not everything could be checked, so not a pass), circuit_breaker_hit flag, failed criteria, and recommendations.
     """
+    caller, err = _authenticate(ctx)
+    if err:
+        return err
+    resolved_pid = None
+    if project_id:
+        resolved_pid, _, _ = _resolve_project(project_id, caller["projects"])
+        if not resolved_pid:
+            return _error(_PROJECT_DENIED, "PROJECT_FORBIDDEN")
+    elif caller["projects"] is not None:
+        return _error("กรุณาระบุ project_id ของโปรเจกต์ที่คุณมีสิทธิ์", "PROJECT_REQUIRED")
     import requests
     backend_base = os.environ.get("BACKEND_INTERNAL_URL") or ("http://backend:5000" if os.environ.get("DB_HOST") == "qa_agent_db" else "http://127.0.0.1:5000")
     url = f"{backend_base}/api/mcp/submit_document"
@@ -1345,12 +1442,16 @@ def evaluate_spectra_qa(
         "target_email": target_email or "qa-consult@spectra.local"
     }
     
-    if project_id: payload["project_id"] = project_id
+    if resolved_pid: payload["project_id"] = resolved_pid
     if ai_skill: payload["ai_skill"] = ai_skill
     if session_id: payload["session_id"] = session_id
         
     try:
-        response = requests.post(url, json=payload, headers=_get_internal_backend_headers(), timeout=60)
+        # With the caller's own key, so the backend applies their permissions too
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {caller['key']}"}
+        response = requests.post(url, json=payload, headers=headers, timeout=60)
+        if response.status_code in (401, 403):   # refused: never evaluate it another way
+            return _error("Spectra ไม่อนุญาตให้บัญชีนี้ตรวจเอกสารในโปรเจกต์นี้", "FORBIDDEN")
         response.raise_for_status()
         return json.dumps(response.json(), indent=2, ensure_ascii=False)
     except Exception as e:
@@ -1360,9 +1461,6 @@ def evaluate_spectra_qa(
                 from routes.exit_criteria import evaluate_document_exit_criteria
             except ImportError:
                 from app import evaluate_document_exit_criteria
-            resolved_pid = None
-            if project_id:
-                resolved_pid, _, _ = _resolve_project(project_id)
             eval_result = evaluate_document_exit_criteria(document_content, doc_type=document_type, project_id=resolved_pid)
             final_status = eval_result.get('status')
             failed_criteria_list = [
@@ -1453,7 +1551,7 @@ def analyze_automation_strategy(project_id: str, custom_focus: str = "") -> str:
 
 
 @mcp.tool()
-def get_project_test_cases(project_id: str, force_refresh: bool = False) -> str:
+def get_project_test_cases(project_id: str, force_refresh: bool = False, ctx: Context = None) -> str:
     """
     Extracts and retrieves structured Test Cases from the project's QA Document Creation documents,
     Knowledge Base, QA Analysis Diagram Traceability Matrix, and Structured Requirements.
@@ -1463,10 +1561,11 @@ def get_project_test_cases(project_id: str, force_refresh: bool = False) -> str:
         force_refresh: If True, re-extracts test cases from all connected agent documents.
     """
     try:
+        _, project, err = _authorize(ctx, project_id)
+        if err:
+            return err
+        resolved_pid = project[0]
         from agent_playwright_automation import get_or_extract_project_test_cases
-        resolved_pid, _, _ = _resolve_project(project_id)
-        if not resolved_pid:
-            return json.dumps({"status": "ERROR", "message": f"Project '{project_id}' not found."}, ensure_ascii=False)
         ok, res = get_or_extract_project_test_cases(resolved_pid, force_refresh=force_refresh)
         return json.dumps({"status": "SUCCESS" if ok else "ERROR", "data": res}, indent=2, ensure_ascii=False)
     except Exception as e:

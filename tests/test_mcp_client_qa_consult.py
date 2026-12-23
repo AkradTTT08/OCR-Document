@@ -41,6 +41,10 @@ class ClientSideQAConsultTests(unittest.TestCase):
     def setUp(self):
         mcp_server._CLIENT_QA.clear()
         patches = [
+            # the caller and project check has its own tests: test_mcp_qa_consult_access.py
+            mock.patch.object(mcp_server, "_authenticate", return_value=({"id": "7", "projects": None}, None)),
+            mock.patch.object(mcp_server, "_resolve_project",
+                              return_value=("11111111-1111-1111-1111-111111111111", "Demo", "DEMO")),
             mock.patch.object(mcp_server, "_qa_consult_context", side_effect=fake_ctx),
             mock.patch("orchestrator.agents.generate_content_with_rotation", side_effect=no_ai),
             mock.patch("ocr_engine._get_gemini_client", side_effect=no_ai),

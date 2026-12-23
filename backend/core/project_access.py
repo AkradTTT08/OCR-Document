@@ -15,9 +15,8 @@ _REPORT_TX_RE = re.compile(r'_(\d+)\.xlsx$', re.I)
 _REPORT_RANDOM_RE = re.compile(r'^QA_Report_.*_[0-9a-f]{8}\.xlsx$', re.I)
 
 
-def allowed_project_keys():
-    """None = every project; otherwise the lower-cased project ids/codes the caller may use."""
-    payload = resolve_request_auth()
+def project_keys_for(payload):
+    """None = every project; otherwise the lower-cased project ids/codes this login may use."""
     if not payload:
         return []
     if str(payload.get('role') or '').strip().lower() == 'admin':
@@ -26,11 +25,20 @@ def allowed_project_keys():
     return None if ids is None else [i.lower() for i in ids]
 
 
-def can_access(project_id, project_code=None) -> bool:
-    keys = allowed_project_keys()
+def keys_allow(keys, project_id, project_code=None) -> bool:
+    """Whether project_keys_for()'s answer covers this project. Data of no project needs keys=None."""
     if keys is None:
         return True
     return any(v and str(v).strip().lower() in keys for v in (project_id, project_code))
+
+
+def allowed_project_keys():
+    """project_keys_for() of the web request being served."""
+    return project_keys_for(resolve_request_auth())
+
+
+def can_access(project_id, project_code=None) -> bool:
+    return keys_allow(allowed_project_keys(), project_id, project_code)
 
 
 def forbidden():
