@@ -458,6 +458,13 @@ def _run_job(job: dict, cmd: list, tests_dir: str, env: dict, timeout_s: int) ->
             save_run(job, read_state(job))
 
 
+def is_running() -> bool:
+    """Whether a live run is using the browser and the test account now."""
+    with _LOCK:
+        job = _JOBS.get(_ACTIVE["job_id"] or "")
+        return bool(job and job["status"] == "running")
+
+
 def start_live_run(project_id: str, files: list, test_cases: Optional[list] = None,
                    started_by: str = "", only_ready: bool = False, tc_ids: Optional[list] = None) -> dict:
     """Start a background run of the given spec files (paths relative to the tests folder,
@@ -542,8 +549,9 @@ def _launch(job: dict, grep: Optional[str]) -> None:
     if job.get("part", 1) > 1:
         env["SPECTRA_IMG_PREFIX"] = f"p{job['part']}_"
     try:   # the test account saved for the project's site (else backend .env)
-        import test_account_store
-        test_account_store.apply_to_env(env, pid, os.path.join(tests_dir, pid))
+        import card_target
+        card_target.apply_run_account(env, pid, os.path.join(tests_dir, pid),
+                                      [os.path.join(tests_dir, *f.split("/")) for f in job["files"]])
     except Exception as acc_err:
         logger.warning("Saved test account not applied: %s", acc_err)
     if job.get("only_ready"):

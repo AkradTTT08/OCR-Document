@@ -1,6 +1,7 @@
 """Dual-mode QA Board Card Test Execution: Playwright Automation (with QA Test Automation storage & TC coverage) + AI Agent Inspection."""
 import json
 import logging
+import os
 import re
 import uuid
 from datetime import datetime, timezone
@@ -89,7 +90,8 @@ def _is_non_tc_card(card_title: str, card_description: str = "", card_type: str 
     ]).lower()
 
     for kw in _NON_TC_KEYWORDS:
-        if kw in combined:
+        # English keywords match whole words only: "plan" is not in "plant", "doc" not in "docker"
+        if re.search(rf"(?<![a-z0-9]){kw}s?(?![a-z0-9])", combined) if kw.isascii() else kw in combined:
             return True
     return False
 
@@ -181,9 +183,7 @@ def _build_fallback_playwright_spec(
         expected = str(tc.get("expected_result") or "Page renders cleanly").replace("\n", " ").replace("'", "\\'")
         lines.append(f"  test('{tid}: {title}', async ({{ page }}) => {{")
         lines.append(f"    // Expected: {expected}")
-        lines.append(f"    const response = await page.goto('{safe_url}', {{ waitUntil: 'domcontentloaded', timeout: 30000 }});")
-        lines.append("    expect(response?.status() ?? 200).toBeLessThan(500);")
-        lines.append("    await expect(page.locator('body')).toBeVisible();")
+        lines.append("    test.skip(true, 'AI สร้างขั้นตอนทดสอบไม่สำเร็จ ข้อนี้ยังไม่ได้ตรวจ');")
         lines.append("  });")
         lines.append("")
     lines.append("});")
@@ -246,7 +246,9 @@ Requirements:
 2. Wrap tests in `test.describe(...)` named after the card.
 3. Create one `test('<TC-ID>: <Title>', async ({{ page }}) => {{ ... }})` per Test Case above.
 4. Use resilient Playwright locators (`getByRole`, `getByLabel`, `getByText`, `locator`) and proper `await expect(...)` assertions.
-5. Output ONLY TypeScript code.
+5. Before each test our own code has already signed in and opened the Target URL. Do NOT write login steps, credentials or a `page.goto` to the Target URL.
+6. Use only what the card and Test Cases say. Assert the Expected result itself; never replace it with a weaker check such as "body is visible".
+7. Output ONLY TypeScript code.
 """
 
     try:
@@ -605,7 +607,7 @@ def load_card_last_execution(project_id: str, card_id: str) -> Optional[Dict[str
             conn.close()
 
 
-def _run_playwright_spec_safely(rel_path: str, script_code: str) -> Dict[str, Any]:
+def _run_playwright_spec_safely(rel_path: str, script_code: str, timeout_s: int = 120) -> Dict[str, Any]:
     """Save spec to disk and run via agent_5_test_runner with graceful offline/error handling."""
     from agent_5_test_runner import run_playwright_test_detailed, save_playwright_test_code
 
@@ -620,13 +622,15 @@ def _run_playwright_spec_safely(rel_path: str, script_code: str) -> Dict[str, An
         }
 
     try:
-        run_res = run_playwright_test_detailed(rel_path)
+        run_res = run_playwright_test_detailed(rel_path, timeout_s=timeout_s)
         passed = bool(run_res.get("success"))
         counts = run_res.get("counts") or {"passed": 0, "failed": 0, "skipped": 0}
         output = str(run_res.get("output") or "")
         verdict = str(run_res.get("verdict") or "")
-        if verdict in ("not_run", "error") and not passed:
-            status = "SAVED_OFFLINE"
+        # Playwright exits 0 when every test was skipped: that is not a pass.
+        reasons = [str(r.get("reason") or "") for r in run_res.get("results") or [] if r.get("status") not in ("passed", "failed")]
+        if verdict in ("not_run", "error", "partial"):
+            status, passed = "SAVED_OFFLINE", False
         else:
             status = "PASS" if passed else "FAIL"
         return {
@@ -635,6 +639,7 @@ def _run_playwright_spec_safely(rel_path: str, script_code: str) -> Dict[str, An
             "status": status,
             "counts": counts,
             "output": output,
+            "not_run_reason": next((r for r in reasons if r), ""),
         }
     except Exception as run_err:
         logger.warning(f"Playwright execution unavailable/failed cleanly for {rel_path}: {run_err}")
@@ -645,6 +650,15 @@ def _run_playwright_spec_safely(rel_path: str, script_code: str) -> Dict[str, An
             "counts": {"passed": 0, "failed": 0, "skipped": 0},
             "output": f"Playwright runner unavailable in current environment (script saved to QA Test Automation): {run_err}",
         }
+
+
+def _project_environments(project_id: str) -> list:
+    try:
+        import card_target
+        return card_target.load_project_environments(project_id)
+    except Exception as e:
+        logger.warning(f"Project sites not read: {e}")
+        return []
 
 
 def execute_card_playwright_automation(
@@ -674,7 +688,18 @@ def execute_card_playwright_automation(
         user_role=user_role,
     )
 
-    pw_run = _run_playwright_spec_safely(rel_path, script_code)
+    if target_url:
+        import card_target
+        from agent_5_test_runner import PLAYWRIGHT_TESTS_DIR
+        site = card_target.login_site(target_url, _project_environments(project_id))
+        script_code = card_target.with_card_login(script_code, site, target_url)
+        try:
+            card_target.write_card_helpers(os.path.join(PLAYWRIGHT_TESTS_DIR, str(uuid.UUID(str(project_id)))), site)
+        except (OSError, ValueError) as helper_err:
+            logger.warning(f"Card login helper not written: {helper_err}")
+
+    # each test signs in and opens the page first
+    pw_run = _run_playwright_spec_safely(rel_path, script_code, timeout_s=min(300, max(120, 45 * len(test_cases))))
     last_run_status = pw_run["status"]
 
     saved_script = upsert_automation_script_record(
@@ -704,8 +729,9 @@ def execute_card_playwright_automation(
     elif last_run_status == "SAVED_OFFLINE":
         verdict = "NEEDS_REVIEW"
         is_passed = False
-        score_percent = 70
-        summary = f"สร้างและบันทึก Playwright Script ({filename}) ครอบคลุม {len(tc_ids)} Test Case เข้า QA Test Automation แล้ว (รัน Playwright ไม่สำเร็จในสภาพแวดล้อมนี้ — ตรวจสอบ Log ด้านล่าง)"
+        score_percent = int(round((passed_n / total_n) * 100))
+        why = pw_run.get("not_run_reason") or "รัน Playwright ไม่สำเร็จ — ตรวจสอบ Log ด้านล่าง"
+        summary = f"ยังสรุปผลไม่ได้: ผ่าน {passed_n} จาก {total_n} ข้อ ที่เหลือไม่ได้ทดสอบ ({why}) — บันทึกสคริปต์ {filename} เข้า QA Test Automation แล้ว"
     else:
         verdict = "FAIL"
         is_passed = False
@@ -859,6 +885,7 @@ def execute_card_ai_inspection(
 - ประเภท: {card_type}
 - ป้ายกำกับ: {json.dumps(card_labels, ensure_ascii=False)}
 - URL ที่เกี่ยวข้อง: {target_url or '-'}
+- ข้อจำกัด: คุณไม่ได้เปิดเว็บ ห้ามสรุปว่าหน้าเว็บหรือฟังก์ชันทำงานถูกต้องแล้ว
 - รายละเอียด:
 {card_desc or '(ไม่มีรายละเอียด)'}
 - ความคิดเห็น:
@@ -924,7 +951,7 @@ def execute_card_ai_inspection(
 
     report_markdown = (
         f"### AI Agent Inspection Report ({verdict} · {score_percent}%)\n"
-        f"- **Mode:** AI Agent ตรวจและสรุปผล (Non-Test-Case Card)\n"
+        f"- **Mode:** AI Agent ตรวจและสรุปผล (อ่านการ์ดกับคลังความรู้เท่านั้น ไม่ได้เปิดเว็บทดสอบ)\n"
         f"- **Summary:** {summary}\n"
         f"- **Recommendation:** {recommendation}\n"
     )

@@ -41,6 +41,13 @@ SAMPLE_TCS = [
 
 
 class TestCardAutomationSync(unittest.TestCase):
+    def setUp(self):   # no files in playwright_tests, no database
+        for target, value in (("card_target.write_card_helpers", None),
+                              ("card_automation_service._project_environments", [])):
+            p = patch(target, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_detect_mode_auto_selects_playwright_for_tc_card(self):
         mode, reason = auto_svc.detect_card_execution_mode(
             execution_mode="auto",
@@ -62,6 +69,12 @@ class TestCardAutomationSync(unittest.TestCase):
         )
         self.assertEqual(mode, "ai_inspection")
         self.assertIn("เอกสาร", reason)
+
+    def test_non_tc_keywords_match_whole_words_only(self):
+        self.assertFalse(auto_svc._is_non_tc_card("จัดการ OCE (Container) => เช็ค plant และจำนวนตู้"))
+        self.assertFalse(auto_svc._is_non_tc_card("Docker login page"))
+        self.assertTrue(auto_svc._is_non_tc_card("Release plan Q1"))
+        self.assertTrue(auto_svc._is_non_tc_card("Weekly meetings"))
 
     def test_detect_mode_honors_explicit_override(self):
         mode, _ = auto_svc.detect_card_execution_mode(

@@ -9,6 +9,7 @@ import requests
 
 from db_ingestion import get_db_connection
 from ocr_engine import _get_gemini_client
+import card_target
 
 logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -175,13 +176,7 @@ def resolve_card_test_mapping(project_id: str, card_data: dict):
     screen_mockups = []
     project_name = "Project"
     
-    # Default environment candidates
-    base_url = "http://localhost:5173"
-    environments = [
-        {"name": "TEST", "url": "http://localhost:5173", "is_default": True, "description": "Local Test Server"},
-        {"name": "UAT", "url": "https://uat.example.com", "is_default": False, "description": "User Acceptance Testing Server"},
-        {"name": "PRD", "url": "https://example.com", "is_default": False, "description": "Production Live Server"}
-    ]
+    environments = []
 
     if conn:
         try:
@@ -191,35 +186,8 @@ def resolve_card_test_mapping(project_id: str, card_data: dict):
             p_row = cursor.fetchone()
             if p_row:
                 project_name = p_row[0] or p_row[1] or "Project"
-                default_url = p_row[2] or "http://localhost:5173"
-                raw_sites = p_row[3]
-                site_urls = raw_sites if isinstance(raw_sites, list) else (json.loads(raw_sites) if raw_sites else [])
-                
-                if site_urls and len(site_urls) > 0:
-                    custom_envs = []
-                    found_default = False
-                    for s in site_urls:
-                        env_type = s.get('env_type', 'TEST').upper()
-                        url = s.get('url', '').strip()
-                        is_def = bool(s.get('is_default', False))
-                        if is_def:
-                            base_url = url
-                            found_default = True
-                        custom_envs.append({
-                            "name": env_type,
-                            "url": url,
-                            "is_default": is_def,
-                            "description": f"{env_type} Server"
-                        })
-                    if not found_default and custom_envs:
-                        custom_envs[0]['is_default'] = True
-                        base_url = custom_envs[0]['url']
-                    environments = custom_envs
-                elif p_row[2] and p_row[2].strip():
-                    base_url = p_row[2].strip()
-                    for env in environments:
-                        if env["name"] == "TEST":
-                            env["url"] = base_url
+                sites = p_row[3] if isinstance(p_row[3], list) else json.loads(p_row[3] or '[]')
+                environments = card_target.project_environments(project_id, sites, p_row[2] or "")
 
             # 2. Fetch flow analysis diagrams & sitemap
             cursor.execute("""
@@ -244,50 +212,29 @@ def resolve_card_test_mapping(project_id: str, card_data: dict):
     # RAG Retrieval
     srs_chunks = retrieve_srs_requirements(project_id, card_info, max_chunks=4)
 
-    # 1. Match with Sitemap Node & Route Path
-    matched_sitemap_node = None
-    matched_screen_mockup = None
-    target_route = "/dashboard"
-    
-    # Flatten sitemap hierarchy for search
+    # 1. The page: written in the card, else a clear Sitemap match, else left for the tester to type
+    search_terms = [card_info["module"].lower(), card_info["subview"].lower()] + [k.lower() for k in card_info["keywords"]]
     all_sitemap_nodes = []
     for node in sitemap:
         all_sitemap_nodes.append(node)
-        if node.get("children"):
-            for child in node["children"]:
-                all_sitemap_nodes.append(child)
+        all_sitemap_nodes.extend(node.get("children") or [])
 
-    # Keyword scoring for best sitemap match
-    search_terms = [card_info["module"].lower(), card_info["subview"].lower()] + [k.lower() for k in card_info["keywords"]]
-    best_score = -1
-    for snode in all_sitemap_nodes:
-        stitle = (snode.get("title") or "").lower()
-        spath = (snode.get("path") or "").lower()
-        sdesc = (snode.get("description") or "").lower()
-        score = 0
-        for kw in search_terms:
-            if kw and len(kw) >= 2:
-                if kw in stitle: score += 5
-                if kw in spath: score += 4
-                if kw in sdesc: score += 2
-        if score > best_score:
-            best_score = score
-            matched_sitemap_node = snode
-
-    if matched_sitemap_node:
-        target_route = matched_sitemap_node.get("path") or f"/{card_info['module'].lower().replace(' ', '-')}"
-        screen_id = matched_sitemap_node.get("screen_id")
-        if screen_id and screen_mockups:
+    default_env = next((e for e in environments if e["is_default"]), None)
+    base_url = default_env["url"] if default_env else ""
+    route_candidates = card_target.card_routes(f"{title}\n{desc}", [e["url"] for e in environments if e["url"]])
+    matched_sitemap_node = None
+    matched_screen_mockup = None
+    if route_candidates:
+        target_route, route_source = route_candidates[0], "card"
+    else:
+        matched_sitemap_node = card_target.best_sitemap_node(all_sitemap_nodes, search_terms)
+        target_route = (matched_sitemap_node or {}).get("path") or ""
+        route_source = "sitemap" if target_route else "none"
+        screen_id = (matched_sitemap_node or {}).get("screen_id")
+        if screen_id:
             matched_screen_mockup = next((m for m in screen_mockups if m.get("screen_id") == screen_id), None)
-    else:
-        target_route = f"/{card_info['module'].lower().replace(' ', '-')}"
 
-    # Target URL Calculation
-    if card_info.get("target_url"):
-        target_url = card_info["target_url"]
-    else:
-        clean_route = target_route if target_route.startswith("/") else f"/{target_route}"
-        target_url = f"{base_url.rstrip('/')}{clean_route}"
+    target_url = card_target.join_url(base_url, target_route)
 
     # 2. Match with Traceability Matrix
     matched_matrix_rows = []
@@ -312,7 +259,7 @@ Analyze the following information:
 - Title: {title}
 - Description: {desc}
 - Module Detected: {card_info.get('module')}
-- Target Route: {target_route}
+- Target Route: {target_route or "unknown"}
 - Matched Sitemap Node: {json.dumps(matched_sitemap_node, ensure_ascii=False) if matched_sitemap_node else 'N/A'}
 - Traceability Matrix Context: {matrix_context}
 - SRS Knowledge Context:
@@ -402,7 +349,7 @@ Return strictly valid JSON matching this schema:
     ]
 
     test_steps = (ai_mapping_data and ai_mapping_data.get("test_steps")) or [
-        {"step": 1, "action": f"เปิดหน้าจอ {target_route} และรอโหลดหน้าสมบูรณ์", "target": "Browser Page"},
+        {"step": 1, "action": f"เปิดหน้าจอ {target_route or card_info['module']} และรอโหลดหน้าสมบูรณ์", "target": "Browser Page"},
         {"step": 2, "action": "ตรวจสอบ Header, Navigation, และ Breadcrumb", "target": "Header"},
         {"step": 3, "action": "ตรวจสอบการแสดงผลตารางรายการข้อมูลและ Pagination", "target": "Data Table"},
         {"step": 4, "action": "ทดสอบคลิกปุ่ม Action เช่น Search, Export, หรือ Add Record", "target": "Action Buttons"},
@@ -422,6 +369,8 @@ Return strictly valid JSON matching this schema:
         "ext_card_id": card_data.get("ext_card_id"),
         "base_url": base_url,
         "target_route": target_route,
+        "route_source": route_source,
+        "route_candidates": route_candidates,
         "target_url": target_url,
         "environments": environments,
         "matched_sitemap_node": matched_sitemap_node,
@@ -922,6 +871,8 @@ def run_card_agent_test(project_id: str, card_id: str, card_data: dict):
     Wrapper function to map and execute agent tests for a single card.
     """
     mapping = resolve_card_test_mapping(project_id, card_data)
+    if not mapping.get("target_url"):
+        return {"success": False, "error": "ยังไม่รู้ว่าจะทดสอบหน้าไหน: ตั้ง Site URL ของโปรเจกต์ และระบุ path ของหน้าในการ์ด เช่น หน้า /orders"}
     payload = {
         "project_id": project_id,
         "target_url": mapping.get("target_url"),

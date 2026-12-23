@@ -15,17 +15,22 @@
   let mappingError = null;
 
   // Configuration state
-  let targetEnvironment = 'UAT';
+  let targetEnvironment = '';
   let userRole = 'Admin';
-  let baseUrl = 'http://localhost:5173';
-  let routePath = '/dashboard';
-  let fullTargetUrl = 'http://localhost:5173/dashboard';
+  let baseUrl = '';
+  let routePath = '';
+  let fullTargetUrl = '';
+  let routeSource = 'none'; // 'card' | 'sitemap' | 'none'
+  let routeCandidates = [];
 
-  let environments = [
-    { name: 'DEV', url: 'http://localhost:5173', description: 'Local Dev Server' },
-    { name: 'UAT', url: 'https://uat.example.com', description: 'UAT Testing Server' },
-    { name: 'STAGING', url: 'https://staging.example.com', description: 'Staging Server' }
-  ];
+  let environments = [];
+
+  $: selectedEnv = environments.find(e => e.name === targetEnvironment) || null;
+  $: siteEnv = environments.find(e => e.configured && hostOf(e.url) === hostOf(baseUrl)) || null;
+
+  function hostOf(url) {
+    try { return new URL(url).host; } catch { return ''; }
+  }
 
   let testCases = [];
   let testSteps = [];
@@ -52,7 +57,7 @@
     if (!cleanBase) {
       fullTargetUrl = '';
     } else if (!trimmedRoute) {
-      fullTargetUrl = cleanBase;
+      fullTargetUrl = '';
     } else {
       const cleanRoute = trimmedRoute.startsWith('/') ? trimmedRoute : `/${trimmedRoute}`;
       fullTargetUrl = `${cleanBase}${cleanRoute}`;
@@ -104,16 +109,19 @@
       const data = await res.json();
 
       if (data.success) {
-        routePath = data.target_route || '/';
-        environments = data.environments || environments;
+        routePath = data.target_route || '';
+        routeSource = data.route_source || 'none';
+        routeCandidates = data.route_candidates || [];
+        environments = data.environments || [];
         
         // Automatically select the configured default site environment
         const defEnv = (environments || []).find(e => e.is_default);
         if (defEnv) {
           targetEnvironment = defEnv.name;
-          baseUrl = defEnv.url || data.base_url || 'http://localhost:5173';
+          baseUrl = defEnv.url;
         } else {
-          baseUrl = data.base_url || 'http://localhost:5173';
+          targetEnvironment = '';
+          baseUrl = '';
         }
         
         testCases = (data.test_cases || []).map((tc, i) => ({
@@ -183,6 +191,11 @@
       return;
     }
 
+    if (executionMode === 'playwright_automation' && !fullTargetUrl) {
+      toast('กรุณาระบุ Base URL และ Route Path ของหน้าที่จะทดสอบ', 'warning');
+      return;
+    }
+
     isExecuting = true;
     executionError = null;
     executionResult = null;
@@ -210,8 +223,8 @@
           project_id: projectId,
           execution_mode: executionMode,
           save_to_automation: executionMode === 'playwright_automation',
-          target_url: fullTargetUrl,
-          environment: targetEnvironment,
+          target_url: executionMode === 'playwright_automation' ? fullTargetUrl : '',
+          environment: targetEnvironment || 'CUSTOM',
           user_role: userRole,
           test_cases: selectedCases,
           test_steps: testSteps,
@@ -228,8 +241,8 @@
         clearInterval(progressInterval);
         progressInterval = null;
       }
-      if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && !data.error) throw new Error(`Server returned HTTP ${res.status}`);
 
       if (data.success) {
         executionResult = data;
@@ -389,7 +402,7 @@
                       <span class="mode-rec-pill">แนะนำ</span>
                     {/if}
                   </div>
-                  <p>สำหรับการ์ดที่ไม่ใช่ Test Case (เช่น เอกสาร / แผนงาน / Config) — AI ตรวจสอบรายละเอียด คอมเมนต์ และคลัง KB แล้วสรุป Verdict &amp; Findings</p>
+                  <p>สำหรับการ์ดที่ไม่ใช่ Test Case (เช่น เอกสาร / แผนงาน / Config) — AI ตรวจสอบรายละเอียด คอมเมนต์ และคลัง KB แล้วสรุป Verdict &amp; Findings <strong>โหมดนี้ไม่ได้เปิดเว็บทดสอบ</strong></p>
                 </button>
               </div>
               {#if modeReason}
@@ -414,7 +427,8 @@
                         <button 
                           type="button"
                           class="btn-env-select" 
-                          class:active={targetEnvironment === env.name} 
+                          class:active={selectedEnv === env} 
+                          disabled={!env.configured}
                           on:click={() => handleEnvChange(env.name)}>
                           <span class="env-code">
                             {env.name}
@@ -422,7 +436,7 @@
                               <span class="env-default-tag">★ Default</span>
                             {/if}
                           </span>
-                          <span class="env-desc">{env.description}</span>
+                          <span class="env-desc">{env.configured ? hostOf(env.url) : 'ยังไม่ได้ตั้ง URL'}</span>
                         </button>
                       {/each}
                     </div>
@@ -436,8 +450,11 @@
                       type="text" 
                       class="custom-text-input" 
                       bind:value={baseUrl} 
-                      placeholder="เช่น http://localhost:5173 หรือ https://uat.example.com"
+                      placeholder="เช่น https://uat.example.com"
                     />
+                    {#if !environments.some(e => e.configured)}
+                      <p class="target-hint warn">โปรเจกต์นี้ยังไม่ได้ตั้งเว็บจริง — ตั้ง Site URL ในหน้าจัดการโปรเจกต์ หรือกรอก Base URL ที่นี่สำหรับรอบนี้</p>
+                    {/if}
                   </div>
 
                   <div class="form-group">
@@ -452,19 +469,41 @@
                       type="text" 
                       class="custom-text-input" 
                       bind:value={routePath} 
-                      placeholder="เช่น /transection-cert/table"
+                      placeholder="เช่น /transection-cert/table (หน้าแรกใส่ /)"
                     />
+                    {#if routeSource === 'card'}
+                      <p class="target-hint">อ่านจากรายละเอียดการ์ด</p>
+                      {#if routeCandidates.length > 1}
+                        <div class="route-choices">
+                          {#each routeCandidates as r}
+                            <button type="button" class="route-choice" class:active={routePath === r} on:click={() => (routePath = r)}>{r}</button>
+                          {/each}
+                        </div>
+                      {/if}
+                    {:else if routeSource === 'sitemap'}
+                      <p class="target-hint">เทียบจาก Sitemap ของโปรเจกต์ กรุณาตรวจว่าตรงกับการ์ด</p>
+                    {:else}
+                      <p class="target-hint warn">การ์ดไม่ได้ระบุหน้าไว้ กรุณากรอก Route Path เอง (ใส่ในการ์ดว่า "หน้า /ชื่อหน้า" แล้วครั้งต่อไประบบจะอ่านให้)</p>
+                    {/if}
                   </div>
 
                   <!-- Full Resolved URL Preview Box -->
                   <div class="resolved-url-preview">
                     <div class="preview-label">👉 Target Full URL ที่ Agent จะเข้าไปทดสอบ:</div>
-                    <div class="preview-url-text">{fullTargetUrl || '— กรุณาระบุ Base URL —'}</div>
+                    <div class="preview-url-text">{fullTargetUrl || '— กรุณาระบุ Base URL และ Route Path —'}</div>
                   </div>
 
-                  <!-- User Role & Credentials -->
+                  {#if baseUrl}
+                    <p class="target-hint" class:warn={!siteEnv?.has_account}>
+                      {siteEnv?.has_account
+                        ? 'จะล็อกอินด้วยบัญชีทดสอบที่บันทึกไว้ของเว็บนี้ก่อนเปิดหน้า'
+                        : 'ยังไม่พบบัญชีทดสอบของเว็บนี้ ถ้าหน้านี้ต้องล็อกอินจะทดสอบไม่ได้ — บันทึกบัญชีใน QA Test Automation (Phase 3)'}
+                    </p>
+                  {/if}
+
+                  <!-- User Role (context for the script only) -->
                   <div class="form-group mt-3">
-                    <label class="form-label" for="user-role-select">สิทธิ์ผู้ใช้งาน (Role / Credentials):</label>
+                    <label class="form-label" for="user-role-select">บทบาทที่ระบุในสคริปต์ (ไม่ได้สลับบัญชีล็อกอิน):</label>
                     <select id="user-role-select" class="custom-select-input" bind:value={userRole}>
                       <option value="Admin">🛡️ Admin (ผู้ดูแลระบบสูงสุด)</option>
                       <option value="Operator">👷 Operator (เจ้าหน้าที่ปฏิบัติการ)</option>
@@ -496,6 +535,7 @@
                         โหมดนี้เหมาะสำหรับการ์ดงานที่ไม่ได้เป็น Functional Test Case (เช่น งานเอกสาร, การตั้งค่า, งานวางแผน หรือรีวิว) — ระบบจะไม่สร้างสคริปต์ Playwright แต่จะให้ AI Agent ตรวจสอบความครบถ้วนและสรุปผลทันที:
                       </p>
                       <ul class="inspection-checklist">
+                        <li><strong>ไม่ได้เปิดเว็บ</strong> ผล PASS จึงไม่ได้แปลว่าหน้าเว็บทำงานถูกต้อง</li>
                         <li>ตรวจสอบรายละเอียดการ์ด (Title, Description, Labels) และความคิดเห็นล่าสุด</li>
                         <li>เทียบความสอดคล้องกับเอกสารในคลังความรู้ (Knowledge Base / SRS) ของโครงการ</li>
                         <li>สรุปสถานะ <strong>PASS / FAIL / NEEDS_REVIEW</strong> พร้อม Findings และข้อเสนอแนะ</li>
@@ -786,7 +826,7 @@
             {:else}
               <span class="tc-count-pill">AI Agent Inspection · ตรวจการ์ด &amp; สรุปผล</span>
             {/if}
-            <span class="target-env-pill">{targetEnvironment} ({userRole})</span>
+            {#if executionMode === 'playwright_automation'}<span class="target-env-pill">{targetEnvironment || 'CUSTOM'} ({userRole})</span>{/if}
           </div>
 
           <div class="footer-actions">
@@ -795,7 +835,7 @@
               type="button"
               class="btn-start-run" 
               on:click={startExecution} 
-              disabled={isExecuting || isLoadingMapping || (executionMode === 'playwright_automation' && selectedTestCasesCount === 0)}>
+              disabled={isExecuting || isLoadingMapping || (executionMode === 'playwright_automation' && (selectedTestCasesCount === 0 || !fullTargetUrl))}>
               {#if isExecuting}
                 <span class="spinner-small"></span>
                 <span>{executionMode === 'ai_inspection' ? `กำลังตรวจสอบด้วย AI Agent (${executionProgressStep}/3)...` : `กำลังสร้าง & รัน Playwright (${executionProgressStep}/3)...`}</span>
@@ -1150,7 +1190,23 @@
     cursor: pointer;
     transition: all 0.15s;
   }
-  .btn-env-select:hover { border-color: #60a5fa; }
+  .btn-env-select:hover:not(:disabled) { border-color: #60a5fa; }
+  .btn-env-select:disabled { opacity: 0.5; cursor: not-allowed; }
+  .target-hint { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: #94a3b8; }
+  .target-hint.warn { color: #fbbf24; }
+  .route-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .route-choice {
+    background: #030712;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    color: #cbd5e1;
+    font-family: monospace;
+    font-size: 12px;
+    padding: 4px 8px;
+    cursor: pointer;
+  }
+  .route-choice:hover { border-color: #60a5fa; }
+  .route-choice.active { border-color: #3b82f6; color: #60a5fa; }
   .btn-env-select.active {
     background: rgba(59, 130, 246, 0.15);
     border-color: #3b82f6;

@@ -286,7 +286,7 @@ def run_playwright_test(filename: str):
     return detail["success"], detail["output"]
 
 
-def run_playwright_test_detailed(filename: str) -> dict:
+def run_playwright_test_detailed(filename: str, timeout_s: int = 120) -> dict:
     """
     Executes the generated Playwright test script from PLAYWRIGHT_TESTS_DIR
     using shell=False, strict path/extension validation, code safety checks,
@@ -329,9 +329,9 @@ def run_playwright_test_detailed(filename: str) -> dict:
         report_path = os.path.join(report_dir, f"run_{uuid.uuid4().hex}.json")
         env = _build_sanitized_subprocess_env()
         try:   # the test account saved for the project's site (else backend .env)
-            import test_account_store
+            import card_target
             pid_part = clean_rel.split("/")[0]
-            test_account_store.apply_to_env(env, pid_part, os.path.join(tests_dir, pid_part))
+            card_target.apply_run_account(env, pid_part, os.path.join(tests_dir, pid_part), [target_file])
         except Exception as acc_err:
             logger.info(f"Saved test account not applied: {acc_err}")
         env["PLAYWRIGHT_JSON_OUTPUT_FILE"] = report_path   # current Playwright
@@ -348,7 +348,7 @@ def run_playwright_test_detailed(filename: str) -> dict:
             errors="replace",
             shell=False,
             env=env,
-            timeout=120,
+            timeout=timeout_s,
         )
 
         output = ((process.stdout or "") + "\n" + (process.stderr or "")).strip()
@@ -366,7 +366,7 @@ def run_playwright_test_detailed(filename: str) -> dict:
     except ValueError as ve:
         return fail(str(ve))
     except subprocess.TimeoutExpired:
-        return fail("การรันสคริปต์ Playwright หมดเวลา (Timeout เกิน 120 วินาที)")
+        return fail(f"การรันสคริปต์ Playwright หมดเวลา (Timeout เกิน {timeout_s} วินาที)")
     except Exception as e:
         logger.error(f"Error running test {filename}: {e}", exc_info=True)
         return fail("เกิดข้อผิดพลาดระหว่างการรันสคริปต์ Playwright")

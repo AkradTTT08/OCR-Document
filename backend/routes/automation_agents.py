@@ -1670,6 +1670,13 @@ def execute_test_card():
         return err
     project_id = data.get('project_id')
     raw_target_url = data.get('target_url')
+    if data.get('execution_mode') != 'ai_inspection':   # this mode never opens the website
+        from agent_live_run import is_running
+        from card_target import is_placeholder_site
+        if is_placeholder_site(raw_target_url):
+            return jsonify({'error': 'ยังไม่ได้ตั้งเว็บของโปรเจกต์นี้ — ใส่ Site URL ในหน้าจัดการโปรเจกต์ หรือกรอก Base URL ก่อนรัน'}), 400
+        if is_running():
+            return jsonify({'error': 'QA Test Automation กำลังรันอยู่และใช้บัญชีทดสอบเดียวกัน รอให้รันจบหรือกดหยุดก่อน'}), 409
     if raw_target_url:
         from agent_playwright_automation import validate_navigation_url
         try:
