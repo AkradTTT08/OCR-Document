@@ -258,7 +258,7 @@ class ResearchRouteTests(unittest.TestCase):
         res = self.client.get("/api/research/board-cards?project_id=not-a-uuid")
         self.assertEqual(res.status_code, 400)
 
-    def _chat(self, payload):
+    def _chat(self, payload, projects=("all",)):
         captured = {}
 
         def fake_stream(state):
@@ -267,10 +267,15 @@ class ResearchRouteTests(unittest.TestCase):
 
         kb = {"context_str": "### DOC CONTEXT", "project_name": "P", "project_code": "69E",
               "sources_metadata": [{"type": "document", "name": "SRS.pdf", "category": "SRS"}]}
-        with patch("db_ingestion.retrieve_comprehensive_qa_context", return_value=kb), \
+        user = {"username": "tester", "role": "user", "allowed_projects": list(projects)}
+        with patch("core.auth.resolve_request_auth", return_value=user), \
+                patch("research_agents.build_agent_work", return_value={}), \
+                patch("db_ingestion.retrieve_comprehensive_qa_context", return_value=kb), \
                 patch("orchestrator.agents.QAResearchAgent.generate_stream", side_effect=fake_stream):
             res = self.client.post("/api/research/chat", json=payload)
             body = res.get_data(as_text=True)
+        if res.status_code != 200:
+            return res, body, None, captured
         sources = json.loads(base64.b64decode(res.headers["X-Research-Sources"]).decode("utf-8"))
         return res, body, sources, captured
 
@@ -292,6 +297,12 @@ class ResearchRouteTests(unittest.TestCase):
         self.assertIn("all cards in project", captured["kb"])
         self.assertNotIn("ANY(%s)", self.cursor.calls[-1][0])
         self.assertEqual(sources["cards_count"], 1)
+
+    def test_chat_refuses_a_project_the_user_cannot_open(self):
+        res, _, _, captured = self._chat({"project_id": PROJECT_ID, "message": "q"},
+                                         projects=["99999999-9999-9999-9999-999999999999"])
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(captured, {})
 
     def test_chat_without_cards_is_unchanged(self):
         _, _, sources, captured = self._chat({"project_id": PROJECT_ID, "message": "q"})

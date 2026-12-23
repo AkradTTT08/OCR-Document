@@ -24,7 +24,7 @@
         "สรุปภาพรวมฟังก์ชันหลัก กลุ่มผู้ใช้งาน และ Business Flow ทั้งหมดของโครงการนี้",
         "สรุปรายการเอกสารทั้งหมดในโครงการ พร้อมขอบเขตเนื้อหาของแต่ละไฟล์",
         "วิเคราะห์เงื่อนไขการยืนยันตัวตน สิทธิ์ผู้ใช้งาน (Role/Permission) และ Security Validation",
-        "สรุปความเชื่อมโยงระหว่าง Requirement หลักและเงื่อนไขทางธุรกิจที่ต้องตรวจสอบ"
+        "สรุปผลงานของ Agent ทุกคนในโครงการนี้ และสิ่งที่ยังขาด"
       ]
     },
     {
@@ -34,7 +34,7 @@
       desc: "เปรียบเทียบ Requirement, Test Case และผล QA Consult เพื่อหาจุดขัดแย้ง",
       prompts: [
         "เปรียบเทียบ Requirement กับ Test Case และผลตรวจ QA Consult ว่ามีจุดใดขาดหายหรือขัดแย้ง",
-        "ระบุความเสี่ยงระดับสูง (High Risk) ที่อาจกระทบกระบวนการธุรกิจของลูกค้า",
+        "จากผลรัน Automation ล่าสุด ข้อที่ไม่ผ่านข้อใดเป็นบักของระบบจริง และเสี่ยงต่อธุรกิจมากที่สุด",
         "ตรวจสอบว่ามี Requirement ข้อใดที่ยังขาด Error Handling หรือ Validation Rule ในเอกสาร",
         "สรุปประเด็นที่ต้องประสานงานขอความชัดเจนเพิ่มเติมจาก BA หรือทีมพัฒนา"
       ]
@@ -414,6 +414,19 @@
     });
     dispatch("navigate", { view: "qa_automate" });
     toast("ส่งบริบทผลวิจัยไปยัง QA Test Automation แล้ว", "success");
+  }
+
+  // QA Performance keeps its k6 scripts in this browser only, so they travel with the question
+  function getPerfReports(projectId) {
+    try {
+      const saved = JSON.parse(localStorage.getItem("spectra_perf_history") || "[]");
+      return (Array.isArray(saved) ? saved : [])
+        .filter(h => h?.project_id === projectId)
+        .slice(0, 5)
+        .map((h, idx) => ({ ...h, code: idx === 0 ? String(h.code || "").slice(0, 6000) : "" }));
+    } catch {
+      return [];
+    }
   }
 
   function navigateToAgent(viewName) {
@@ -839,6 +852,7 @@
           doc_ids: selectedDocIds,
           card_ids: includeAllCards ? [] : selectedCardIds,
           include_all_cards: includeAllCards,
+          perf_reports: getPerfReports(projectId),
           history: cleanHistory
         })
       });
@@ -1418,6 +1432,10 @@
                               {:else if inspectedSource.source.type === "board_card"}
                                 <button type="button" class="pop-action-btn" on:click={() => navigateToAgent("qa_board")}>
                                   เปิด QA Board
+                                </button>
+                              {:else if inspectedSource.source.type === "agent" && inspectedSource.source.view}
+                                <button type="button" class="pop-action-btn" on:click={() => navigateToAgent(inspectedSource.source.view)}>
+                                  เปิด {inspectedSource.source.category}
                                 </button>
                               {:else if inspectedSource.source.type === "qa_consult"}
                                 <button type="button" class="pop-action-btn" on:click={() => navigateToAgent("qa_consult")}>
@@ -2531,6 +2549,10 @@
   .source-tag.type-qa_consult {
     border-color: rgba(245, 158, 11, 0.42);
     color: #fde68a;
+  }
+
+  .source-tag.type-agent {
+    font-weight: 600;
   }
 
   .source-tag.type-diagram {

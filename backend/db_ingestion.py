@@ -1095,8 +1095,8 @@ def reindex_project_documents(project_id: str):
 # The research prompt holds a fixed number of characters. Without a budget the context was built in a
 # fixed order (all requirements first) and cut at the end, so the excerpts that matched the question,
 # the QA Consult findings and the test cases never reached the model.
-_CONTEXT_ORDER = ("meta", "catalog", "memory", "excerpts", "reqs", "fulldocs", "audits", "testcases",
-                  "diagram", "generated", "overviews")
+_CONTEXT_ORDER = ("meta", "agents", "catalog", "memory", "excerpts", "reqs", "audits", "runs", "testcases",
+                  "security", "strategy", "performance", "fulldocs", "diagram", "generated", "overviews")
 _WORD_RE = re.compile(r'[A-Za-z0-9_\-\/\.]{3,}|[\u0E00-\u0E7F]{3,}')
 _REQ_CODE_RE = re.compile(r'\b[A-Z]{2,5}(?:-[A-Z0-9]{1,6})+\b')
 
@@ -1160,11 +1160,15 @@ def requirements_section(reqs: list, query: str, max_chars: int, excerpts_text: 
     return "\n".join(out)
 
 
-def _fit_context(named_parts: dict, reqs: list, query: str, chunks: list, budget: int) -> str:
-    """Sections in order of use to the question, each cut to what is left of the budget."""
+def _fit_context(named_parts: dict, reqs: list, query: str, chunks: list, budget: int,
+                 focus: list = None) -> str:
+    """Sections in order of use to the question, each cut to what is left of the budget. The sections
+    of an agent the question is about (focus) come right after the project itself."""
     excerpts_text = named_parts.get("excerpts", "")
     left, out = int(budget), []
-    for key in _CONTEXT_ORDER:
+    order = [k for k in _CONTEXT_ORDER if k not in (focus or [])]
+    order[2:2] = [k for k in (focus or []) if k in _CONTEXT_ORDER]
+    for key in order:
         text = named_parts.get(key)
         if not text:
             continue
@@ -1181,7 +1185,7 @@ def _fit_context(named_parts: dict, reqs: list, query: str, chunks: list, budget
 
 
 def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list = None, doc_ids: list = None,
-                                     budget: int = None) -> dict:
+                                     budget: int = None, agent_work: dict = None) -> dict:
     """
     Assembles high-density, multi-layered knowledge context for QA Research:
     1. Project Metadata (Code, Name, Description)
@@ -1192,6 +1196,7 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
     6. Keyword / Exact Match Chunks (Thai + English + Technical IDs like REQ-, TC-, endpoints)
     7. Generated QA Artifacts (SRS, Test Cases from QA Doc Creator)
     8. Cross-Agent Intelligence: QA Consult Findings, QA Analysis Diagrams & Automation Strategy/Test Cases
+    9. agent_work (research_agents.build_agent_work): results of the other agents, used with a budget
     """
     import re
     conn = None
@@ -1598,10 +1603,19 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
                 "category": "QA Automation"
             })
             
+        # Section 10: work of the other agents (its test cases replace the short sample above)
+        agent_work = agent_work or {}
+        agent_sections = agent_work.get("sections") or {}
+        if budget and agent_sections:
+            named_parts.update(agent_sections)
+            if "testcases" in agent_sections:
+                sources_metadata = [s for s in sources_metadata if s["type"] != "testcases"]
+
         return {
             "project_name": project_info.get('name', ''),
             "project_code": project_info.get('code', ''),
-            "context_str": (_fit_context(named_parts, structured_reqs, query, unique_chunks, budget) if budget
+            "context_str": (_fit_context(named_parts, structured_reqs, query, unique_chunks, budget,
+                                          focus=agent_work.get("focus")) if budget
                             else "\n\n".join(context_parts)),
             "docs_count": len(docs_catalog),
             "reqs_count": len(structured_reqs),
@@ -1609,7 +1623,7 @@ def retrieve_comprehensive_qa_context(project_id: str, query: str, history: list
             "audits_count": len(qa_consult_audits),
             "has_diagram": bool(diagram_info),
             "chunks_matched": len(unique_chunks),
-            "sources_metadata": sources_metadata[:14]
+            "sources_metadata": (agent_work.get("sources") or []) + sources_metadata[:14]
         }
         
     except Exception as e:

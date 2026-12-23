@@ -19,7 +19,7 @@ from werkzeug.utils import secure_filename
 logger = logging.getLogger(__name__)
 bp = Blueprint('research_requirements', __name__)
 
-from core.auth import admin_required, get_request_user, resolve_request_auth
+from core.auth import admin_required, get_request_user, project_access_required, resolve_request_auth
 
 @bp.route('/api/admin/usage', methods=['GET'])
 def admin_usage_stats():
@@ -198,6 +198,7 @@ RESEARCH_CONTEXT_CHARS = 100000
 
 
 @bp.route('/api/research/chat', methods=['POST'])
+@project_access_required()
 def research_chat():
     logger.info("Received request at /api/research/chat. Processing...")
     data = request.get_json()
@@ -221,8 +222,16 @@ def research_chat():
         # Cards first: the knowledge base gets what is left of the prompt, most relevant sections first
         card_ctx = _load_research_card_context(project_id, card_ids, include_all_cards, message) or {}
         kb_budget = max(30000, RESEARCH_CONTEXT_CHARS - len(card_ctx.get('context_str') or '') - 1000)
+        # What the other agents produced in this project (test runs, scans, k6 scripts, ...)
+        try:
+            from research_agents import build_agent_work
+            agent_work = build_agent_work(project_id, message, data.get('perf_reports'))
+        except Exception as agent_err:
+            logger.warning(f"Work of the other agents not loaded for research: {agent_err}")
+            agent_work = {}
         ctx_data = db_ingestion.retrieve_comprehensive_qa_context(
-            project_id, message, history=history, doc_ids=doc_ids if doc_ids else None, budget=kb_budget
+            project_id, message, history=history, doc_ids=doc_ids if doc_ids else None, budget=kb_budget,
+            agent_work=agent_work
         )
         
         context_str = ctx_data.get('context_str', '')
