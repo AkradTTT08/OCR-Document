@@ -68,7 +68,7 @@ TOOLS = {
     ms.list_projects: (), ms.list_groups: (), ms.get_project_context: (A,), ms.get_project_test_cases: (A,),
     ms.list_qa_transactions: (A,), ms.get_qa_transaction: ("1",), ms.qa_consult: (A, "doc"),
     ms.get_qa_consult_result: ("job",), ms.prepare_qa_consult: (A, "doc"),
-    ms.submit_qa_consult_report: ("prep", "r", []), ms.submit_exit_criteria_result: ("prep", [{"item_code": "1"}]),
+    ms.submit_qa_consult_report: ("prep", "r", []), ms.submit_requirement_results: ("prep", [{"id": "R1"}]), ms.submit_exit_criteria_result: ("prep", [{"item_code": "1"}]),
     ms.evaluate_spectra_qa: ("doc", A),
 }
 
@@ -216,6 +216,12 @@ class EvaluateTests(Base):
 
 
 class OwnerTests(Base):
+    def setUp(self):
+        super().setUp()
+        allowed = mock.patch.dict(os.environ, {"MCP_QA_CONSULT_SERVER_AI": "true"})   # jobs exist only then
+        allowed.start()
+        self.addCleanup(allowed.stop)
+
     def test_job_only_for_its_owner(self):
         job = call(ms.qa_consult, A, "doc", key="sqa_a")["job_id"]
         self.assertEqual(call(ms.get_qa_consult_result, job, key="sqa_a")["status"], "SUCCESS")

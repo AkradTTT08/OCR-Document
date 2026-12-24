@@ -470,17 +470,36 @@ def check_requirements(doc_text, project_id, filename=None, reference=None, prog
         return _check(doc_text, reference, progress or (lambda message: None))
     except Exception as e:
         logger.error(f'Requirement check failed: {e}', exc_info=True)
-        return {'status': FAILED, 'gaps': [GAP + 'ทำไม่สำเร็จ จึงยังไม่รู้ว่าเอกสารตรงกับที่ตกลงไว้หรือไม่'], 'items': [], 'counts': {},
-                'sources': [], 'total': 0, 'unsourced': [], 'questions': [], 'older_srs': []}
+        return failed_check()
+
+
+def _result(r, conditions, judged, answers, by_id, codes, quotes, cut=False):
+    """The row of one requirement from its judged conditions. answers: what the AI said, the last one last."""
+    status = _outcome(judged)
+    # Shown as evidence: the contradiction if there is one, else a condition that is met
+    shown = next((c for k in (CONTRADICT, YES, UNSURE) for c in judged if c['result'] == k and c['page']), {})
+    named = [x for a in answers if a and isinstance(a.get('srs_codes'), list) for x in a['srs_codes']]
+    out = {'status': status, 'page': shown.get('page'), 'quote': shown.get('quote', ''), 'note': _explain(status, conditions, judged),
+           'srs_codes': [c for c in dict.fromkeys(str(x).strip().upper() for x in named) if c in codes],
+           'conditions': [{'text': c, **{k: j[k] for k in ('result', 'page', 'quote')}} for c, j in zip(conditions, judged)]}
+    if status != MATCH:
+        told = answers[-1] or {}
+        newer = by_id.get(str(told.get('replaced_by') or '').strip().upper())
+        later = quotes.page_of(told.get('out_of_scope'))
+        if newer and newer['date'] and r['date'] and newer['date'] > r['date']:
+            out.update(status=SUPERSEDED, note=f"แทนที่โดย [{newer['code']}] {newer['title']} ({newer['source']}) | {out['note']}")
+        elif later:
+            out.update(status=OUT_OF_SCOPE, page=later, quote=_short(told['out_of_scope'], 200))
+        elif cut and status in (MISSING, PARTIAL):
+            out.update(status=UNVERIFIED, note='เอกสารยาวเกินกว่าที่อ่านได้ทั้งเล่ม | ' + out['note'])
+    return out
 
 
 def _check(doc_text, reference, progress):
     _, pages = _pages_of(doc_text)
     quotes = _Quotes(pages)
     base = {'items': [], 'counts': {}, 'sources': reference['sources'], 'total': len(reference['items']),
-            'unsourced': [], 'questions': [], 'older_srs': reference['older_srs'], 'gaps': []}
-    if reference['unread']:
-        base['gaps'].append(GAP + f"มีเอกสาร Requirement ในระบบ {len(reference['unread'])} ฉบับที่ยังไม่ได้แยกเป็นรายการ จึงไม่ได้นำมาเทียบ ({', '.join(reference['unread'][:5])})")
+            'unsourced': [], 'questions': [], 'older_srs': reference['older_srs'], 'gaps': _unread_gaps(reference)}
     if not reference['items']:
         progress('ไม่มี Requirement ในระบบให้เทียบ กำลังเตรียมคำถามให้ PO ยืนยัน...')
         base['gaps'].insert(0, no_reference_gap())
@@ -554,24 +573,7 @@ def _check(doc_text, reference, progress):
         if plan['kind'] == NOT_SRS:
             results[rid] = {'status': NOT_SRS, 'page': None, 'quote': '', 'note': plan['reason'], 'srs_codes': []}
             continue
-        status = _outcome(judged[rid])
-        # Shown as evidence: the contradiction if there is one, else a condition that is met
-        shown = next((c for k in (CONTRADICT, YES, UNSURE) for c in judged[rid] if c['result'] == k and c['page']), {})
-        named = [x for a in (first.get(rid), second.get(rid)) if a and isinstance(a.get('srs_codes'), list) for x in a['srs_codes']]
-        out = {'status': status, 'page': shown.get('page'), 'quote': shown.get('quote', ''), 'note': _explain(status, plan['conditions'], judged[rid]),
-               'srs_codes': [c for c in dict.fromkeys(str(x).strip().upper() for x in named) if c in codes],
-               'conditions': [{'text': c, **{k: j[k] for k in ('result', 'page', 'quote')}} for c, j in zip(plan['conditions'], judged[rid])]}
-        if status != MATCH:
-            told = second.get(rid) or {}
-            newer = by_id.get(str(told.get('replaced_by') or '').strip().upper())
-            later = quotes.page_of(told.get('out_of_scope'))
-            if newer and newer['date'] and r['date'] and newer['date'] > r['date']:
-                out.update(status=SUPERSEDED, note=f"แทนที่โดย [{newer['code']}] {newer['title']} ({newer['source']}) | {out['note']}")
-            elif later:
-                out.update(status=OUT_OF_SCOPE, page=later, quote=_short(told['out_of_scope'], 200))
-            elif cut and status in (MISSING, PARTIAL):
-                out.update(status=UNVERIFIED, note='เอกสารยาวเกินกว่าที่อ่านได้ทั้งเล่ม | ' + out['note'])
-        results[rid] = out
+        results[rid] = _result(r, plan['conditions'], judged[rid], (first.get(rid), second.get(rid)), by_id, codes, quotes, cut)
 
     rows = [{**{k: r[k] for k in ('id', 'code', 'title', 'source')}, **results[r['id']]} for r in items]
     counts = {s: sum(r['status'] == s for r in rows) for s in LABELS}
@@ -581,6 +583,65 @@ def _check(doc_text, reference, progress):
     if unanswered:
         base['gaps'].append(GAP + f'หาที่มาของข้อกำหนดใน SRS ไม่สำเร็จ {unanswered} รหัส')
     return {**base, 'status': COMPARED, 'items': rows, 'counts': counts, 'unsourced': unsourced}
+
+
+# ── Answered by the model of an MCP client: no AI call here ─────────────────────────────────────────────────
+
+CLIENT_PER_CALL = 30
+CLIENT_RULES = _RULES.replace('ครบทุก id และทุกเงื่อนไข:', 'ครบทุก id:').replace(
+    '{"n": 1, "result"', '{"text": "เงื่อนไข", "result"') + '''
+
+conditions: แตก Requirement แต่ละข้อเป็น 1-5 เงื่อนไขก่อนเปิดดู SRS เขียนลงใน text เอาเฉพาะที่ Requirement เขียนไว้ ตัวเลข ระยะเวลา จำนวน และข้อห้ามต้องอยู่ครบ
+ก่อนตอบ NO หรือ CONTRADICT ให้ค้นทั้งเล่มอีกครั้งด้วยคำอื่นทั้งไทยและอังกฤษ
+ถ้าเป็นงานบริหารโครงการ ไม่ใช่สิ่งที่ระบบต้องทำหรือแสดง ให้ตอบ {"id": "R1", "kind": "NOT_SRS", "reason": "เหตุผล"} การปรับสิ่งที่ผู้ใช้เห็นบนหน้าจอไม่ใช่ NOT_SRS'''
+
+
+def client_batch(reference, answered=()):
+    """The next requirements the client has to compare."""
+    left = [r for r in reference['items'] if r['id'] not in answered]
+    return {'total': len(reference['items']), 'remaining': len(left),
+            'requirements': [{k: str(r[k] or '') for k in ('id', 'title', 'description', 'source')} for r in left[:CLIENT_PER_CALL]]}
+
+
+def check_client_answers(doc_text, reference, answers):
+    """The comparison from the client's answers, {id: answer}. Its quotes are looked up in the document like those
+    of our own AI, and what it did not answer or cannot prove is left to a person. Never raises."""
+    try:
+        base = {'items': [], 'counts': {}, 'sources': reference['sources'], 'total': len(reference['items']), 'unsourced': [],
+                'questions': [], 'older_srs': reference['older_srs'], 'gaps': _unread_gaps(reference), 'checked_by': 'mcp_client'}
+        if not reference['items']:
+            return {**base, 'status': NO_REFERENCE, 'gaps': [no_reference_gap(), *base['gaps']]}
+        _, pages = _pages_of(doc_text)
+        quotes, codes, by_id = _Quotes(pages), srs_codes(pages), {r['id']: r for r in reference['items']}
+        for r in reference['items']:
+            a = answers.get(r['id']) or {}
+            given = [c for c in a.get('conditions') or [] if isinstance(c, dict)][:5] if isinstance(a.get('conditions'), list) else []
+            reason = _short(a.get('reason'), 300)
+            if str(a.get('kind') or '').strip().upper() == NOT_SRS and reason:
+                row = {'status': NOT_SRS, 'page': None, 'quote': '', 'note': reason, 'srs_codes': []}
+            else:
+                texts = [_short(c.get('text'), 300) or r['title'] for c in given] or [r['title']]
+                judged = _judge({'conditions': [{**c, 'n': n} for n, c in enumerate(given, 1)]}, texts, quotes)
+                row = _result(r, texts, judged, (a,), by_id, codes, quotes)
+            base['items'].append({**{k: r[k] for k in ('id', 'code', 'title', 'source')}, **row})
+        counts = {s: sum(r['status'] == s for r in base['items']) for s in LABELS}
+        if counts[UNVERIFIED]:
+            base['gaps'].append(GAP + f"ยืนยันไม่ได้ {counts[UNVERIFIED]} จาก {len(base['items'])} รายการ ต้องให้คนตรวจ")
+        return {**base, 'status': COMPARED, 'counts': counts}
+    except Exception as e:
+        logger.error(f'Requirement check failed: {e}', exc_info=True)
+        return failed_check()
+
+
+def failed_check():
+    return {'status': FAILED, 'gaps': [GAP + 'ทำไม่สำเร็จ จึงยังไม่รู้ว่าเอกสารตรงกับที่ตกลงไว้หรือไม่'], 'items': [], 'counts': {},
+            'sources': [], 'total': 0, 'unsourced': [], 'questions': [], 'older_srs': []}
+
+
+def _unread_gaps(reference):
+    if not reference['unread']:
+        return []
+    return [GAP + f"มีเอกสาร Requirement ในระบบ {len(reference['unread'])} ฉบับที่ยังไม่ได้แยกเป็นรายการ จึงไม่ได้นำมาเทียบ ({', '.join(reference['unread'][:5])})"]
 
 
 def no_reference_gap():
@@ -690,7 +751,9 @@ def requirement_report(check):
     else:
         counts = check['counts']
         out.append(f"เทียบ {check['total']} รายการ จากเอกสาร {len(check['sources'])} ฉบับ: " + ', '.join(f'**{LABELS[s]} {counts[s]}**' for s in LABELS if counts.get(s)))
-        out.append('\nAI เป็นผู้จับคู่ความหมาย แยกตรวจทีละเงื่อนไข ระบบตรวจว่าข้อความที่อ้างมีอยู่จริงในเนื้อหา และตรวจซ้ำข้อที่ไม่ตรงหรือไม่พบกับทั้งเล่ม ก่อนแก้เอกสารควรเปิดดูที่มาประกอบ')
+        again = '' if check.get('checked_by') == 'mcp_client' else ' และตรวจซ้ำข้อที่ไม่ตรงหรือไม่พบกับทั้งเล่ม'
+        who = 'AI ฝั่ง MCP client' if check.get('checked_by') == 'mcp_client' else 'AI'
+        out.append(f'\n{who} เป็นผู้จับคู่ความหมาย แยกตรวจทีละเงื่อนไข ระบบตรวจว่าข้อความที่อ้างมีอยู่จริงในเนื้อหา{again} ก่อนแก้เอกสารควรเปิดดูที่มาประกอบ')
         for status, label in LABELS.items():
             rows = [r for r in check['items'] if r['status'] == status]
             if rows:

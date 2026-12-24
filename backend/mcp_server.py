@@ -859,6 +859,11 @@ async def _wait_for_job(job, wait_seconds):
             pass  # job errors are recorded on the job itself
 
 
+def _server_ai_allowed():
+    """May qa_consult spend Spectra's own AI tokens? Off unless the administrator turns it on."""
+    return os.environ.get("MCP_QA_CONSULT_SERVER_AI", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 @mcp.tool()
 async def qa_consult(
     project_id: str,
@@ -874,18 +879,19 @@ async def qa_consult(
     ctx: Context = None
 ) -> str:
     """
-    Runs the Agent QA Consult multi-agent analysis to audit, cross-examine, and review a document against the project's knowledge base.
-    Evaluates Exit Criteria according to the selected Group/Project and saves the result to QA transactions.
+    QA Consult: audits a document against the project's knowledge base, stored requirements and Exit Criteria,
+    and saves the result to QA transactions.
 
-    IMPORTANT (long-running): Large documents such as Test Cases can take several minutes.
-    This tool waits up to `wait_seconds` (max 50). If the audit is not finished yet it returns
+    YOU (the calling model) do the audit, with your own tokens. This tool returns status "READY" with a
+    prepare_id, the audit instructions and `next_step`: it has NOT audited anything yet. Carry on at once with
+    submit_qa_consult_report -> (submit_requirement_results for an SRS) -> submit_exit_criteria_result, always
+    doing what `next_step` says, until you get a transaction_id. Same as prepare_qa_consult.
+
+    Only if the administrator allows Spectra's own model for MCP does this tool run the whole audit on Spectra.
+    Large documents can then take several minutes. It waits up to `wait_seconds` (max 50). If the audit is not finished yet it returns
     status "PROCESSING" with a `job_id` - then call `get_qa_consult_result(job_id)` repeatedly
     until status is "SUCCESS" or "ERROR". Never resubmit the same document while it is processing;
     identical submissions within 30 minutes are automatically attached to the existing job.
-
-    This runs the audit on Spectra's own model. To have YOUR model write the audit instead (no AI tokens
-    on Spectra; result saved as UNVERIFIED), use prepare_qa_consult -> submit_qa_consult_report ->
-    submit_exit_criteria_result.
 
     Args:
         project_id: (Required) The UUID or Project Code of the project.
@@ -900,9 +906,13 @@ async def qa_consult(
         wait_seconds: (Optional) How long to wait for the result before returning a job_id. Default 25, max 50.
 
     Returns:
-        COMPLETED: Structured QA Audit Report (Conformity, Errors, Missing Requirements, Exit Criteria, Recommendations) plus transaction_id.
+        READY: prepare_id, audit instructions and next_step for you to carry out.
+        SUCCESS: Structured QA Audit Report (Conformity, Errors, Missing Requirements, Exit Criteria, Recommendations) plus transaction_id.
         PROCESSING: job_id to poll with get_qa_consult_result.
     """
+    if not _server_ai_allowed():
+        return await prepare_qa_consult(project_id, document_content, group_name=group_name, group_type=group_type, doc_type=doc_type,
+                                        skill_id=skill_id, email=email, filename=filename, instruction=instruction, ctx=ctx)
     # Check the caller and project up-front so bad input fails immediately instead of after a queued job
     caller, project, err = await asyncio.to_thread(_authorize, ctx, project_id)
     if err:
@@ -1089,9 +1099,11 @@ async def get_qa_transaction(transaction_id: str, ctx: Context = None) -> str:
 # QA Consult where the MCP client's own model does the thinking (no Gemini tokens on Spectra)
 #   1. prepare_qa_consult        -> Spectra builds the audit prompt (KB, Skill, previous round, page map)
 #   2. submit_qa_consult_report  -> client's report + findings; Spectra returns the Exit Criteria prompt
+#      submit_requirement_results -> only for an SRS: client's comparison with the stored requirements, in batches
 #   3. submit_exit_criteria_result -> client's verdicts; Spectra applies its own cross-checks and scoring,
 #                                     saves the transaction (marked UNVERIFIED) and sends the email
-# Nothing in these three tools calls an LLM on the Spectra side.
+# Nothing in these tools calls an LLM on the Spectra side. qa_consult starts the same steps unless the
+# administrator allows Spectra's own model for MCP (MCP_QA_CONSULT_SERVER_AI).
 # ------------------------------------------
 _CLIENT_QA = {}
 _CLIENT_QA_LOCK = threading.Lock()
@@ -1101,7 +1113,7 @@ _CLIENT_REPORT_MAX_CHARS = 200000
 _CLIENT_LIST_MAX = 300
 _SEVERITIES = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "info": "Info"}
 CLIENT_EVALUATED_NOTE = ("⚠️ รายงานนี้เขียนโดย AI ฝั่ง MCP client (ไม่ได้ประมวลผลด้วย AI ของ Spectra) — "
-                         "ผล Exit Criteria เป็นผลที่ยังไม่ยืนยัน (UNVERIFIED) หากต้องการผลยืนยันให้ส่งตรวจด้วย qa_consult")
+                         "ผล Exit Criteria เป็นผลที่ยังไม่ยืนยัน (UNVERIFIED) หากต้องการผลยืนยันให้สแกนที่หน้า QA Consult บนเว็บ Spectra")
 
 FINDINGS_FORMAT = """qa_findings: JSON array, one object per issue still open in THIS document (never items reported as
 Resolved / แก้ไขแล้ว / ผ่านเกณฑ์ from the previous round). [] when there is none. Keys:
@@ -1240,8 +1252,9 @@ async def prepare_qa_consult(
          (markdown, Thai), then list its open issues as qa_findings (see findings_format) and call
          submit_qa_consult_report(prepare_id, qa_report, qa_findings).
       3. That returns the Exit Criteria checklist; evaluate it and call submit_exit_criteria_result.
+    For an SRS of a project with stored requirements, step 2 also returns the requirements to compare: answer them
+    with submit_requirement_results until none are left, before step 3.
     The result is saved to QA transactions marked as written by the MCP client (UNVERIFIED).
-    Use qa_consult instead when the verdict must come from Spectra's own model.
 
     Args:
         project_id: (Required) The UUID or Project Code of the project.
@@ -1267,6 +1280,8 @@ async def prepare_qa_consult(
         }, ensure_ascii=False)
     from orchestrator.agents import QAConsultAgent
     system_instruction, user_prompt = QAConsultAgent.build_prompt(prepared["state"])
+    requirements = await asyncio.to_thread(_requirements_to_compare, prepared, doc_type or group_type or "ALL", filename)
+    ask_po = requirements is not None and not requirements["items"] and not requirements.get("failed")
 
     prepare_id = uuid.uuid4().hex
     _cleanup_client_qa()
@@ -1274,7 +1289,7 @@ async def prepare_qa_consult(
         _CLIENT_QA[prepare_id] = {
             "created_at": time.time(), "owner": caller["id"], "ctx": prepared, "group_name": group_name, "group_type": group_type,
             "doc_type": doc_type, "filename": filename, "email": email,
-            "qa_report": None, "qa_findings": None,
+            "qa_report": None, "qa_findings": None, "requirements": requirements, "requirement_answers": {},
         }
     logger.info(f"prepare_qa_consult {prepare_id} for '{filename}' ({prepared['project_code']})")
     return json.dumps({
@@ -1285,10 +1300,84 @@ async def prepare_qa_consult(
         "project_name": prepared["project_name"],
         "group_name": group_name,
         "next_step": ("Write the audit report yourself following audit.system_instruction for audit.user_prompt, "
-                      "then call submit_qa_consult_report(prepare_id, qa_report, qa_findings)."),
+                      "then call submit_qa_consult_report(prepare_id, qa_report, qa_findings)."
+                      + (" This project has no stored requirements, so nobody can tell whether the SRS is what was agreed: "
+                         "say so in the report and add up to 10 questions for the PO, each with the page and the text it is about."
+                         if ask_po else "")),
         "audit": {"system_instruction": system_instruction, "user_prompt": user_prompt},
         "findings_format": FINDINGS_FORMAT,
         "note": CLIENT_EVALUATED_NOTE,
+    }, ensure_ascii=False)
+
+
+def _requirements_to_compare(prepared, doc_type, filename):
+    """The stored requirements an SRS has to be compared with, None for other documents."""
+    import requirement_check
+    try:
+        try:
+            from routes.exit_criteria import is_requirement_document
+        except ImportError:
+            from backend.routes.exit_criteria import is_requirement_document
+        if not is_requirement_document(doc_type, prepared["enriched_doc_content"]):
+            return None
+        return requirement_check.load_requirements(prepared["resolved_pid"], filename)
+    except Exception as e:
+        logger.warning(f"Could not load the project requirements: {e}")
+        return {"items": [], "sources": [], "unread": [], "older_srs": [], "failed": True}
+
+
+def _requirement_step(entry, prepare_id):
+    """What the client still has to compare, or None."""
+    import requirement_check
+    reference = entry.get("requirements")
+    if not reference or not reference["items"]:
+        return None
+    batch = requirement_check.client_batch(reference, entry["requirement_answers"])
+    if not batch["remaining"]:
+        return None
+    return {**batch, "next_step": (f"Compare these {len(batch['requirements'])} requirements with the document following the rules, then call "
+                                   f"submit_requirement_results(prepare_id, results) with prepare_id '{prepare_id}'. "
+                                   "It returns the next ones until none are left.")}
+
+
+@mcp.tool()
+async def submit_requirement_results(prepare_id: str, results: list, ctx: Context = None) -> str:
+    """
+    Part of the client-side QA Consult of an SRS (see qa_consult / prepare_qa_consult), between
+    submit_qa_consult_report and submit_exit_criteria_result.
+    Send your comparison of each requirement you were given, in the format of requirement_check.rules:
+    {"id", "conditions": [{"text", "result": "YES"|"NO"|"CONTRADICT", "page", "quote", "difference"}], "srs_codes",
+    "out_of_scope", "replaced_by"}. Quotes are looked up in the document: one that is not there proves nothing.
+    Returns the next requirements to compare, until none are left. What you leave out is reported as not checked.
+    """
+    caller, err = await asyncio.to_thread(_authenticate, ctx)
+    if err:
+        return err
+    entry = _client_qa_get(prepare_id, caller)
+    if not entry:
+        return _client_qa_missing(prepare_id)
+    reference = entry.get("requirements")
+    if not reference or not reference["items"]:
+        return json.dumps({"status": "ERROR", "message": "This scan has no requirements to compare. Go on with submit_exit_criteria_result."}, ensure_ascii=False)
+    try:
+        answers = _as_list(results, "results")
+    except ValueError as ve:
+        return json.dumps({"status": "ERROR", "message": str(ve)}, ensure_ascii=False)
+    known = {r["id"] for r in reference["items"]}
+    got = {str(a.get("id") or "").strip().upper(): a for a in answers}
+    accepted = {k: v for k, v in got.items() if k in known and (v.get("conditions") or v.get("kind"))}
+    if not accepted:
+        return json.dumps({"status": "ERROR", "message": "No result has the id of a requirement of this scan and its conditions."}, ensure_ascii=False)
+    with _CLIENT_QA_LOCK:
+        entry["requirement_answers"].update(accepted)
+    step = _requirement_step(entry, prepare_id)
+    return json.dumps({
+        "status": "NEEDS_REQUIREMENTS" if step else "NEEDS_EXIT_CRITERIA",
+        "prepare_id": prepare_id, "accepted": len(accepted),
+        "ignored": [k for k in got if k not in accepted],
+        **({"requirement_check": step, "next_step": step["next_step"]} if step else
+           {"next_step": "All requirements are compared. Now evaluate the Exit Criteria you got from submit_qa_consult_report "
+                         "and call submit_exit_criteria_result(prepare_id, items)."}),
     }, ensure_ascii=False)
 
 
@@ -1334,11 +1423,17 @@ async def submit_qa_consult_report(prepare_id: str, qa_report: str, qa_findings:
     with _CLIENT_QA_LOCK:
         entry["qa_report"] = report
         entry["qa_findings"] = findings
+    step = _requirement_step(entry, prepare_id)
+    if step:
+        import requirement_check
+        step = {"rules": requirement_check.CLIENT_RULES, **step}
     return json.dumps({
-        "status": "NEEDS_EXIT_CRITERIA",
+        "status": "NEEDS_REQUIREMENTS" if step else "NEEDS_EXIT_CRITERIA",
         "prepare_id": prepare_id,
         "findings_kept": len(findings),
-        "next_step": ("Evaluate every item of exit_criteria.prompt against the same document and answer with the JSON "
+        **({"requirement_check": step} if step else {}),
+        "next_step": (("First do requirement_check.next_step until no requirements are left. Then: " if step else "") +
+                      "Evaluate every item of exit_criteria.prompt against the same document and answer with the JSON "
                       "array it asks for, then call submit_exit_criteria_result(prepare_id, items)."),
         "exit_criteria": {"template_title": ec.get("template_title"), "items": ec.get("items"), "prompt": ec.get("prompt")},
     }, ensure_ascii=False)
@@ -1375,27 +1470,36 @@ async def submit_exit_criteria_result(prepare_id: str, items: list, ctx: Context
     def _finish():
         from db_ingestion import save_qa_transaction
         evaluator = _import_exit_evaluator()
+        findings, full_report, compared = list(entry["qa_findings"] or []), report, None
+        reference = entry.get("requirements")
+        if reference is not None:
+            import requirement_check
+            compared = (requirement_check.failed_check() if reference.get("failed") else
+                        requirement_check.check_client_answers(scan["enriched_doc_content"], reference, entry["requirement_answers"]))
+            findings += requirement_check.requirement_findings(compared)
+            full_report = f"{report}\n\n{requirement_check.requirement_report(compared)}"
         exit_eval = evaluator(scan["enriched_doc_content"], doc_type=doc_type_eval, project_id=scan["resolved_pid"],
-                              qa_findings=entry["qa_findings"], ai_items=ai_items, filename=entry["filename"])
+                              qa_findings=findings, ai_items=ai_items, filename=entry["filename"],
+                              **({"requirement_check": compared} if compared else {}))
         exit_eval = mark_client_evaluated(exit_eval)
         transaction_id = save_qa_transaction(
             project_id=scan["resolved_pid"], group_name=entry["group_name"], group_type=entry["group_type"],
             filename=entry["filename"], doc_type=entry["doc_type"] or "Auto-detect",
-            extracted_text=scan["enriched_doc_content"][:450000], qa_report=report,
-            total_pages=max(len(scan["pages_list"]), 1), email=entry["email"], qa_findings=entry["qa_findings"],
+            extracted_text=scan["enriched_doc_content"][:450000], qa_report=full_report,
+            total_pages=max(len(scan["pages_list"]), 1), email=entry["email"], qa_findings=findings,
             exit_criteria_eval=exit_eval, project_code=scan["project_code"], project_name=scan["project_name"],
         )
         if entry["email"]:
             try:
                 from email_service import send_qa_report
-                send_qa_report(entry["email"], entry["doc_type"] or "QA Consult", entry["filename"], report,
+                send_qa_report(entry["email"], entry["doc_type"] or "QA Consult", entry["filename"], full_report,
                                exit_criteria_eval=exit_eval)
             except Exception as mail_err:
                 logger.warning(f"Email send error: {mail_err}")
-        return exit_eval, transaction_id
+        return exit_eval, transaction_id, findings
 
     try:
-        exit_eval, transaction_id = await asyncio.to_thread(_finish)
+        exit_eval, transaction_id, findings = await asyncio.to_thread(_finish)
     except Exception as e:
         logger.error(f"submit_exit_criteria_result failed: {e}", exc_info=True)
         return json.dumps({"status": "ERROR", "message": str(e)}, ensure_ascii=False)
@@ -1411,7 +1515,7 @@ async def submit_exit_criteria_result(prepare_id: str, items: list, ctx: Context
         "group_name": entry["group_name"],
         "doc_type": entry["doc_type"] or "Auto-detect",
         "exit_criteria": exit_eval,
-        "qa_findings": entry["qa_findings"],
+        "qa_findings": findings,
     }, indent=2, ensure_ascii=False)
 
 

@@ -22,12 +22,28 @@ DEFAULT_DEEP_MODEL = FORCED_MODEL_DEFAULT
 
 # Special-purpose models a text model cannot replace (speech, embeddings, images, video).
 _GUARD_EXEMPT_MARKERS = ("tts", "embedding", "imagen", "veo", "native-audio", "aqa")
+_GUARD_OFF = ("off", "none", "false", "0", "disabled")
+
+
+def _model_from_env(env_var: str) -> str:
+    """
+    A model name (or "off") from the environment without quotes, spaces or a trailing "# comment".
+    Newer google-genai versions refuse a name with such characters, and then every AI call fails.
+    A value that still is no name counts as not set.
+    """
+    raw = (os.environ.get(env_var) or "").strip()
+    val = (re.split(r"[\s#,;]", raw.strip("\"'").strip()) or [""])[0].strip("\"'")
+    if val.lower() in _GUARD_OFF or re.fullmatch(r"[A-Za-z][A-Za-z0-9._/]*-[A-Za-z0-9._/-]+", val):
+        return val
+    if raw:
+        logger.warning(f"{env_var} is not a valid model name, using the default")
+    return ""
 
 
 def forced_model() -> str:
     """The single model all generation must use, or "" when the guard is turned off."""
-    val = (os.environ.get("GEMINI_FORCE_MODEL") or "").strip()
-    if val.lower() in ("off", "none", "false", "0", "disabled"):
+    val = _model_from_env("GEMINI_FORCE_MODEL")
+    if val.lower() in _GUARD_OFF:
         return ""
     return val or FORCED_MODEL_DEFAULT
 
@@ -110,8 +126,8 @@ def get_bangkok_now() -> datetime:
 
 def resolve_configured_model(env_var: str = "GEMINI_MODEL", default: str = DEFAULT_GEMINI_MODEL) -> str:
     """Resolve a Gemini model name from env safely, avoiding empty-string traps."""
-    val = (os.environ.get(env_var) or "").strip()
-    if not val or val in INVALID_MODEL_IDS:
+    val = _model_from_env(env_var)
+    if not val or val.lower() in _GUARD_OFF or val in INVALID_MODEL_IDS:
         return enforce_model(default)
     return enforce_model(val)
 

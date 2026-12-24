@@ -127,8 +127,10 @@ npm --prefix svelte-app run dev
 
 ## 🔌 การใช้งานผ่าน MCP
 
-`backend/mcp_server.py` ("Spectra QA Consult Server") เปิด **35 tools** ให้ AI ภายนอกอย่าง Cursor หรือ Claude เรียกใช้ เช่น
+`backend/mcp_server.py` ("Spectra QA Consult Server") เปิด **51 tools** ให้ AI ภายนอกอย่าง Cursor หรือ Claude เรียกใช้ เช่น
 `ocr_document`, `qa_consult`, `get_project_context`, `analyze_automation_strategy`, `generate_playwright_automation_script`, `run_and_evaluate_playwright_script`, `zap_*`, `nuclei_scan_target`, `trivy_scan_dependencies_or_image`, `run_auth_matrix_test`, `generate_security_report`
+
+`qa_consult` ผ่าน MCP ให้ AI ของ client (เช่น Claude) ตรวจเองด้วย token ของ client: `qa_consult` → `submit_qa_consult_report` → `submit_requirement_results` (เฉพาะ SRS) → `submit_exit_criteria_result` ผลจะติดป้าย UNVERIFIED ถ้าต้องการให้ใช้ Gemini ของ Spectra ให้ตั้ง `MCP_QA_CONSULT_SERVER_AI=true`
 
 - **stdio** (Cursor / Claude Desktop): `python <path-to-project>/backend/mcp_server.py`
 - **SSE** (เชื่อมผ่านเครือข่าย, port 8000): `python backend/mcp_server.py --sse` หรือตั้ง `MCP_TRANSPORT=sse`
@@ -143,7 +145,7 @@ npm --prefix svelte-app run dev
 OCR-Document/
 ├── backend/
 │   ├── app.py                       # Flask API
-│   ├── mcp_server.py                # MCP Server (35 tools, stdio / SSE)
+│   ├── mcp_server.py                # MCP Server (51 tools, stdio / SSE)
 │   ├── core/                        # config, auth (RBAC), job queue
 │   ├── routes/                      # Blueprint ต่อโมดูล (qa_consult, board_cards, automation_agents, ...)
 │   ├── orchestrator/                # Master Agent, Workflow Engine (DAG + debate)
