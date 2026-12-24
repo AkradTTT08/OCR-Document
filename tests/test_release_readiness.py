@@ -33,9 +33,9 @@ UA, UCODE, UALL, UNONE = user("ua", [A]), user("uc", ["pa"]), user("ux", ["all"]
 ADMIN = user("root", [], role="admin")
 
 
-def scan(sid, findings, score=90, mode="web_url", target="https://a.test/", engine=None, profile="quick", vulns=None, timed_out=False, std="OWASP Top 10 (2021)"):
+def scan(sid, findings, score=90, mode="web_url", target="https://a.test/", engine=None, profile="quick", vulns=None, timed_out=False, std="OWASP Top 10 (2021)", zap_risk_read=True):
     """A row of qa_security_scans, as the real query returns it."""
-    meta = {"engine": engine, "profile": profile, "timed_out": timed_out}
+    meta = {"engine": engine, "profile": profile, "timed_out": timed_out, scanner.ZAP_RISK_READ: zap_risk_read}
     return (sid, A, mode, target, std, score, "A", len(findings) if vulns is None else vulns, {}, {"scan_meta": meta},
             findings, "", datetime(2026, 12, 1))
 
@@ -134,7 +134,21 @@ class Readiness(Base):
             self.assertEqual(self.decide(scan("s", [])), "NO_GO")
 
     def test_unfinished_scan_is_not_go(self):
-        self.assertEqual(self.decide(scan("s", [], timed_out=True)), "CONDITIONAL_GO")
+        done, other = scan("d", []), "https://b.test"
+        old_zap = {"engine": "owasp_zap", "zap_risk_read": False}
+        for kw in ({"timed_out": True}, old_zap):
+            # Alone it proves nothing; next to a complete scan the evidence is only partial
+            self.assertEqual(self.decide(scan("s", [], **kw)), "NO_GO")
+            self.assertIsNone(self.r["readiness_score"])
+            self.assertIn("เสร็จสมบูรณ์", self.r["reasons"][0])
+            self.assertEqual(self.decide(scan("s", [], target=other, **kw), done), "CONDITIONAL_GO")
+            self.assertEqual(self.r["readiness_score"], 90)
+            self.assertIn(other, self.r["reasons"][0])
+        self.assertEqual(self.decide(scan("s", [CRIT], timed_out=True)), "NO_GO")
+        self.assertIn("Blocker", self.r["decision_label"])
+        # A new ZAP scan replaces one whose severities were lost
+        zap = {"engine": "owasp_zap", "profile": "zap_active"}
+        self.assertEqual(self.decide(scan("n", [], **zap), scan("o", [], **{**zap, **old_zap})), "GO")
 
     def test_every_target_counts(self):
         good, other = scan("n", [LOW], score=98), "http://b.test:5019/SignIn"
@@ -150,7 +164,8 @@ class Readiness(Base):
 
     def test_which_scan_replaces_an_older_one(self):
         def kept(new, old):
-            return self.decide(scan("n", [], **new), scan("o", [CRIT], **old)) == "NO_GO"
+            self.decide(scan("n", [], **new), scan("o", [CRIT], **old))
+            return bool(self.r["pillars"]["security"]["blockers"])
         full, wide = {"profile": "full_web"}, "OWASP Top 10 (2021), OWASP API Security Top 10 (2023)"
         for new, old in (({}, {}), ({}, {"target": "HTTPS://A.test"}), (full, {}), ({"profile": "spa_headless"}, full),
                          ({"engine": "owasp_zap", "profile": "zap_active"}, {"engine": "owasp_zap", "profile": "zap_baseline"}),
@@ -235,6 +250,11 @@ class Diff(Base):
         self.assertEqual(self.diff("", old, older), want)
         # A newer scan saved meanwhile is not the previous one
         self.assertEqual(self.diff("now", scan("newer", []), now, old), want)
+
+    def test_incomplete_scans_prove_no_fix(self):
+        now, old, older = scan("now", [LOW]), scan("old", [], timed_out=True), scan("older", [CRIT, LOW])
+        self.assertEqual(self.diff("now", now, old, older, findings=[LOW]), (True, [], ["f3"], ["f1"]))
+        self.assertEqual(self.diff("now", scan("now", [LOW], timed_out=True), older, findings=[LOW]), (True, [], ["f3"], []))
 
     def test_never_with_itself(self):
         now = scan("now", [HIGH, LOW])

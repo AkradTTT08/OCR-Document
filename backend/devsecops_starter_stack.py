@@ -27,12 +27,16 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
+import requests
+
 from security_scanner_engine import (
     SECRET_PATTERNS,
     SEVERITY_ORDER,
     _compute_score_and_grade,
     _format_findings_to_markdown,
+    finish_scan,
     get_security_scan_history,
+    incomplete_reasons,
     normalize_security_standards,
     save_security_scan_record,
 )
@@ -91,13 +95,13 @@ def get_starter_stack_status() -> Dict[str, Any]:
                 **gitleaks,
                 "role": "Secret & API Key Leak Scanner (Repo / Source Code)",
                 "fallback_available": True,
-                "ready": True,
+                "ready": bool(gitleaks["installed"]),
             },
             "trivy": {
                 **trivy,
                 "role": "Dependency (SCA), Dockerfile & Container Image CVE Scanner",
                 "fallback_available": True,
-                "ready": True,
+                "ready": bool(trivy["installed"]),
             },
             "nuclei": {
                 **nuclei,
@@ -117,6 +121,13 @@ def get_starter_stack_status() -> Dict[str, Any]:
         },
         "guardrails": get_zap_guardrail_config(),
     }
+
+
+def _tool_failed(tool: str, proc: Any) -> RuntimeError:
+    """A tool that stopped with an error checked nothing: there is no result to show."""
+    lines = [ln.strip() for ln in str(getattr(proc, "stderr", "") or "").splitlines() if ln.strip()]
+    detail = f": {lines[-1][:200]}" if lines else ""
+    return RuntimeError(f"{tool} ทำงานไม่สำเร็จ (exit code {proc.returncode}) จึงยังไม่มีผลสแกน{detail}")
 
 
 def _mask_secret(raw: str) -> str:
@@ -168,6 +179,7 @@ def run_gitleaks_scan(
     standards_list, standard_display = normalize_security_standards(standards, fallback_standard="OWASP Top 10 (2021), CWE Top 25 Most Dangerous")
     findings: List[Dict[str, Any]] = []
     engine_used = "gitleaks_cli"
+    unchecked: List[str] = []
     tmp_dir_ctx = None
     scan_dir = ""
 
@@ -197,8 +209,11 @@ def run_gitleaks_scan(
                     "--report-format", "json",
                     "--report-path", report_file,
                 ]
-                subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
-                if os.path.exists(report_file) and os.path.getsize(report_file) > 0:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+                # 0 = no leak, 1 = leaks found or an error; only a finished scan writes the report
+                if proc.returncode not in (0, 1) or not os.path.exists(report_file):
+                    raise _tool_failed("Gitleaks", proc)
+                if os.path.getsize(report_file) > 0:
                     with open(report_file, "r", encoding="utf-8", errors="ignore") as rf:
                         raw_leaks = json.load(rf) or []
                     for idx, leak in enumerate(raw_leaks, 1):
@@ -228,6 +243,7 @@ def run_gitleaks_scan(
                         pass
         else:
             engine_used = "gitleaks_builtin_fallback"
+            unchecked.append("ไม่ได้ติดตั้ง Gitleaks จึงตรวจด้วยกฎพื้นฐานในตัวเท่านั้น")
             files_to_scan: List[Tuple[str, str]] = []
             if is_path and os.path.isdir(scan_dir):
                 for root, dirs, files in os.walk(scan_dir):
@@ -280,7 +296,7 @@ def run_gitleaks_scan(
             findings=findings,
         )
 
-        result = {
+        result = finish_scan({
             "success": True,
             "scan_mode": "gitleaks",
             "engine": engine_used,
@@ -296,7 +312,7 @@ def run_gitleaks_scan(
             "attack_surface": {"crawled_pages": [], "discovered_apis": [], "forms": [], "scripts_analyzed": [label]},
             "scan_meta": {"duration_sec": duration_sec, "engine": engine_used, "pages_scanned": 1, "timestamp": datetime.now().isoformat()},
             "report": report_md,
-        }
+        }, unchecked)
         if project_id:
             result["scan_id"] = save_security_scan_record(project_id, "gitleaks", label, standard_display, result)
         return result
@@ -353,6 +369,7 @@ def run_trivy_scan(
     trivy_bin = shutil.which("trivy")
     findings: List[Dict[str, Any]] = []
     engine_used = "trivy_cli"
+    unchecked: List[str] = []
 
     if trivy_bin:
         timeout_sec = max(30, int(os.environ.get("TRIVY_TIMEOUT_SEC") or 120))
@@ -369,8 +386,10 @@ def run_trivy_scan(
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, check=False)
         raw_out = (proc.stdout or "").strip()
-        if raw_out:
-            data = json.loads(raw_out)
+        if proc.returncode != 0 or not raw_out:
+            raise _tool_failed("Trivy", proc)
+        data = json.loads(raw_out)
+        if data:
             for res_block in (data.get("Results") or []):
                 target_file = str(res_block.get("Target") or label)
                 for v in (res_block.get("Vulnerabilities") or []):
@@ -411,6 +430,7 @@ def run_trivy_scan(
     else:
         # Lightweight fallback for Dockerfile / requirements.txt static hygiene when Trivy binary isn't installed locally
         engine_used = "trivy_builtin_fallback"
+        unchecked.append("ไม่ได้ติดตั้ง Trivy จึงตรวจได้เฉพาะ Dockerfile ยังไม่ได้ตรวจช่องโหว่ของแพ็กเกจ")
         if stype == "image":
             raise RuntimeError("ยังไม่ได้ติดตั้ง Trivy CLI บนเครื่องนี้ (ติดตั้งอัตโนมัติใน Dockerfile.backend เมื่อรันผ่าน Docker)")
         for root, dirs, files in os.walk(resolved_target) if os.path.isdir(resolved_target) else [(os.path.dirname(resolved_target), [], [os.path.basename(resolved_target)])]:
@@ -461,7 +481,7 @@ def run_trivy_scan(
         findings=findings,
     )
 
-    result = {
+    result = finish_scan({
         "success": True,
         "scan_mode": "trivy",
         "engine": engine_used,
@@ -477,7 +497,7 @@ def run_trivy_scan(
         "attack_surface": {"crawled_pages": [], "discovered_apis": [], "forms": [], "scripts_analyzed": [label]},
         "scan_meta": {"duration_sec": duration_sec, "engine": engine_used, "scan_type": stype, "pages_scanned": 1, "timestamp": datetime.now().isoformat()},
         "report": report_md,
-    }
+    }, unchecked)
     if project_id:
         result["scan_id"] = save_security_scan_record(project_id, "trivy", label, standard_display, result)
     return result
@@ -545,12 +565,25 @@ def run_nuclei_scan(
         "-nc",
     ]
     timed_out = False
+    unchecked: List[str] = []
+    # Nuclei also ends normally, with nothing found, when the site does not answer
+    try:
+        status = requests.get(target_url, timeout=10, verify=False, stream=True).status_code
+    except requests.exceptions.RequestException as e:
+        raise RuntimeError(f"เชื่อมต่อเว็บเป้าหมายไม่ได้ จึงยังไม่ได้สแกน ({type(e).__name__})") from e
+    if status >= 500:
+        unchecked.append(f"เว็บตอบ HTTP {status}")
     raw_lines: List[str] = []
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, check=False)
         raw_lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        if proc.returncode != 0:
+            if not raw_lines:
+                raise _tool_failed("Nuclei", proc)
+            unchecked.append(f"Nuclei หยุดก่อนสแกนเสร็จ (exit code {proc.returncode})")
     except subprocess.TimeoutExpired as te:
         timed_out = True
+        unchecked.append(f"หมดเวลา {timeout_sec} วินาทีก่อนสแกนเสร็จ")
         if te.stdout:
             out_txt = te.stdout.decode("utf-8", errors="ignore") if isinstance(te.stdout, bytes) else str(te.stdout)
             raw_lines = [ln.strip() for ln in out_txt.splitlines() if ln.strip()]
@@ -605,7 +638,7 @@ def run_nuclei_scan(
         findings=findings,
     )
 
-    result = {
+    result = finish_scan({
         "success": True,
         "scan_mode": "nuclei",
         "engine": "nuclei_cli",
@@ -618,7 +651,7 @@ def run_nuclei_scan(
         "severity_counts": counts,
         "findings": findings,
         "header_checks": [],
-        "attack_surface": {"crawled_pages": [{"url": target_url, "method": "GET", "status_code": 200}], "discovered_apis": [], "forms": [], "scripts_analyzed": []},
+        "attack_surface": {"crawled_pages": [{"url": target_url, "method": "GET", "status_code": status}], "discovered_apis": [], "forms": [], "scripts_analyzed": []},
         "scan_meta": {
             "duration_sec": duration_sec,
             "engine": "nuclei_cli",
@@ -630,7 +663,7 @@ def run_nuclei_scan(
             "timestamp": datetime.now().isoformat(),
         },
         "report": report_md,
-    }
+    }, unchecked)
     if project_id:
         result["scan_id"] = save_security_scan_record(project_id, "nuclei", target_url, standard_display, result)
     return result
@@ -650,6 +683,7 @@ def convert_findings_to_sarif(scan_data: Dict[str, Any]) -> Dict[str, Any]:
         "Info": "note",
     }
     findings = scan_data.get("findings") or []
+    unchecked = incomplete_reasons(scan_data)
     rules_map: Dict[str, Dict[str, Any]] = {}
     results_list: List[Dict[str, Any]] = []
 
@@ -696,6 +730,10 @@ def convert_findings_to_sarif(scan_data: Dict[str, Any]) -> Dict[str, Any]:
                         "rules": list(rules_map.values()),
                     }
                 },
+                "invocations": [{
+                    "executionSuccessful": not unchecked,
+                    "toolExecutionNotifications": [{"level": "error", "message": {"text": r}} for r in unchecked],
+                }],
                 "results": results_list,
             }
         ],
@@ -731,6 +769,11 @@ def build_unified_starter_stack_report(
 
     score, grade, counts = _compute_score_and_grade(combined_findings, "OWASP Top 10 (2021), OWASP ASVS 4.0.3, CWE Top 25 Most Dangerous")
     vuln_total = counts["Critical"] + counts["High"] + counts["Medium"] + counts["Low"]
+    incomplete_scans = [
+        {"scan_mode": rec.get("scan_mode"), "target": rec.get("target_label"), "reasons": incomplete_reasons(rec)}
+        for rec in records if incomplete_reasons(rec)
+    ]
+    scored = bool(records) and not incomplete_scans
     summary_block = summarize_zap_alerts_for_llm(
         combined_findings,
         min_severity=min_severity,
@@ -742,11 +785,12 @@ def build_unified_starter_stack_report(
         "scans_aggregated": len(records),
         "tools_covered": sorted(tools_covered),
         "targets_covered": sorted(targets_covered)[:15],
-        "overall_security_score": score,
-        "overall_grade": "A+" if vuln_total == 0 and score >= 100 else grade,
+        "overall_security_score": score if scored else None,
+        "overall_grade": "N/A" if not scored else "A+" if vuln_total == 0 and score >= 100 else grade,
         "total_vulnerabilities": vuln_total,
         "severity_counts": counts,
-        "certificate_eligible": vuln_total == 0 and len(records) > 0,
+        "incomplete_scans": incomplete_scans,
+        "certificate_eligible": vuln_total == 0 and scored,
         **summary_block,
     }
     if export_sarif:

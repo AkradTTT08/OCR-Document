@@ -25,8 +25,11 @@ from security_scanner_engine import (
     _compute_score_and_grade,
     _is_blocked_metadata_target,
     _format_findings_to_markdown as _render_markdown_report,
+    ZAP_RISK_READ,
     compute_report_verdict,
+    finish_scan,
     get_security_scan_history,
+    incomplete_reasons,
     scan_kind,
     scan_target_key,
     normalize_security_standards,
@@ -445,7 +448,9 @@ def audit_spec_for_security(
         ai_summary=ai_copilot_summary,
     )
 
-    return {
+    unchecked = [] if findings or extracted_endpoints else [
+        "ไม่พบ API Endpoint หรือหัวข้อความปลอดภัยในเอกสาร จึงยังไม่มีอะไรให้ตรวจ"]
+    return finish_scan({
         "scan_mode": "ai_agent",
         "agent_tool": "audit_spec_for_security",
         "target": "Shift-Left Spec / SRS Audit",
@@ -471,7 +476,7 @@ def audit_spec_for_security(
             "pages_scanned": len(extracted_endpoints) or 1,
             "timestamp": datetime.now().isoformat(),
         },
-    }
+    }, unchecked)
 
 
 # =========================================================================
@@ -553,6 +558,7 @@ def run_auth_matrix_test(
     req_count = 0
     consecutive_errors = 0
     circuit_tripped = False
+    no_answer = unclear = 0  # cells that prove nothing about the permission
 
     def _add_finding(severity: str, category: str, owasp: str, cwe: str, title: str, target: str, desc: str, rem: str, ev: str):
         nonlocal seq
@@ -631,6 +637,11 @@ def run_auth_matrix_test(
                 else:
                     verdict = "PASS" if status in denied_statuses else "FAIL"
 
+                # 401/403 for a role that may enter: its token may not work. 404/5xx, or a refusal that is not
+                # 401/403: the endpoint did not decide on the permission.
+                if status >= 500 or status == 404 or (status >= 400 and should_allow == (status in denied_statuses)):
+                    unclear += 1
+
                 role_results[role_name] = {
                     "status_code": status,
                     "latency_ms": latency_ms,
@@ -702,6 +713,7 @@ def run_auth_matrix_test(
                     )
             except Exception as req_err:
                 consecutive_errors += 1
+                no_answer += 1
                 role_results[role_name] = {
                     "status_code": 0,
                     "latency_ms": int((time.time() - t0) * 1000),
@@ -734,7 +746,16 @@ def run_auth_matrix_test(
         findings=findings,
     )
 
-    return {
+    planned = len(endpoints) * len(roles_list)
+    unchecked = []
+    if no_answer:
+        unchecked.append(f"เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ {no_answer} จาก {planned} ครั้งที่ต้องทดสอบ")
+    if unclear:
+        unchecked.append(f"ยืนยันสิทธิ์ไม่ได้ {unclear} จาก {planned} ครั้ง เพราะ API ตอบ 404, 5xx หรือสิทธิ์ที่ควรเข้าได้ถูกปฏิเสธ")
+    if planned > req_count:
+        unchecked.append(f"ทดสอบได้ {req_count} จาก {planned} ครั้ง"
+                         + (" ระบบหยุดเองเพราะเซิร์ฟเวอร์ผิดพลาดติดกัน" if circuit_tripped else ""))
+    return finish_scan({
         "scan_mode": "ai_agent",
         "agent_tool": "run_auth_matrix_test",
         "target": norm_base or sample_url,
@@ -762,7 +783,7 @@ def run_auth_matrix_test(
             "pages_scanned": len(matrix_rows),
             "timestamp": datetime.now().isoformat(),
         },
-    }
+    }, unchecked)
 
 
 # =========================================================================
@@ -797,6 +818,8 @@ def inspect_zap_traffic(
     zap_status = get_zap_status()
     engine_used = "zap_passive_traffic"
     messages_inspected = 0
+    unchecked: List[str] = []
+    site_answered = False
 
     if zap_status.get("online"):
         # 1. Fetch passive alerts from ZAP for this target
@@ -807,6 +830,7 @@ def inspect_zap_traffic(
                 findings.extend(convert_zap_alerts_to_findings(raw_alerts, url))
         except Exception as e:
             logger.warning(f"ZAP alerts fetch warning: {e}")
+            unchecked.append("อ่าน Alert จาก ZAP ไม่สำเร็จ")
 
         # 2. Fetch recent captured HTTP messages from ZAP history for Rule 1/3/4 deep audit
         try:
@@ -816,6 +840,7 @@ def inspect_zap_traffic(
             for msg in msgs if isinstance(msgs, list) else []:
                 messages_inspected += 1
                 resp_hdr = str(msg.get("responseHeader") or "")
+                site_answered = site_answered or bool(re.match(r"HTTP/\S+\s+[23]\d\d", resp_hdr))
                 resp_body = str(msg.get("responseBody") or "")
                 req_hdr = str(msg.get("requestHeader") or "")
                 req_line = req_hdr.splitlines()[0] if req_hdr else url
@@ -882,11 +907,20 @@ def inspect_zap_traffic(
                     seq += 1
         except Exception as e:
             logger.warning(f"ZAP messages inspection warning: {e}")
+            unchecked.append("อ่าน Traffic จาก ZAP ไม่สำเร็จ")
+        else:
+            if not messages_inspected:
+                unchecked.append("ZAP ยังไม่มี Traffic ของเว็บนี้ กรุณาเปิดเว็บผ่าน ZAP Proxy ก่อน")
+            elif not site_answered:
+                unchecked.append("Traffic ที่ ZAP เก็บไว้ไม่มีหน้าที่เปิดสำเร็จ")
     else:
         # Graceful passive fallback when ZAP container is offline
         engine_used = "passive_http_fallback"
         passive = check_target_security_headers_passive(url)
         messages_inspected = 1
+        unchecked.append("ZAP ออฟไลน์ จึงตรวจได้เฉพาะ HTTP Header ยังไม่ได้ตรวจ Cookie, ข้อมูลใน JSON และข้อความ Error")
+        if int(passive.get("status_code") or 0) >= 400:
+            unchecked.append(f"เว็บตอบ HTTP {passive.get('status_code')}")
         for idx, mf in enumerate(passive.get("missing_recommended_headers") or passive.get("missing_headers") or [], start=1):
             findings.append({
                 "id": f"HDR-{idx:03d}",
@@ -918,7 +952,7 @@ def inspect_zap_traffic(
         findings=findings,
     )
 
-    return {
+    return finish_scan({
         "scan_mode": "ai_agent",
         "agent_tool": "inspect_zap_traffic",
         "target": url,
@@ -942,9 +976,10 @@ def inspect_zap_traffic(
             "duration_sec": duration_sec,
             "engine": engine_used,
             "pages_scanned": messages_inspected,
+            ZAP_RISK_READ: True,
             "timestamp": datetime.now().isoformat(),
         },
-    }
+    }, unchecked)
 
 
 # =========================================================================
@@ -955,12 +990,14 @@ def generate_security_report(
     findings: List[Dict[str, Any]],
     target_label: str = "Spectra QA Unified Security Audit",
     include_manual_checklist: bool = True,
+    unchecked: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     [Layer 2 • Audit & HITL Quality Gate Report]
     Deduplicates findings across ZAP + Auth Matrix + Spec Audit, maps to OWASP Top 10,
     evaluates Layer 3 Exit Criteria (FAIL Blocker / WARNING / PASS), and produces
     Markdown + JSON + SARIF 2.1.0 + Manual HITL Business Logic Checklist.
+    unchecked: why the scan that gave these findings is incomplete, if it is.
     """
     from devsecops_starter_stack import convert_findings_to_sarif
 
@@ -992,9 +1029,10 @@ def generate_security_report(
         findings=deduped,
     ) + checklist_md
 
-    sarif_doc = convert_findings_to_sarif({"target": target_label, "findings": deduped})
+    sarif_doc = convert_findings_to_sarif(
+        {"target": target_label, "findings": deduped, "scan_meta": {"incomplete_reasons": unchecked or []}})
 
-    return {
+    return finish_scan({
         "scan_mode": "ai_agent",
         "agent_tool": "generate_security_report",
         "target": target_label,
@@ -1015,7 +1053,7 @@ def generate_security_report(
             "pages_scanned": len(deduped),
             "timestamp": datetime.now().isoformat(),
         },
-    }
+    }, unchecked)
 
 
 def persist_agent_scan_if_scoped(project_id: str, result: Dict[str, Any]) -> Dict[str, Any]:
@@ -1062,6 +1100,8 @@ def _previous_scan(records: List[Dict[str, Any]], target: str, current_scan_id: 
     for r in records:
         if want and scan_target_key(r.get("target_label")) != want:
             continue
+        if incomplete_reasons(r):
+            continue  # what it lacks may only be unchecked
         if current is None or scan_kind(r) == scan_kind(current):
             return r
     return None
@@ -1090,7 +1130,7 @@ def compute_security_scan_diff(
             matching_records.append(r)
 
     trend_points = []
-    for r in reversed(matching_records[:8]):
+    for r in reversed([r for r in matching_records if not incomplete_reasons(r)][:8]):
         trend_points.append({
             "timestamp": str(r.get("created_at") or "")[:16],
             "score": int(r.get("security_score") if r.get("security_score") is not None else 100),
@@ -1111,6 +1151,9 @@ def compute_security_scan_diff(
             "trend_points": trend_points,
         }
 
+    # A finding that an incomplete scan lacks is not fixed
+    current = next((r for r in records if current_scan_id and str(r.get("id") or "") == str(current_scan_id)), None)
+    current_incomplete = bool(incomplete_reasons(current))
     prev_findings = baseline.get("findings") if isinstance(baseline.get("findings"), list) else []
 
     prev_by_fp = {_finding_fingerprint(f): f for f in prev_findings if isinstance(f, dict)}
@@ -1137,7 +1180,7 @@ def compute_security_scan_diff(
             "owasp": pf.get("owasp"),
         }
         for fp, pf in prev_by_fp.items()
-        if fp not in cur_fps
+        if fp not in cur_fps and not current_incomplete
     ]
 
     return {
@@ -1284,5 +1327,7 @@ def run_playwright_zap_passive_audit(
     if isinstance(res.get("zap_traffic_meta"), dict):
         res["zap_traffic_meta"]["playwright_proxied"] = playwright_captured
         res["zap_traffic_meta"]["playwright_note"] = playwright_note
+    if zap_status.get("online") and not playwright_captured:
+        res = finish_scan(res, ["เปิดเว็บผ่าน ZAP Proxy ไม่สำเร็จ ผลนี้มาจาก Traffic เดิมที่ ZAP เก็บไว้"])
     return persist_agent_scan_if_scoped(project_id, res)
 

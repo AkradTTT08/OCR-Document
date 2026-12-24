@@ -125,7 +125,7 @@
       </div>
 
       <div class="ci-footer">
-        <span class="ci-hint">Endpoint: <code>POST /api/qa/security/ci/gate</code> — คืน <code>exit_code: 1</code> ทันทีเมื่อพบ Blocker · ต้องตั้ง Secret <code>SPECTRA_API_KEY</code> (API Key ส่วนตัว ขอจากผู้ดูแลในเมนู QA Member)</span>
+        <span class="ci-hint">Endpoint: <code>POST /api/qa/security/ci/gate</code> — คืน <code>exit_code: 1</code> เมื่อพบ Blocker หรือสแกนไม่ครบ (เช่น ZAP ออฟไลน์) · ต้องตั้ง Secret <code>SPECTRA_API_KEY</code> (API Key ส่วนตัว ขอจากผู้ดูแลในเมนู QA Member)</span>
         <button type="button" class="ci-done-btn" on:click={close}>ปิดหน้าต่าง</button>
       </div>
     </div>

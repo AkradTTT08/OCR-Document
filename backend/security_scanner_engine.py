@@ -244,7 +244,7 @@ def save_security_scan_record(
                 scan_mode,
                 target_label[:500],
                 standard,
-                int(result_payload.get("security_score", 100)),
+                None if incomplete_reasons(result_payload) else int(result_payload.get("security_score", 100)),
                 str(result_payload.get("grade", "A")),
                 int(result_payload.get("vulnerabilities_found", 0)),
                 json.dumps(result_payload.get("severity_counts") or {}, ensure_ascii=False),
@@ -335,7 +335,7 @@ def get_security_scan_history(
         items = []
         for r in rows:
             summary_obj = r[9] if isinstance(r[9], dict) else {}
-            items.append(
+            items.append(withhold_score(
                 {
                     "id": str(r[0]),
                     "project_id": r[1],
@@ -354,7 +354,7 @@ def get_security_scan_history(
                     "report": r[11] or "",
                     "created_at": r[12].isoformat() if r[12] else None,
                 }
-            )
+            ))
         return items
     except Exception as e:
         logger.warning(f"Error fetching security scan history: {e}")
@@ -413,15 +413,15 @@ def get_current_security_scans(project_id: str) -> List[Dict[str, Any]]:
         }
         *base, profile, standards = (scan_target_key(r[2]), *scan_kind(scan))
         # An unfinished scan is only a sign that something is missing: it does not replace an older result
-        timed_out = bool(scan["scan_meta"].get("timed_out"))
+        incomplete = bool(incomplete_reasons(withhold_score(scan)))
         if any(
             later == base and standards <= more
             and (p == profile or profile in _PROFILE_INCLUDES.get(p, ()))
-            and (finished or timed_out)
+            and (finished or incomplete)
             for later, p, more, finished in newer
         ):
             continue
-        newer.append((base, profile, standards, not timed_out))
+        newer.append((base, profile, standards, not incomplete))
         current.append(scan)
     return current
 
@@ -442,6 +442,76 @@ def delete_security_scan_record(scan_id: str) -> bool:
     except Exception as e:
         logger.warning(f"Failed deleting security scan record {scan_id}: {e}")
         return False
+
+
+# =========================================================================
+# INCOMPLETE SCANS: nothing found is not a pass when the target was not (fully) checked
+# =========================================================================
+
+# scan_meta mark of results that read ZAP's own severity. Older ones recorded every alert as Info.
+ZAP_RISK_READ = "zap_risk_read"
+_INCOMPLETE_NOTICE = "## ผลสแกนไม่ครบ ยังสรุปว่าผ่านไม่ได้"
+_NO_FINDING_TEXT = "- ไม่พบช่องโหว่ความเสี่ยงสูงในขอบเขตที่ตรวจสอบ ระบบมีการป้องกันพื้นฐานตามเกณฑ์มาตรฐาน"
+
+
+def incomplete_reasons(scan: Any) -> List[str]:
+    """Why a scan result (new, or read from the history) cannot prove that its target passed. Empty = complete."""
+    meta = scan.get("scan_meta") if isinstance(scan, dict) else None
+    if not isinstance(meta, dict):
+        return []
+    saved = meta.get("incomplete_reasons")
+    reasons = [str(r) for r in saved if str(r).strip()] if isinstance(saved, list) else []
+    if not reasons and meta.get("timed_out"):
+        reasons.append("หมดเวลาก่อนสแกนเสร็จ")
+    if not reasons and meta.get("incomplete"):
+        reasons.append("สแกนไม่เสร็จสมบูรณ์")
+    if meta.get("engine") in ("owasp_zap", "zap_passive_traffic") and not meta.get(ZAP_RISK_READ):
+        old = "ผลรุ่นเก่าบันทึกความรุนแรงของ ZAP ทุกรายการเป็น Info"
+        if old not in reasons:
+            reasons.append(old)
+    return reasons
+
+
+def withhold_score(scan: Dict[str, Any]) -> Dict[str, Any]:
+    """Takes the score, the grade and any claim of a pass away from an incomplete result. Changes and returns scan."""
+    reasons = incomplete_reasons(scan)
+    if not reasons:
+        return scan
+    scan["scan_meta"] = {**scan["scan_meta"], "incomplete": True, "incomplete_reasons": reasons}
+    scan["security_score"], scan["grade"] = None, "N/A"
+    for key in ("report", "report_markdown"):
+        text = scan.get(key)
+        if text and _INCOMPLETE_NOTICE not in text:
+            text = re.sub(r"\*\*\d+/100 \(Grade [^)]*\)\*\*", "**ไม่มีคะแนน (สแกนไม่ครบ)**", text)
+            text = text.replace(_NO_FINDING_TEXT, "- ไม่พบช่องโหว่ในส่วนที่ตรวจได้ แต่ยังตรวจไม่ครบ")
+            title, _, rest = text.partition("\n")
+            scan[key] = "\n".join([title, "", _INCOMPLETE_NOTICE, *(f"- {r}" for r in reasons), "", rest])
+    return scan
+
+
+def finish_scan(result: Dict[str, Any], reasons: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Every scanner ends here with the reasons why its result is incomplete, if any."""
+    meta = dict(result.get("scan_meta") or {})
+    result["scan_meta"] = meta
+    known = incomplete_reasons(result) if reasons else []
+    if reasons:
+        meta["incomplete_reasons"] = list(dict.fromkeys(known + list(reasons)))
+    withhold_score(result)
+    left = incomplete_reasons(result)
+    if left and "verdict" in result:
+        result["verdict"] = compute_report_verdict(None, result.get("severity_counts") or {}, left)
+    if left and isinstance(result.get("exit_criteria"), dict):
+        result["exit_criteria"] = incomplete_gate(result["exit_criteria"], left)
+    return result
+
+
+def incomplete_gate(gate: Dict[str, Any], reasons: List[str]) -> Dict[str, Any]:
+    """The quality gate of an incomplete scan: a blocker still fails it, anything else is undecided."""
+    gate = {**gate, "incomplete_reasons": list(reasons)}
+    if gate.get("gate_status") != "FAIL_BLOCKER":
+        gate.update(gate_status="INCOMPLETE", tone="warning",
+                    gate_label="INCOMPLETE — สแกนไม่สำเร็จหรือไม่ครบ ยังสรุปว่าผ่านไม่ได้")
+    return gate
 
 
 def _is_blocked_metadata_target(url: str) -> bool:
@@ -746,7 +816,11 @@ def _try_headless_spa_capture(
             page.on("request", _on_request)
             page.on("console", _on_console)
 
-            page.goto(target_url, wait_until="networkidle", timeout=timeout_ms)
+            page.goto(target_url, wait_until="load", timeout=timeout_ms)
+            try:
+                page.wait_for_load_state("networkidle", timeout=timeout_ms)
+            except Exception:
+                pass  # a page that keeps polling is never idle: use what it has shown
             capture["html"] = page.content()
             capture["cookies"] = context.cookies()
             capture["xhr_urls"] = sorted(list(xhr_set))[:40]
@@ -879,6 +953,10 @@ def scan_web_application(
         }
     )
 
+    unchecked: List[str] = []
+    if resp.status_code >= 400:
+        unchecked.append(f"เว็บตอบ HTTP {resp.status_code} จึงยังไม่ได้ตรวจหน้าเว็บจริง")
+
     # --- 2. Optional Headless Chromium SPA Render (for React/Vue/Svelte/Next.js) ---
     spa_info = {"rendered": False, "framework_detected": ""}
     if scan_profile == "spa_headless" or (
@@ -893,6 +971,8 @@ def scan_web_application(
                 for xurl in spa_info.get("xhr_urls") or []:
                     if xurl not in discovered_apis:
                         discovered_apis.append(xurl)
+            if not spa_info.get("rendered"):
+                unchecked.append("เปิดหน้าเว็บด้วยเบราว์เซอร์จำลองไม่สำเร็จ จึงตรวจได้เฉพาะ HTML เริ่มต้น")
 
     # --- 3. Transport & TLS / HTTPS Checks ---
     if final_parsed.scheme != "https":
@@ -1692,7 +1772,7 @@ def scan_web_application(
 
     # Optional AI Security Architect Summary
     ai_summary = None
-    if use_ai:
+    if use_ai and not unchecked:
         ai_summary = _run_optional_ai_web_summary(final_url, standard, score, grade, findings, header_checks)
 
     duration_sec = round(time.time() - t0, 2)
@@ -1711,7 +1791,7 @@ def scan_web_application(
         ai_summary=ai_summary,
     )
 
-    return {
+    return finish_scan({
         "success": True,
         "scan_mode": "web_url",
         "target": final_url,
@@ -1738,7 +1818,7 @@ def scan_web_application(
             "timestamp": datetime.now().isoformat(),
         },
         "report": report_md,
-    }
+    }, unchecked)
 
 
 # =========================================================================
@@ -1951,7 +2031,20 @@ def scan_project_api_collection(
         findings=findings,
     )
 
-    return {
+    total, statuses = len(endpoints), [e["status_code"] for e in probed_endpoints]
+    static = sum(1 for e in probed_endpoints if e.get("note"))
+    failed = sum(1 for e in probed_endpoints if e.get("error"))
+    unchecked = []
+    if static:
+        unchecked.append(f"{static} จาก {total} Endpoint ไม่มี Base URL จึงยังไม่ได้เรียก API จริง")
+    if failed:
+        unchecked.append(f"เชื่อมต่อไม่ได้ {failed} จาก {total} Endpoint")
+    if total > len(probed_endpoints):
+        unchecked.append(f"ตรวจได้ {len(probed_endpoints)} จาก {total} Endpoint")
+    if statuses and all(s == 404 for s in statuses):
+        unchecked.append("ทุก Endpoint ตอบ HTTP 404 กรุณาตรวจ Base URL")
+
+    return finish_scan({
         "success": True,
         "scan_mode": "api_collection",
         "target": target_label,
@@ -1978,7 +2071,7 @@ def scan_project_api_collection(
             "timestamp": datetime.now().isoformat(),
         },
         "report": report_md,
-    }
+    }, unchecked)
 
 
 # =========================================================================
@@ -2447,8 +2540,10 @@ def translate_security_findings_to_thai(findings: List[Dict[str, Any]]) -> Dict[
 # 4. MULTI-SHEET EXECUTIVE EXCEL (.XLSX) REPORT GENERATOR
 # =========================================================================
 
-def compute_report_verdict(score: int, counts: Dict[str, int]) -> Dict[str, str]:
-    """Determines the executive post-scan report status verdict."""
+def compute_report_verdict(
+    score: Optional[int], counts: Dict[str, int], incomplete: Optional[List[str]] = None
+) -> Dict[str, str]:
+    """Determines the executive post-scan report status verdict. incomplete: why the scan proves no pass."""
     crit = int(counts.get("Critical", 0))
     high = int(counts.get("High", 0))
     med = int(counts.get("Medium", 0))
@@ -2469,6 +2564,14 @@ def compute_report_verdict(score: int, counts: Dict[str, int]) -> Dict[str, str]
             "badge_text": "HIGH RISK",
             "tone": "high",
             "summary": f"ตรวจพบช่องโหว่ระดับสูง (High) {high} รายการ และระดับปานกลาง (Medium) {med} รายการ แนะนำให้แก้ไขตามแนวทาง Remediation",
+        }
+    if incomplete:
+        return {
+            "code": "INCOMPLETE",
+            "status_label": "สแกนไม่สำเร็จหรือไม่ครบ — ยังสรุปว่าผ่านไม่ได้ (INCOMPLETE)",
+            "badge_text": "INCOMPLETE",
+            "tone": "warning",
+            "summary": " / ".join(incomplete),
         }
     if med > 0:
         return {
@@ -2516,7 +2619,9 @@ def generate_security_excel_bytes(scan_data: Dict[str, Any]) -> bytes:
     attack_surface = scan_data.get("attack_surface") if isinstance(scan_data.get("attack_surface"), dict) else {}
     scan_meta = scan_data.get("scan_meta") if isinstance(scan_data.get("scan_meta"), dict) else {}
 
-    verdict = compute_report_verdict(score, counts)
+    unchecked = incomplete_reasons(scan_data)
+    verdict = compute_report_verdict(score, counts, unchecked)
+    score_text = "ไม่มีคะแนน (สแกนไม่ครบ)" if unchecked else f"{score} / 100 (Grade {grade})"
 
     # Color Palette
     dark_header_fill = PatternFill(start_color="1E1B4B", end_color="1E1B4B", fill_type="solid")
@@ -2594,7 +2699,7 @@ def generate_security_excel_bytes(scan_data: Dict[str, Any]) -> bytes:
     ws1.row_dimensions[4].height = 22
 
     meta_rows = [
-        ("เป้าหมายการตรวจสอบ (Target)", target, "คะแนนความปลอดภัย (Security Score)", f"{score} / 100 (Grade {grade})"),
+        ("เป้าหมายการตรวจสอบ (Target)", target, "คะแนนความปลอดภัย (Security Score)", score_text),
         ("โหมดการตรวจสอบ (Scan Mode)", scan_mode.upper(), "มาตรฐานอ้างอิง (Standard)", standard),
         (
             "สถาปัตยกรรมที่ตรวจพบ (Architecture)",
@@ -3611,12 +3716,19 @@ def generate_security_html_report(scan_data: Dict[str, Any]) -> str:
           <div class="meta-line">Blockers: {int(exit_criteria.get("blocker_count", 0))} • Warnings: {int(exit_criteria.get("warning_count", 0))}</div>
         </section>"""
 
+    unchecked = incomplete_reasons(scan_data)
+    score_text = "ไม่มีคะแนน" if unchecked else f"{score}/100 (Grade {grade})"
     cards_parts: List[str] = []
-    if not findings:
+    if unchecked:
+        cards_parts.append(
+            '<div class="incomplete"><strong>สแกนไม่สำเร็จหรือไม่ครบ ยังสรุปว่าผ่านไม่ได้</strong><ul>'
+            + "".join(f"<li>{esc(r)}</li>" for r in unchecked) + "</ul></div>"
+        )
+    elif not findings:
         cards_parts.append(
             '<div class="empty-pass">ผ่านการตรวจสอบ 100% — ไม่พบช่องโหว่ความปลอดภัย (0 Vulnerabilities)</div>'
         )
-    else:
+    if findings:
         for idx, f in enumerate(findings, start=1):
             sev = str(f.get("severity") or "Info")
             sev_cls = sev.lower()
@@ -3696,6 +3808,7 @@ def generate_security_html_report(scan_data: Dict[str, Any]) -> str:
     .meta-line {{ font-family:'JetBrains Mono',monospace; font-size:.75rem; color:var(--muted); }}
     .evidence-box {{ padding:8px 10px; border-radius:8px; background:rgba(255,255,255,.03); border:1px solid var(--border); font-family:'JetBrains Mono',monospace; font-size:.76rem; color:#fcd34d; word-break:break-word; }}
     .remediation-box {{ padding:10px 12px; border-radius:8px; background:rgba(16,185,129,.08); border:1px solid rgba(52,211,153,.3); font-size:.83rem; color:#6ee7b7; }}
+    .incomplete {{ padding:16px 18px; border-radius:12px; background:rgba(245,158,11,.1); border:1px solid rgba(245,158,11,.45); color:#fcd34d; }}
     .empty-pass {{ padding:24px; border-radius:12px; background:rgba(16,185,129,.1); border:1px solid rgba(52,211,153,.4); color:#6ee7b7; text-align:center; font-weight:600; }}
     @media (max-width:760px) {{ .kpis {{ grid-template-columns:repeat(2,minmax(0,1fr)); }} }}
     @media print {{ body {{ background:#fff; color:#0f172a; }} .btn-print {{ display:none; }} .head,.kpi,.finding-card {{ background:#fff; color:#0f172a; border-color:#cbd5e1; }} .finding-desc,.sub {{ color:#334155; }} }}
@@ -3717,7 +3830,7 @@ def generate_security_html_report(scan_data: Dict[str, Any]) -> str:
       </div>
     </header>
     <section class="kpis">
-      <div class="kpi"><span class="kpi-l">Security Score</span><span class="kpi-v">{score}/100 (Grade {esc(grade)})</span></div>
+      <div class="kpi"><span class="kpi-l">Security Score</span><span class="kpi-v">{esc(score_text)}</span></div>
       <div class="kpi"><span class="kpi-l">Total Findings</span><span class="kpi-v">{len(findings)}</span></div>
       <div class="kpi"><span class="kpi-l">Critical / High</span><span class="kpi-v" style="color:#fda4af;">{crit} / {high}</span></div>
       <div class="kpi"><span class="kpi-l">Medium / Low / Info</span><span class="kpi-v" style="color:#fcd34d;">{med} / {low} / {info}</span></div>

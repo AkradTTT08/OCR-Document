@@ -1994,14 +1994,16 @@ def zap_get_scan_status(job_id: str, ctx: Context = None) -> str:
             return json.dumps({"status": "NOT_FOUND", "job_id": job_id}, ensure_ascii=False)
         compact = {k: v for k, v in job.items() if k != "result"}
         if isinstance(job.get("result"), dict):
-            res = job["result"]
+            from security_scanner_engine import incomplete_reasons, withhold_score
+            res = withhold_score(dict(job["result"]))
             compact["summary"] = {
                 "security_score": res.get("security_score"),
                 "grade": res.get("grade"),
                 "vulnerabilities_found": res.get("vulnerabilities_found"),
                 "severity_counts": res.get("severity_counts"),
                 "timed_out": bool((res.get("scan_meta") or {}).get("timed_out")),
-                "certificate_eligible": int(res.get("vulnerabilities_found") or 0) == 0,
+                "incomplete_reasons": incomplete_reasons(res),
+                "certificate_eligible": not incomplete_reasons(res) and int(res.get("vulnerabilities_found") or 0) == 0,
                 "scan_id": res.get("scan_id"),
             }
         return json.dumps(compact, indent=2, ensure_ascii=False)
@@ -2037,7 +2039,8 @@ def zap_get_scan_alerts(job_id: str, min_severity: str = "Info", max_groups: int
                 ensure_ascii=False,
             )
 
-        res = job["result"]
+        from security_scanner_engine import incomplete_reasons, withhold_score
+        res = withhold_score(dict(job["result"]))
         summary_block = summarize_zap_alerts_for_llm(
             res.get("findings") or [],
             min_severity=min_severity,
@@ -2052,7 +2055,8 @@ def zap_get_scan_alerts(job_id: str, min_severity: str = "Info", max_groups: int
                 "grade": res.get("grade"),
                 "vulnerabilities_found": res.get("vulnerabilities_found"),
                 "severity_counts": res.get("severity_counts"),
-                "certificate_eligible": int(res.get("vulnerabilities_found") or 0) == 0,
+                "incomplete_reasons": incomplete_reasons(res),
+                "certificate_eligible": not incomplete_reasons(res) and int(res.get("vulnerabilities_found") or 0) == 0,
                 **summary_block,
             },
             indent=2,
@@ -2250,6 +2254,7 @@ def gitleaks_scan_secrets(
             "grade": res.get("grade"),
             "vulnerabilities_found": res.get("vulnerabilities_found"),
             "severity_counts": res.get("severity_counts"),
+            "incomplete_reasons": (res.get("scan_meta") or {}).get("incomplete_reasons") or [],
             **summary,
         }, indent=2, ensure_ascii=False)
     except Exception as e:
@@ -2290,6 +2295,7 @@ def trivy_scan_dependencies_or_image(
             "grade": res.get("grade"),
             "vulnerabilities_found": res.get("vulnerabilities_found"),
             "severity_counts": res.get("severity_counts"),
+            "incomplete_reasons": (res.get("scan_meta") or {}).get("incomplete_reasons") or [],
             **summary,
         }, indent=2, ensure_ascii=False)
     except Exception as e:
@@ -2338,6 +2344,7 @@ def nuclei_scan_target(
             "vulnerabilities_found": res.get("vulnerabilities_found"),
             "severity_counts": res.get("severity_counts"),
             "timed_out": bool((res.get("scan_meta") or {}).get("timed_out")),
+            "incomplete_reasons": (res.get("scan_meta") or {}).get("incomplete_reasons") or [],
             **summary,
         }, indent=2, ensure_ascii=False)
     except Exception as e:

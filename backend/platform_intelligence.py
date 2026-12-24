@@ -40,8 +40,8 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
     Project Test Cases, and Exit Criteria into a unified GO / CONDITIONAL_GO / NO_GO decision.
 
     Security is judged on every scanned target, with the latest scan of each kind; the score is the lowest.
-    GO needs evidence: no readable security scan is NO_GO (readiness_score None), and a scan that did
-    not finish, or another signal that could not be read (its counts are None), is at best CONDITIONAL_GO.
+    GO needs evidence: no complete, readable security scan is NO_GO (readiness_score None), and an
+    incomplete scan next to a complete one, or another signal that could not be read (its counts are None), is at best CONDITIONAL_GO.
     """
     pid = str(project_id or "").strip()
     unreadable: List[str] = []
@@ -57,7 +57,7 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
     sec_findings: List[Dict[str, Any]] = []
     no_evidence = "ยังไม่พบประวัติการสแกนความปลอดภัยของโครงการนี้"
     try:
-        from security_scanner_engine import get_current_security_scans
+        from security_scanner_engine import get_current_security_scans, incomplete_reasons
         from qa_security_agent import evaluate_exit_criteria
 
         # Without a project the history would be everyone's
@@ -66,18 +66,20 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
         seen = set()
         for s in scans:
             findings = [f for f in s["findings"] if isinstance(f, dict)]
-            if s["security_score"] is None or (int(s["vulnerabilities_found"] or 0) > 0 and not findings):
+            unchecked = incomplete_reasons(s)
+            if (s["security_score"] is None and not unchecked) or (int(s["vulnerabilities_found"] or 0) > 0 and not findings):
                 raise ValueError(f"scan {s['id']} has no score, or counts findings that it does not list")
             gate = evaluate_exit_criteria(findings)
             meta = s["scan_meta"]
             sec_scans.append({
                 "target": str(s["target_label"] or ""),
                 "scan_type": str(meta.get("profile") or meta.get("engine") or s["scan_mode"] or ""),
-                "score": int(s["security_score"]),
+                "score": None if unchecked else int(s["security_score"]),
                 "grade": str(s["grade"] or "N/A"),
                 "blockers": int(gate["blocker_count"]),
                 "warnings": int(gate["warning_count"]),
-                "incomplete": bool(meta.get("timed_out")),
+                "incomplete": bool(unchecked),
+                "incomplete_reasons": unchecked,
                 "scanned_at": str(s["created_at"] or "")[:19],
             })
             for f in findings:
@@ -92,8 +94,12 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
             sec_findings += [f for rest in by_severity.values() for f in rest]
             gate = evaluate_exit_criteria(sec_findings)
             sec_blockers, sec_warnings = int(gate["blocker_count"]), int(gate["warning_count"])
-            worst = min(sec_scans, key=lambda s: s["score"])
-            sec_score, sec_grade = worst["score"], worst["grade"]
+            scored = [s for s in sec_scans if s["score"] is not None]
+            if scored:
+                worst = min(scored, key=lambda s: s["score"])
+                sec_score, sec_grade = worst["score"], worst["grade"]
+            else:
+                no_evidence = "ยังไม่มีผลสแกนความปลอดภัยที่เสร็จสมบูรณ์"
             sec_last_scan = sec_scans[0]["scanned_at"]
     except Exception as e:
         logger.warning(f"Release readiness security lookup failed: {e}")
@@ -149,7 +155,7 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
 
     # 4) Compute Unified GO / CONDITIONAL_GO / NO_GO Decision
     reasons: List[str] = []
-    if sec_score is None:
+    if sec_score is None and not sec_blockers:
         decision = "NO_GO"
         decision_label = f"NO-GO — {no_evidence} จึงยังยืนยันความพร้อมไม่ได้"
         tone = "critical"
@@ -163,7 +169,7 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
         decision = "NO_GO"
         decision_label = f"NO-GO — คะแนนความปลอดภัยต่ำกว่าเกณฑ์ ({sec_score}/100)"
         tone = "critical"
-        reasons.append(f"Security Posture Score ({sec_score}/100) ต่ำกว่าเกณฑ์ขั้นต่ำ 60/100 ที่ {where(s for s in sec_scans if s['score'] < 60)}")
+        reasons.append(f"Security Posture Score ({sec_score}/100) ต่ำกว่าเกณฑ์ขั้นต่ำ 60/100 ที่ {where(s for s in sec_scans if s['score'] is not None and s['score'] < 60)}")
     elif sec_warnings or incomplete or unreadable:
         decision = "CONDITIONAL_GO"
         decision_label = "CONDITIONAL GO — ไม่พบ Blocker แต่มีรายการ Warning หรือหลักฐานยังไม่ครบ"
@@ -175,8 +181,8 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
         reasons.append(f"ไม่พบ Security Blocker หรือ Warning ในสแกนล่าสุดของ {where(sec_scans)}")
     if sec_warnings:
         reasons.append(f"พบ Security Warning จำนวน {sec_warnings} รายการ ที่ {where(s for s in sec_scans if s['warnings'])} ควรแก้ไขหรือขออนุมัติยกเว้นก่อน Release")
-    if incomplete:
-        reasons.append(f"การสแกน {where(incomplete)} หมดเวลาก่อนเสร็จ ผลที่ได้จึงไม่ครบ กรุณาสแกนใหม่")
+    for s in incomplete:
+        reasons.append(f"การสแกน {where([s])} ไม่ครบ: {' / '.join(s['incomplete_reasons'])} กรุณาสแกนใหม่")
     if unreadable:
         reasons.append(f"อ่านข้อมูลไม่ได้: {', '.join(unreadable)}")
 

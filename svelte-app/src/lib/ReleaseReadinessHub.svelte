@@ -259,8 +259,8 @@
                 {#each readiness.pillars.security.scans as s}
                   <tr>
                     <td>{s.target}</td>
-                    <td>{s.scan_type}{s.incomplete ? " (สแกนไม่จบ)" : ""}</td>
-                    <td>{s.score}/100</td>
+                    <td>{s.scan_type}{s.incomplete ? " (สแกนไม่ครบ)" : ""}</td>
+                    <td>{s.score == null ? "ไม่มีคะแนน" : `${s.score}/100`}</td>
                     <td>{s.blockers}</td>
                     <td>{s.warnings}</td>
                     <td>{s.scanned_at.replace("T", " ")}</td>

@@ -528,6 +528,26 @@
     scanElapsedSec % 60
   ).padStart(2, "0")}`;
 
+  // Why this result cannot prove a pass (empty = the scan is complete)
+  $: incompleteReasons = scanResult?.scan_meta?.incomplete_reasons || [];
+
+  function gradeClass(scan) {
+    return scan?.security_score == null ? "na" : String(scan.grade || "A").toLowerCase();
+  }
+
+  function toastScanDone(name, data) {
+    const found = Number(data.vulnerabilities_found || 0);
+    const foundText = found > 0 ? `พบ ${found} ประเด็นความเสี่ยง` : "ไม่พบช่องโหว่";
+    if (data.scan_meta?.incomplete_reasons?.length) {
+      toast(`${name}ไม่ครบ • ${found > 0 ? foundText : "ยังสรุปว่าผ่านไม่ได้"}`, "warning");
+    } else {
+      toast(
+        `${name}เสร็จสิ้น: คะแนน ${data.security_score}/100 (Grade ${data.grade}) • ${foundText}`,
+        found > 0 ? "warning" : "success"
+      );
+    }
+  }
+
   // Computed Post-Scan Report Status Verdict
   $: reportVerdict = (() => {
     if (!scanResult) return null;
@@ -536,7 +556,7 @@
     const high = Number(counts.High || 0);
     const med = Number(counts.Medium || 0);
     const low = Number(counts.Low || 0);
-    const score = Number(scanResult.security_score ?? 100);
+    const score = scanResult.security_score;
 
     if (crit > 0) {
       return {
@@ -553,6 +573,15 @@
         badge: "HIGH RISK • ต้องแก้ไขเร่งด่วน",
         headline: "ไม่ผ่านเกณฑ์มาตรฐาน — ตรวจพบช่องโหว่ความเสี่ยงสูง (High Severity Found)",
         detail: `พบช่องโหว่ระดับสูง (High) ${high} รายการ และระดับปานกลาง (Medium) ${med} รายการ แนะนำให้แก้ไขตามแนวทาง Remediation ด้านล่าง`,
+        timestamp: scanResult.scan_meta?.timestamp || new Date().toISOString()
+      };
+    }
+    if (incompleteReasons.length > 0) {
+      return {
+        tone: "warning",
+        badge: "INCOMPLETE • สแกนไม่ครบ",
+        headline: "สแกนไม่สำเร็จหรือไม่ครบ — ยังสรุปว่าผ่านไม่ได้",
+        detail: "แก้สาเหตุด้านล่างแล้วสแกนใหม่ ผลนี้ไม่มีคะแนนและออกใบรับรองไม่ได้",
         timestamp: scanResult.scan_meta?.timestamp || new Date().toISOString()
       };
     }
@@ -982,12 +1011,7 @@ def load_session_blob(raw_bytes):
         activeOutputTab = "findings";
         loadScanHistory(currentProjectId);
 
-        const vCount = job.result.vulnerabilities_found || 0;
-        if (vCount > 0) {
-          toast(`OWASP ZAP สแกนเสร็จสิ้น: คะแนน ${job.result.security_score}/100 (Grade ${job.result.grade}) • พบ ${vCount} ประเด็นความเสี่ยง`, "warning");
-        } else {
-          toast(`OWASP ZAP สแกนเสร็จสิ้น: คะแนน ${job.result.security_score}/100 (Grade ${job.result.grade}) • ไม่พบช่องโหว่ (พร้อมออกใบ Certificate)`, "success");
-        }
+        toastScanDone("OWASP ZAP สแกน", job.result);
         return;
       }
 
@@ -1141,7 +1165,7 @@ def load_session_blob(raw_bytes):
         loadScanHistory(currentProjectId);
         toast(
           `QA Security Agent เสร็จสิ้น — Quality Gate: ${data.exit_criteria?.gate_status || "DONE"}`,
-          data.exit_criteria?.gate_status === "FAIL_BLOCKER" ? "error" : "success"
+          { FAIL_BLOCKER: "error", INCOMPLETE: "warning" }[data.exit_criteria?.gate_status] || "success"
         );
         return;
       } catch (err) {
@@ -1237,13 +1261,7 @@ def load_session_blob(raw_bytes):
         scanResult = data;
         activeOutputTab = "findings";
         loadScanHistory(currentProjectId);
-        const vCount = data.vulnerabilities_found || 0;
-        toast(
-          vCount > 0
-            ? `Nuclei สแกนเสร็จสิ้น: คะแนน ${data.security_score}/100 • พบ ${vCount} ประเด็นความเสี่ยง`
-            : `Nuclei สแกนเสร็จสิ้น: คะแนน ${data.security_score}/100 • ไม่พบช่องโหว่ (พร้อมออกใบ Certificate)`,
-          vCount > 0 ? "warning" : "success"
-        );
+        toastScanDone("Nuclei สแกน", data);
       } catch (err) {
         if (err.name === "AbortError") return;
         scanError = err.message || "ไม่สามารถรัน Nuclei CLI ได้";
@@ -1300,12 +1318,7 @@ def load_session_blob(raw_bytes):
       activeOutputTab = "findings";
       loadScanHistory(currentProjectId);
 
-      const vCount = data.vulnerabilities_found || 0;
-      if (vCount > 0) {
-        toast(`สแกนเสร็จสิ้น: คะแนน ${data.security_score}/100 (Grade ${data.grade}) • พบ ${vCount} ประเด็นความเสี่ยง`, "warning");
-      } else {
-        toast(`สแกนเสร็จสิ้น: คะแนน ${data.security_score}/100 (Grade ${data.grade}) • ไม่พบช่องโหว่ความเสี่ยงสูง`, "success");
-      }
+      toastScanDone("สแกน", data);
     } catch (err) {
       if (err.name === "AbortError") return;
       scanError = err.message || "ไม่สามารถดำเนินการสแกนได้ กรุณาตรวจสอบ URL หรือการเชื่อมต่อเซิร์ฟเวอร์";
@@ -1599,6 +1612,7 @@ def load_session_blob(raw_bytes):
 
   $: isCertEligible = Boolean(
     scanResult &&
+      incompleteReasons.length === 0 &&
       Number(scanResult.vulnerabilities_found || 0) === 0 &&
       (scanResult.findings || []).filter((f) => String(f?.severity || "Info").toLowerCase() !== "info").length === 0
   );
@@ -1645,7 +1659,7 @@ def load_session_blob(raw_bytes):
 
   function openCertificateModal() {
     if (!isCertEligible) {
-      toast("สามารถออกใบรับรองได้เฉพาะผลการสแกนที่ไม่พบช่องโหว่ (0 Vulnerabilities) เท่านั้น", "warning");
+      toast(incompleteReasons.length > 0 ? "สแกนไม่ครบ ออกใบรับรองไม่ได้" : "สามารถออกใบรับรองได้เฉพาะผลการสแกนที่ไม่พบช่องโหว่ (0 Vulnerabilities) เท่านั้น", "warning");
       return;
     }
     showCertModal = true;
@@ -2362,8 +2376,8 @@ def load_session_blob(raw_bytes):
                   {@const info = stackTools[t.key]}
                   {@const statusLabel = info?.version
                     ? info.version
-                    : info?.ready
-                      ? "Built-in Fallback Ready"
+                    : info?.fallback_available
+                      ? "ไม่ได้ติดตั้ง ใช้การตรวจพื้นฐานในตัว"
                       : "CLI Not Installed"}
                   <button
                     type="button"
@@ -2964,9 +2978,9 @@ def load_session_blob(raw_bytes):
                       class="history-item-main"
                       on:click={() => loadHistoryRecord(item)}
                     >
-                      <div class="hist-grade grade-{(item.grade || 'A').toLowerCase()}">
-                        <span class="g-letter">{item.grade || "A"}</span>
-                        <span class="g-score">{item.security_score ?? 100}</span>
+                      <div class="hist-grade grade-{gradeClass(item)}">
+                        <span class="g-letter">{item.security_score == null ? "–" : item.grade || "A"}</span>
+                        <span class="g-score">{item.security_score ?? "ไม่ครบ"}</span>
                       </div>
                       <div class="hist-main">
                         <div class="hist-target">{item.target_label}</div>
@@ -3050,6 +3064,13 @@ def load_session_blob(raw_bytes):
                   </div>
                   <h4 class="verdict-headline">{reportVerdict.headline}</h4>
                   <p class="verdict-detail">{reportVerdict.detail}</p>
+                  {#if incompleteReasons.length > 0}
+                    <ul class="verdict-reasons">
+                      {#each incompleteReasons as reason}
+                        <li>{reportVerdict.tone === "warning" ? "" : "สแกนไม่ครบ: "}{reason}</li>
+                      {/each}
+                    </ul>
+                  {/if}
                 </div>
               </div>
 
@@ -3098,7 +3119,7 @@ def load_session_blob(raw_bytes):
 
           <!-- Security Posture Summary Bar (Focused strictly on Score Gauge + Severity Filter Pills) -->
           <div class="posture-summary-bar">
-            <div class="score-badge-box grade-{(scanResult.grade || 'A').toLowerCase()}">
+            <div class="score-badge-box grade-{gradeClass(scanResult)}">
               <div class="score-ring-wrap">
                 <svg class="score-ring-svg" viewBox="0 0 64 64" aria-hidden="true">
                   <circle class="ring-track" cx="32" cy="32" r="27" />
@@ -3108,13 +3129,17 @@ def load_session_blob(raw_bytes):
                     cy="32"
                     r="27"
                     stroke-dasharray="169.65"
-                    stroke-dashoffset={169.65 - (169.65 * Math.max(0, Math.min(100, scanResult.security_score ?? 100))) / 100}
+                    stroke-dashoffset={169.65 - (169.65 * Math.max(0, Math.min(100, scanResult.security_score ?? 0))) / 100}
                   />
                 </svg>
-                <div class="grade-circle">{scanResult.grade || "A"}</div>
+                <div class="grade-circle">{scanResult.security_score == null ? "–" : scanResult.grade || "A"}</div>
               </div>
               <div class="score-meta">
-                <span class="score-num">{scanResult.security_score ?? 100}<small>/100</small></span>
+                {#if scanResult.security_score == null}
+                  <span class="score-num score-none">ไม่มีคะแนน</span>
+                {:else}
+                  <span class="score-num">{scanResult.security_score}<small>/100</small></span>
+                {/if}
                 <span class="score-caption">Security Posture Score</span>
               </div>
             </div>
@@ -3356,16 +3381,20 @@ def load_session_blob(raw_bytes):
             </div>
 
             {#if filteredFindings.length === 0}
-              <div class="state-card pass">
+              <div class="state-card" class:pass={incompleteReasons.length === 0}>
                 <h4>
-                  {#if isCertEligible && severityFilter === "ALL"}
+                  {#if incompleteReasons.length > 0}
+                    ไม่พบช่องโหว่ในส่วนที่ตรวจได้ แต่ยังตรวจไม่ครบ
+                  {:else if isCertEligible && severityFilter === "ALL"}
                     ผ่านการตรวจสอบ 100% — ไม่พบช่องโหว่ความปลอดภัย (Zero Vulnerabilities)
                   {:else}
                     ไม่พบรายการช่องโหว่ในหมวดที่เลือก
                   {/if}
                 </h4>
                 <p>
-                  {#if isCertEligible && severityFilter === "ALL"}
+                  {#if incompleteReasons.length > 0}
+                    ยังสรุปว่าปลอดภัยไม่ได้ ดูสาเหตุด้านบนแล้วสแกนใหม่
+                  {:else if isCertEligible && severityFilter === "ALL"}
                     ระบบเป้าหมายผ่านเกณฑ์มาตรฐานความปลอดภัยที่เลือกทั้งหมด พร้อมออกใบรับรองความปลอดภัย (Security Verification Certificate) เพื่อใช้แนบส่งมอบงาน
                   {:else}
                     เป้าหมายที่ตรวจสอบผ่านเกณฑ์ความปลอดภัยในส่วนนี้ หรือลองเปลี่ยนตัวกรองระดับความรุนแรง
@@ -3546,7 +3575,7 @@ def load_session_blob(raw_bytes):
                   {#each scanResult.attack_surface.crawled_pages as pg}
                     <div class="surface-item">
                       <span class="http-code" class:ok={pg.status_code && pg.status_code < 400}>
-                        {pg.status_code || "SPEC"}
+                        {pg.status_code || (pg.error ? "ERR" : pg.note ? "SPEC" : "–")}
                       </span>
                       <code class="surf-url">{pg.method ? `${pg.method} ` : ""}{pg.url}</code>
                       {#if pg.latency_ms}
@@ -5167,6 +5196,13 @@ def load_session_blob(raw_bytes):
   }
 
   .grade-b .grade-circle { background: rgba(6, 182, 212, 0.16); color: #22d3ee; }
+  .grade-na .ring-progress { stroke: transparent; }
+  .grade-na .grade-circle,
+  .hist-grade.grade-na { background: rgba(245, 158, 11, 0.16); color: var(--sec-amber-light); }
+  .score-num.score-none { font-size: 1.05rem; }
+  .hist-grade.grade-na .g-score { font-size: 0.68rem; }
+  .verdict-reasons { margin: 6px 0 0; padding-left: 18px; font-size: 0.85rem; color: var(--sec-amber-light); }
+
   .grade-c .grade-circle { background: rgba(245, 158, 11, 0.16); color: var(--sec-amber-light); }
   .grade-d .grade-circle,
   .grade-f .grade-circle { background: rgba(244, 63, 94, 0.16); color: var(--sec-rose-light); }

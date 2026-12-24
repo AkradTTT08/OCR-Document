@@ -231,6 +231,7 @@ def security_section(scans: List[dict], cap: int) -> str:
     """The latest scan of each target, worst findings first."""
     if not scans:
         return ""
+    from security_scanner_engine import incomplete_reasons
     lines, seen = [], set()
     for s in scans:
         target = str(s.get("target") or "").rstrip("/").lower()
@@ -238,7 +239,9 @@ def security_section(scans: List[dict], cap: int) -> str:
             continue
         seen.add((target, s.get("mode")))
         sev = s.get("severity") if isinstance(s.get("severity"), dict) else {}
-        lines.append(f"- เป้าหมาย {_one_line(s.get('target'), 120)} ({s.get('mode')}, {_day(s.get('created_at'))}): คะแนน {s.get('score')} เกรด {s.get('grade')} · "
+        unchecked = incomplete_reasons(s)
+        result = f"สแกนไม่ครบ ไม่มีคะแนน ห้ามสรุปว่าผ่าน ({' / '.join(unchecked)})" if unchecked else f"คะแนน {s.get('score')} เกรด {s.get('grade')}"
+        lines.append(f"- เป้าหมาย {_one_line(s.get('target'), 120)} ({s.get('mode')}, {_day(s.get('created_at'))}): {result} · "
                      + " ".join(f"{k} {sev.get(k, 0)}" for k in ("Critical", "High", "Medium", "Low", "Info")))
         findings = [f for f in s.get("findings") or [] if isinstance(f, dict)]
         findings.sort(key=lambda f: _SEVERITY.get(str(f.get("severity")).lower(), 5))
@@ -320,8 +323,9 @@ def build_agent_work(project_id: str, query: str, perf_reports: Any = None) -> D
         strategy = _rows(cur, """SELECT summary_metrics, executive_summary FROM qa_automation_strategies
                                  WHERE project_id = %s::uuid ORDER BY updated_at DESC LIMIT 1""", one)
         alignment = _rows(cur, "SELECT report FROM qa_alignment_reports WHERE project_id = %s::uuid LIMIT 1", one)
-        scans = [dict(zip(("mode", "target", "score", "grade", "severity", "findings", "created_at"), r))
-                 for r in _rows(cur, """SELECT scan_mode, target_label, security_score, grade, severity_counts, findings_json, created_at
+        scans = [dict(zip(("mode", "target", "score", "grade", "severity", "findings", "created_at", "scan_meta"), r))
+                 for r in _rows(cur, """SELECT scan_mode, target_label, security_score, grade, severity_counts, findings_json, created_at,
+                                               summary_json->'scan_meta'
                                         FROM qa_security_scans WHERE project_id = %s ORDER BY created_at DESC LIMIT 15""", one)]
 
         def count(sql):

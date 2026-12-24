@@ -34,9 +34,11 @@ import requests
 
 from security_scanner_engine import (
     SEVERITY_ORDER,
+    ZAP_RISK_READ,
     _build_auth_session,
     _compute_score_and_grade,
     _format_findings_to_markdown,
+    finish_scan,
     normalize_security_standards,
     save_security_scan_record,
 )
@@ -1201,6 +1203,15 @@ def _cleanup_zap_auth_rules(rule_descriptions: List[str]) -> None:
             pass
 
 
+def _last_status_code(messages: Any) -> Optional[int]:
+    """HTTP status of the last message ZAP returns (0 = the site gave no response, None = ZAP does not say)."""
+    msg = messages[-1] if isinstance(messages, list) and messages else None
+    if not isinstance(msg, dict) or "responseHeader" not in msg:
+        return None
+    m = re.match(r"HTTP/\S+\s+(\d+)", str(msg.get("responseHeader") or ""))
+    return int(m.group(1)) if m else 0
+
+
 def convert_zap_alerts_to_findings(
     zap_alerts: List[Dict[str, Any]],
     fallback_target: str,
@@ -1209,7 +1220,9 @@ def convert_zap_alerts_to_findings(
     Converts raw OWASP ZAP alerts into Spectra QA's canonical finding objects
     (deduplicated by alert name + URL + parameter).
     """
-    risk_map = {"3": "High", "2": "Medium", "1": "Low", "0": "Info"}
+    # The API sends the name in `risk`; ZAP's report files send the number in `riskcode`
+    risk_map = {"3": "High", "2": "Medium", "1": "Low", "0": "Info",
+                "high": "High", "medium": "Medium", "low": "Low", "informational": "Info", "info": "Info"}
     findings: List[Dict[str, Any]] = []
     seen = set()
 
@@ -1227,8 +1240,11 @@ def convert_zap_alerts_to_findings(
         cwe_raw = str(alert.get("cweid") or "").strip()
         cwe_code = f"CWE-{cwe_raw}" if cwe_raw and cwe_raw not in ("-1", "0") else "CWE-693"
 
-        riskcode = str(alert.get("riskcode") or "0").strip()
-        severity = risk_map.get(riskcode, "Info")
+        risk = next((str(alert[k]).strip().lower() for k in ("risk", "riskcode") if alert.get(k) is not None), "")
+        severity = risk_map.get(risk)
+        if severity is None:
+            # Never guess: a High recorded as Info looks like a pass
+            raise ValueError(f"อ่านระดับความรุนแรงของ ZAP Alert '{name}' ไม่ได้ (risk={risk or 'ไม่มี'})")
         if severity == "High" and cwe_code in CRITICAL_CWE_ELEVATION:
             severity = "Critical"
 
@@ -1310,10 +1326,15 @@ def _execute_zap_job_worker(
         installed_rules = _install_zap_auth_rules(job_id, auth_config)
 
         # Seed the target URL into ZAP's sites tree
+        unchecked: List[str] = []
         try:
-            _zap_request("/JSON/core/action/accessUrl/", {"url": target_url, "followRedirects": "true"}, timeout=15)
+            seed = _zap_request("/JSON/core/action/accessUrl/", {"url": target_url, "followRedirects": "true"}, timeout=15)
+            status = _last_status_code(seed.get("accessUrl") if isinstance(seed, dict) else None)
+            if status is not None and not 200 <= status < 400:
+                unchecked.append(f"เว็บตอบ HTTP {status} เมื่อ ZAP เปิดหน้าแรก" if status else "ZAP เปิดหน้าแรกของเว็บไม่ได้")
         except Exception as seed_err:
             logger.warning(f"ZAP accessUrl warning for {target_url}: {seed_err}")
+            unchecked.append("ZAP เปิดหน้าแรกของเว็บไม่ได้")
 
         if _is_job_cancelled(job_id):
             return
@@ -1339,6 +1360,8 @@ def _execute_zap_job_worker(
         )
         spider_id = str(spider_res.get("scan") or "")
         job["spider_id"] = spider_id
+        if not spider_id:
+            unchecked.append("ZAP ไม่ได้เริ่มสำรวจหน้าเว็บ (Spider)")
         _save_job_state(job)
 
         g_cfg = get_zap_guardrail_config()
@@ -1420,6 +1443,8 @@ def _execute_zap_job_worker(
             )
             ascan_id = str(ascan_res.get("scan") or "")
             job["ascan_id"] = ascan_id
+            if not ascan_id:
+                unchecked.append("ZAP ไม่ได้เริ่มทดสอบเจาะระบบ (Active Scan)")
             _save_job_state(job)
 
             ascan_deadline = time.time() + g_cfg["ascan_timeout_sec"]
@@ -1472,14 +1497,18 @@ def _execute_zap_job_worker(
             {
                 "url": str(u),
                 "method": "GET",
-                "status_code": 200,
+                "status_code": None,  # ZAP lists the URL, not what it answered
                 "latency_ms": 0,
                 "content_type": "Discovered by OWASP ZAP Spider",
             }
             for u in (raw_urls or [])[:80]
         ]
         if not crawled_pages:
-            crawled_pages = [{"url": target_url, "method": "GET", "status_code": 200, "latency_ms": 0, "content_type": "Seed Target"}]
+            raise RuntimeError("ZAP เข้าเว็บเป้าหมายไม่ได้เลย จึงยังไม่ได้ตรวจอะไร กรุณาตรวจ URL และให้ ZAP เข้าถึงเว็บนี้ได้")
+        if timed_out_phases:
+            unchecked.append(f"หมดเวลาก่อนสแกนเสร็จ: {', '.join(timed_out_phases)}")
+        if len(raw_alerts or []) >= 500:
+            unchecked.append("ZAP พบรายการเกิน 500 รายการ แสดงได้เพียง 500 รายการแรก")
 
         score, grade, counts = _compute_score_and_grade(findings, standard_display)
         duration_sec = round(time.time() - t0, 2)
@@ -1500,7 +1529,7 @@ def _execute_zap_job_worker(
             ai_summary=None,
         )
 
-        result_payload = {
+        result_payload = finish_scan({
             "success": True,
             "scan_mode": "web_url",
             "engine": "owasp_zap",
@@ -1531,10 +1560,11 @@ def _execute_zap_job_worker(
                 "raw_zap_alerts": len(raw_alerts or []),
                 "timed_out": len(timed_out_phases) > 0,
                 "timed_out_phases": timed_out_phases,
+                ZAP_RISK_READ: True,
                 "timestamp": datetime.now().isoformat(),
             },
             "report": report_md,
-        }
+        }, unchecked)
 
         scan_id = save_security_scan_record(project_id, "web_url", target_url, standard_display, result_payload)
         result_payload["scan_id"] = scan_id
@@ -1543,7 +1573,9 @@ def _execute_zap_job_worker(
             "status": "completed",
             "phase": "completed",
             "progress": 100,
-            "message": f"OWASP ZAP สแกนเสร็จสิ้น • คะแนน {score}/100 (Grade {grade}) • พบ {result_payload['vulnerabilities_found']} ช่องโหว่",
+            "message": (f"OWASP ZAP สแกนไม่ครบ ({'; '.join(unchecked)})" if unchecked
+                        else f"OWASP ZAP สแกนเสร็จสิ้น • คะแนน {score}/100 (Grade {grade})")
+                       + f" • พบ {result_payload['vulnerabilities_found']} ช่องโหว่",
             "result": result_payload,
         })
         _save_job_state(job)

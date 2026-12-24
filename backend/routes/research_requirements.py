@@ -434,7 +434,8 @@ def extract_requirements():
         return jsonify({'error': str(e)}), 500
 
 
-def _fetch_github_code(repo_url: str) -> str:
+def _fetch_github_code(repo_url: str) -> tuple:
+    """The code of a repository, and why it is not all of it (empty = everything was read)."""
     import tempfile
     import subprocess
     import os
@@ -443,8 +444,12 @@ def _fetch_github_code(repo_url: str) -> str:
         
     combined_code = []
     total_chars = 0
-    max_chars = 150000
-    allowed_extensions = {'.py', '.js', '.ts', '.jsx', '.tsx', '.java', '.go', '.php', '.c', '.cpp', '.cs', '.rb', '.html', '.css'}
+    max_chars = 3_000_000
+    unread = left_out = 0
+    allowed_extensions = {'.py', '.js', '.ts', '.jsx', '.tsx', '.java', '.go', '.php', '.c', '.cpp', '.cs', '.rb', '.html', '.css',
+                          '.mjs', '.cjs', '.svelte', '.vue', '.yml', '.yaml', '.json', '.sh', '.properties'}
+    # Generated files: long, and not the project's own code
+    generated = ('.min.js', '.min.css', '-lock.json', '-lock.yaml')
     
     with tempfile.TemporaryDirectory() as tmpdir:
         result = subprocess.run(['git', 'clone', '--depth', '1', repo_url, tmpdir], capture_output=True, text=True)
@@ -452,38 +457,45 @@ def _fetch_github_code(repo_url: str) -> str:
             raise Exception(f"Failed to clone repository: {result.stderr}")
             
         for root, dirs, files in os.walk(tmpdir):
-            if '.git' in dirs:
-                dirs.remove('.git')
+            dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules')]
                 
             for file in files:
                 ext = os.path.splitext(file)[1].lower()
-                if ext in allowed_extensions:
+                name = file.lower()
+                is_env = name == '.env' or name.startswith('.env.')
+                if (ext in allowed_extensions or is_env) and not name.endswith(generated):
                     filepath = os.path.join(root, file)
                     relpath = os.path.relpath(filepath, tmpdir)
                     try:
                         with open(filepath, 'r', encoding='utf-8') as f:
                             content = f.read()
                             
+                        if total_chars + len(content) > max_chars:
+                            left_out += 1
+                            continue
+
                         file_header = f"\n\n--- FILE: {relpath} ---\n"
                         combined_code.append(file_header + content)
                         total_chars += len(content)
-                        
-                        if total_chars > max_chars:
-                            combined_code.append("\n\n[WARNING: Repository size exceeded safe limits. Truncated.]")
-                            return "".join(combined_code)[:max_chars + 1000]
                     except Exception:
-                        pass
+                        unread += 1
                         
     if not combined_code:
         raise ValueError("No valid source code files found in the repository.")
         
-    return "".join(combined_code)
+    unchecked = []
+    if left_out:
+        unchecked.append(f"Repository ใหญ่เกินไป ยังไม่ได้ตรวจ {left_out} ไฟล์")
+    if unread:
+        unchecked.append(f"อ่านไม่ได้ {unread} ไฟล์")
+    return "".join(combined_code), unchecked
 
 
 @bp.route('/api/qa/security/scan', methods=['POST'])
 def api_qa_security_scan():
     try:
         from security_scanner_engine import (
+            finish_scan,
             normalize_security_standards,
             save_security_scan_record,
             scan_project_api_collection,
@@ -559,7 +571,7 @@ def api_qa_security_scan():
             if not github_url:
                 return jsonify({'error': 'กรุณาระบุลิงก์ GitHub Repository'}), 400
             try:
-                source_code = _fetch_github_code(github_url)
+                source_code, unchecked = _fetch_github_code(github_url)
                 language = 'auto (GitHub Repo)'
             except Exception as github_err:
                 return jsonify({'error': str(github_err)}), 400
@@ -572,6 +584,7 @@ def api_qa_security_scan():
                 use_ai=use_ai,
             )
             result['scan_mode'] = 'github'
+            finish_scan(result, unchecked)
             scan_id = save_security_scan_record(project_id, 'github', github_url, standard, result)
             result['scan_id'] = scan_id
             return jsonify(result)
@@ -659,11 +672,15 @@ def api_qa_security_export_certificate():
         import io
         import re
         from flask import send_file
-        from security_scanner_engine import generate_security_certificate_pdf_bytes
+        from security_scanner_engine import generate_security_certificate_pdf_bytes, incomplete_reasons
 
         data = request.get_json(silent=True) or {}
         if not data:
             return jsonify({'error': 'ไม่พบข้อมูลผลการสแกนสำหรับออกใบรับรอง'}), 400
+
+        unchecked = incomplete_reasons(data)
+        if unchecked:
+            return jsonify({'error': f"ออกใบรับรองไม่ได้ เพราะสแกนไม่ครบ: {' / '.join(unchecked)}"}), 400
 
         vuln_count = int(data.get('vulnerabilities_found') or 0)
         findings = data.get('findings') if isinstance(data.get('findings'), list) else []
@@ -1106,6 +1123,7 @@ def api_qa_security_ci_gate():
     """Phase 2: Single-call CI/CD Quality Gate endpoint returning exit_code (0/1), gate_status & SARIF 2.1.0."""
     try:
         from qa_security_agent import generate_security_report, inspect_zap_traffic
+        from security_scanner_engine import incomplete_reasons
         from zap_scanner_engine import AllowlistViolationError
 
         data = request.get_json(silent=True) or {}
@@ -1113,6 +1131,7 @@ def api_qa_security_ci_gate():
         project_id = str(data.get('project_id') or '').strip()
         fail_on_warning = bool(data.get('fail_on_warning', False))
         incoming_findings = data.get('findings')
+        unchecked = []
 
         if isinstance(incoming_findings, list):
             findings = incoming_findings
@@ -1122,6 +1141,7 @@ def api_qa_security_ci_gate():
                 return jsonify({**err[0].get_json(), 'exit_code': 1}), err[1]
             scan = inspect_zap_traffic(target_url=target_url, project_id=project_id, source='mcp')
             findings = scan.get('findings') or []
+            unchecked = incomplete_reasons(scan)
         else:
             return jsonify({'error': 'กรุณาระบุ target_url หรือ findings สำหรับตรวจ CI Quality Gate', 'exit_code': 1}), 400
 
@@ -1129,14 +1149,16 @@ def api_qa_security_ci_gate():
             findings=findings,
             target_label=target_url or 'CI/CD Security Quality Gate',
             include_manual_checklist=True,
+            unchecked=unchecked,
         )
         gate_status = rep['exit_criteria']['gate_status']
-        should_fail = gate_status == 'FAIL_BLOCKER' or (fail_on_warning and gate_status == 'WARNING')
+        should_fail = gate_status in ('FAIL_BLOCKER', 'INCOMPLETE') or (fail_on_warning and gate_status == 'WARNING')
         return jsonify({
             'success': True,
             'exit_code': 1 if should_fail else 0,
             'gate_status': gate_status,
             'gate_label': rep['exit_criteria']['gate_label'],
+            'incomplete_reasons': unchecked,
             'security_score': rep['security_score'],
             'grade': rep['grade'],
             'blocker_count': rep['exit_criteria']['blocker_count'],
