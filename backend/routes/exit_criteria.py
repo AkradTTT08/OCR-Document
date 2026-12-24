@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -21,6 +22,8 @@ bp = Blueprint('exit_criteria', __name__)
 from datetime import datetime
 from core.auth import admin_required, get_request_user_payload, token_required
 from core.project_access import allowed_project_keys, authorize_project, can_access, forbidden
+from document_layout import criterion_verdict
+import requirement_check as rc
 from core.qa_helpers import (
     _is_false_future_be_date_claim,
     _split_text_into_logical_pages,
@@ -221,6 +224,11 @@ def _normalize_doc_type_aliases(raw_doc_type: str, doc_text: str = '') -> list:
     return candidates
 
 
+def is_requirement_document(doc_type: str, doc_text: str = '') -> bool:
+    """Is it evaluated as an SRS, i.e. must it agree with the requirements stored for the project?"""
+    return rc.is_requirement_doc((_normalize_doc_type_aliases(doc_type, doc_text) or [''])[0])
+
+
 EXIT_CRITERIA_DOC_PLACEHOLDER = (
     "(ใช้เนื้อหาเอกสารฉบับเดียวกับที่ได้รับใน prepare_qa_consult — มีแผนผังโครงสร้างหน้า "
     "และป้าย --- [หน้า N | บทบาทหน้า] --- อยู่แล้ว ไม่ต้องส่งซ้ำ)"
@@ -264,8 +272,18 @@ def _stored_coverage_gaps(stored_eval, extracted_text: str) -> list:
     return gaps
 
 
+_NO_REFERENCE_CHECK = {'status': rc.NO_REFERENCE, 'gaps': [rc.no_reference_gap()], 'items': [], 'counts': {}, 'sources': [],
+                       'total': 0, 'unsourced': [], 'questions': [], 'older_srs': []}
+AI_ITEMS_PER_CALL = 7
+_CAREFUL_NOTE = (
+    "ไล่ตรวจแต่ละข้อจากเนื้อหาทั้งเล่มก่อนตอบ: มีหัวข้อหรือตารางเรื่องนั้นอยู่ ยังไม่พอที่จะให้ PASS "
+    "ต้องอ่านทุกแถวหรือทุกรหัสที่เกณฑ์ถามถึง ถ้าพบแม้จุดเดียวที่ไม่เป็นไปตามเกณฑ์ให้ FAIL และระบุรหัสกับเลขหน้าของจุดนั้น "
+    "evidence_text ต้องคัดลอกข้อความจริงจากเอกสาร ห้ามแต่งรหัสหรือข้อความที่ไม่มีในเอกสาร")
+
+
 def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', project_id = None, qa_findings: list = None, custom_items_override: list = None, dry_run: bool = False,
-                                    prompt_only: bool = False, ai_items: list = None, coverage_gaps: list = None):
+                                    prompt_only: bool = False, ai_items: list = None, coverage_gaps: list = None, layout: dict = None,
+                                    requirement_check: dict = None, filename: str = None):
     """
     Evaluates document text against Exit Criteria items using Gemini AI + Deterministic QA Findings Cross-Check.
     Combines universal baseline criteria ('ALL') with specific criteria for doc_type (e.g. SRS, Test Case, Project Plan).
@@ -275,6 +293,11 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
     Never passes what was not checked: an item without a valid AI answer is 'UNKNOWN', and any UNKNOWN item
     or coverage gap (pages not read, parts not analysed) turns a would-be pass into 'INCOMPLETE'.
     qa_findings=None means no audit findings are available; [] means the audit found none.
+    layout: document_layout.check_pdf_layout() of the PDF. Criteria about fonts, bold, indents or margins are
+    decided by it alone, because the text given to the AI has none of them; without it they are UNKNOWN.
+
+    requirement_check: requirement_check.check_requirements() of the document, when the caller has it. It decides
+    the criterion "complete according to every requirement" of an SRS; without it the check runs here.
 
     For an MCP client that evaluates with its own model (saves Spectra's Gemini tokens):
       prompt_only=True  -> no AI call; returns {'prompt', 'items', 'template_title', 'template_id'} with the
@@ -543,9 +566,9 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
     - ข้อเรื่อง `Req No.`, `Functional/Non-Functional Requirements`, `Scope`, `Input/Output`, `Error Handling`, `Acceptance Criteria`, `Test Case` → ตรวจเฉพาะใน **เนื้อหาหลัก** (ห้ามตรวจบนหน้าปก หน้าลงนาม หรือสารบัญ)
     - ข้อเรื่อง `Document Title / Version / Date / Author / Metadata` → ตรวจที่ **หน้าปก / ข้อมูลควบคุมเอกสาร / ประวัติการแก้ไข** (ห้ามบังคับว่าหน้าลงนามอนุมัติต้องมี Document ID/Status ในส่วนหัว)
     - ข้อเรื่อง `Revision History` → ตรวจที่ **ประวัติการแก้ไข**
-- ข้อ [2.1] (ข้อมูลทั่วไปของเอกสารและโครงการ / General Information / Scope): หากเอกสารมีข้อมูลควบคุมเอกสาร (Title, Version, Project, Scope, Objectives) ในส่วนข้อมูลเอกสารหรือหัวข้อบทนำ/ขอบเขตครบถ้วน โดยไม่มี Critical Defect เรื่องขอบเขตขาดหาย ให้ถือว่า **PASS**
-- ข้อ [1.2] หรือข้อตรวจเรื่องความครบถ้วนของ Requirement: หากเนื้อหาหลักของเอกสารมีระบุ Requirement IDs (เช่น REQ-xxx) พร้อม Main Path, Unhappy Path/Error Handling และตาราง Acceptance Criteria ครบถ้วนโดยไม่มี Critical Defect ให้ถือว่า **PASS**
-- ข้อ [3.1] Format & Consistency: หากเอกสารจัดรูปแบบหัวข้อ ตาราง และรายการเป็นระเบียบ ชัดเจน อ่านง่าย ไม่แตกขอบ ให้ถือว่า **PASS**
+- ข้อที่ถามเรื่องข้อมูลทั่วไปของเอกสาร (ข้อมูลทั่วไปของเอกสารและโครงการ / General Information / Scope): หากเอกสารมีข้อมูลควบคุมเอกสาร (Title, Version, Project, Scope, Objectives) ในส่วนข้อมูลเอกสารหรือหัวข้อบทนำ/ขอบเขตครบถ้วน โดยไม่มี Critical Defect เรื่องขอบเขตขาดหาย ให้ถือว่า **PASS**
+- ข้อตรวจเรื่องความครบถ้วนของ Requirement: หากเนื้อหาหลักของเอกสารมีระบุ Requirement IDs (เช่น REQ-xxx) พร้อม Main Path, Unhappy Path/Error Handling และตาราง Acceptance Criteria ครบถ้วนโดยไม่มี Critical Defect ให้ถือว่า **PASS**
+- ข้อที่ถามเรื่องการจัดรูปแบบหัวข้อ ตาราง และรายการโดยรวม: หากเอกสารจัดรูปแบบหัวข้อ ตาราง และรายการเป็นระเบียบ ชัดเจน อ่านง่าย ไม่แตกขอบ ให้ถือว่า **PASS**
 - ข้อ [Test Case-1.1] และ [Test Case-1.2] หรือข้อตรวจ Requirement Coverage & Traceability:
   * วิเคราะห์ความครอบคลุม (Coverage) ตามขอบเขต Requirement และ Business Rules ใน SRS เป็นหลัก
   * ห้ามตัดสินว่า FAIL เพียงเพราะจำนวนข้อของเอกสาร (เช่น 96 ข้อ) น้อยกว่าจำนวนข้อที่ AI แตกแบบ Granular (เช่น 150 ข้อ) ตราบใดที่เนื้อหาของ Test Case ครอบคลุม Requirement หลักครบทุกข้อ และมีทั้งกรณี Happy Path (Positive) และกรณี Validation/Error (Negative)
@@ -584,10 +607,10 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
 === หลักเกณฑ์การประเมินที่เป็นธรรมและแม่นยำ (Fair & Deterministic Evaluation Guidelines) ===
 1. ให้ประเมินจากเนื้อหาจริงในเอกสารควบคู่กับผล QA Analysis Findings ด้านบน ห้ามขัดแย้งกันเอง และต้องประเมินแต่ละข้อตาม `คำถามเกณฑ์` ของข้อนั้นโดยตรง
 2. สำคัญมาก: ฟิลด์ "item_code" ใน JSON ที่ส่งกลับ ต้องตรงกับค่า item_code ในรายการข้อตรวจข้างต้นแบบตัวต่อตัว (เช่น "1.1" หรือ "Test Case-1.1" ห้ามใส่เครื่องหมายก้ามปู [] ครอบ)
-3. ข้อ Content Completeness (หมวด 2.x): หากเอกสารมีเนื้อหาครบถ้วนตาม Scope ที่ระบุใน Document Control และไม่มี Critical/High Finding เรื่องเนื้อหาขาดหาย ให้ถือว่า PASS
-4. ข้อ Attachments / Appendix (2.4): หากเอกสารไม่ได้ระบุว่ามี Attachment แล้วไม่แนบ หรือเอกสารมี Inline Diagrams/Tables แทน Attachment แยก ให้ถือว่า PASS (หรือ NA ถ้าไม่เกี่ยวข้อง)
-5. ข้อ Typo Rate (3.x): ให้ FAIL เฉพาะกรณีพบคำผิดจำนวนมาก (>5 จุด) ที่ชัดเจน หากพบเล็กน้อย 1-3 จุด หรือเป็นศัพท์เฉพาะทาง/ชื่อเฉพาะ ให้ถือว่า PASS
-6. ข้อ Governance & Control (4.1): หากเอกสารมี Document Title, Version, Date, Author ในหน้าปก/Document Control/Revision History ครบถ้วน ให้ถือว่า PASS
+3. ข้อที่ถามความครบถ้วนของเนื้อหาโดยรวมตาม Scope: หากเอกสารมีเนื้อหาครบถ้วนตาม Scope ที่ระบุใน Document Control และไม่มี Critical/High Finding เรื่องเนื้อหาขาดหาย ให้ถือว่า PASS ส่วนข้อที่ถามเจาะจง (เช่น NFR ต้องวัดได้, รหัสต้องเชื่อมโยงกัน, ไม่มี TBC ค้าง) ต้องไล่ตรวจเรื่องนั้นจริงทุกหน้า และ FAIL พร้อมอ้างรหัส/หน้า เมื่อพบจุดที่ไม่เป็นไปตามเกณฑ์
+4. ข้อที่ถามเรื่อง Attachments / Appendix โดยตรง: หากเอกสารไม่ได้ระบุว่ามี Attachment แล้วไม่แนบ หรือเอกสารมี Inline Diagrams/Tables แทน Attachment แยก ให้ถือว่า PASS (หรือ NA ถ้าไม่เกี่ยวข้อง)
+5. ข้อที่ถามเรื่องคำผิด/ตัวสะกดโดยตรง: ให้ FAIL เฉพาะกรณีพบคำผิดจำนวนมาก (>5 จุด) ที่ชัดเจน หากพบเล็กน้อย 1-3 จุด หรือเป็นศัพท์เฉพาะทาง/ชื่อเฉพาะ ให้ถือว่า PASS
+6. ข้อที่ถามเรื่องข้อมูลระบุตัวเอกสาร (Title, Version, Date, Author) โดยตรง: หากเอกสารมี Document Title, Version, Date, Author ในหน้าปก/Document Control/Revision History ครบถ้วน ให้ถือว่า PASS
 7. **การตรวจสอบวันที่ พ.ศ. (Buddhist Era) และ ค.ศ. (A.D.)**: วันปัจจุบันคือ {_ec_date_ad} (ค.ศ. {_ec_ad_year}) ซึ่งตรงกับ {_ec_date_be} (พ.ศ. {_ec_be_year}) เอกสารไทยสามารถใช้วันที่ พ.ศ. (ปีช่วง 2400–2700 เช่น 2567, 2568, 2569 หรือ 2 หลัก 67–69) ได้อย่างถูกต้อง ให้ลบ 543 เพื่อแปลงเป็น ค.ศ. ก่อนตรวจสอบเสมอ **ห้ามตัดสินว่าวันที่ พ.ศ. ที่เป็นอดีตหรือปัจจุบัน (<= {_ec_date_be}) เป็น "วันที่ในอนาคต" โดยเด็ดขาด**
 8. **ข้อบังคับการระบุหมายเลขหน้าตามบทบาทหน้าเอกสาร (Structure-Aware Page Attribution)**:
    - เนื้อหาเอกสารแบ่งหน้าและระบุบทบาทหน้าชัดเจนด้วย `--- [หน้า N | บทบาทหน้า] ---` และแผนผังโครงสร้างเอกสารด้านบน
@@ -672,9 +695,32 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
 
     if ai_items is not None:
         ai_by_code = _match_answers([it for it in ai_items if isinstance(it, dict)])
+        # The client compared the document itself, but there must have been something to compare it with
+        if rc.is_requirement_doc(target_type_clean) and not rc.has_reference(safe_p_id, filename):
+            requirement_check = _NO_REFERENCE_CHECK
     else:
-        ai_by_code = _match_answers(_ask_ai(prompt))
-        missing = [c for c in items_dict if not _ai_status(ai_by_code.get(c))]
+        if not rc.is_requirement_doc(target_type_clean):
+            requirement_check = None
+        elif requirement_check is None:
+            if dry_run:
+                requirement_check = None if rc.has_reference(safe_p_id, filename) else _NO_REFERENCE_CHECK
+            else:
+                requirement_check = rc.check_requirements(doc_text, safe_p_id, filename)
+        # What the PDF measurements decide is not asked. A long checklist is asked in small groups: with
+        # 28 questions in one call the model passed items whose defects were plain in the document.
+        to_ask = [c for c, info in items_dict.items() if not criterion_verdict(info['question_text'], layout)
+                  and not rc.requirement_verdict(info['question_text'], requirement_check)]
+        if len(to_ask) <= AI_ITEMS_PER_CALL and len(to_ask) == len(items_dict):
+            ai_by_code = _match_answers(_ask_ai(prompt))
+        else:
+            groups = [to_ask[i:i + AI_ITEMS_PER_CALL] for i in range(0, len(to_ask), AI_ITEMS_PER_CALL)]
+            asks = [f"{prompt}\n\nรอบนี้ให้ตอบเฉพาะ item_code ต่อไปนี้ให้ครบทุกข้อ: {json.dumps(g, ensure_ascii=False)}\n{_CAREFUL_NOTE}" for g in groups]
+            ai_by_code = {}
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                for group, answers in zip(groups, pool.map(_ask_ai, asks)):
+                    matched = _match_answers(answers)
+                    ai_by_code.update({c: matched[c] for c in group if c in matched})
+        missing = [c for c in to_ask if not _ai_status(ai_by_code.get(c))]
         if missing:
             logger.warning(f"Exit criteria: {len(missing)}/{len(items_dict)} items unanswered, asking once more")
             again = _match_answers(_ask_ai(
@@ -762,7 +808,8 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                 evidence = f"พบ Req No. ในเนื้อหาหลัก ({', '.join(_sample_ids)}) — หน้าปก/หน้าลงนาม/สารบัญไม่จำเป็นต้องระบุ Req No."
 
         # Smart guard for Item 4.1 Governance & Control
-        if ('4.1' in base_code_clean or 'Governance' in cat_text) and status == 'FAIL':
+        asks_document_identity = any(k in q_lower for k in ['title', 'version', 'metadata', 'ชื่อเอกสาร', 'เวอร์ชัน', 'ผู้แต่ง'])
+        if ('4.1' in base_code_clean or 'Governance' in cat_text) and asks_document_identity and status == 'FAIL':
             lower_ev = (evidence + " " + remarks).lower()
             if any(term in lower_ev for term in ['spectra', 'engine', 'top header', 'ส่วนหัว', 'ขัดแย้ง']) and ('document control' in doc_lower or 'ข้อมูลควบคุมเอกสาร' in doc_lower or 'ผู้จัดทำ' in doc_lower):
                 status = 'PASS'
@@ -826,6 +873,13 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
                 status = 'UNKNOWN'
                 remarks = _UNKNOWN_REMARK
                 evidence = ''
+
+        # Fonts, bold, indents, margins, contents and numbering were measured in the PDF: that beats the AI's guess
+        measured = (criterion_verdict(item_info.get('question_text'), layout)
+                    or rc.requirement_verdict(item_info.get('question_text'), requirement_check))
+        if measured:
+            ai_eval = measured
+            status, remarks, evidence = measured['status'], measured['remarks'], measured['evidence_text']
 
         if status == 'PASS':
             passed_count += 1
@@ -952,6 +1006,7 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
     total_items = len(evaluated_items)
     score_pct = round((passed_count / (total_items - na_count)) * 100, 2) if (total_items - na_count) > 0 else 0.0
 
+    gaps = [g for g in gaps if not g.startswith(rc.GAP)] + list((requirement_check or {}).get('gaps') or [])
     if unknown_count:
         gaps.append(f'ประเมินเกณฑ์ไม่ได้ {unknown_count} จาก {total_items} ข้อ')
     if na_count == total_items:
@@ -1049,6 +1104,8 @@ def evaluate_document_exit_criteria(doc_text: str, doc_type: str = 'ALL', projec
         'coverage_gaps': gaps,
         'score_percentage': score_pct,
         'summary_remarks': summary_remarks,
+        'layout_checks': (layout or {}).get('checks'),
+        'requirement_check': rc.stored_part(requirement_check),
         'items': evaluated_items
     }
 
@@ -1075,6 +1132,8 @@ def reevaluate_exit_criteria_api():
         group_type = data.get('group_type') or ''
         project_code = ''
         coverage_gaps = _clean_gaps(data.get('coverage_gaps'))
+        layout = None
+        compared = None
 
         if transaction_id:
             conn = get_db_connection()
@@ -1104,6 +1163,12 @@ def reevaluate_exit_criteria_api():
             group_type = row[7] or group_type
             project_code = row[8] or ''
             coverage_gaps = _stored_coverage_gaps(row[9], row[3])
+            # The PDF is not kept, so the measurements of the scan are used again
+            layout = {'checks': row[9].get('layout_checks')} if isinstance(row[9], dict) else None
+            # The comparison is kept too; only one that had nothing to compare with, or failed, is tried again
+            compared = row[9].get('requirement_check') if isinstance(row[9], dict) else None
+            if (compared or {}).get('status') != rc.COMPARED:
+                compared = None
         elif project_id:
             project_id, err = authorize_project(project_id)
             if err:
@@ -1118,7 +1183,10 @@ def reevaluate_exit_criteria_api():
             doc_type=doc_type or group_type or 'ALL',
             project_id=project_id,
             qa_findings=qa_findings,
-            coverage_gaps=coverage_gaps
+            coverage_gaps=coverage_gaps,
+            layout=layout,
+            requirement_check=compared,
+            filename=filename
         )
 
         excel_download_url = ''

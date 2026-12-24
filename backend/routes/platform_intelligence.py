@@ -8,6 +8,49 @@ from flask import Blueprint, Response, jsonify, request, send_file
 logger = logging.getLogger(__name__)
 bp = Blueprint("platform_intelligence", __name__)
 
+from core.auth import _auth_401_response, resolve_request_auth
+from core.project_access import allowed_project_keys, authorize_project, forbidden
+
+
+def _body():
+    """The JSON object sent, or {}."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+@bp.before_request
+def _guard_platform_routes():
+    """Every route needs a login, and access to each project that the path, query or body names."""
+    if request.method == "OPTIONS":
+        return None
+    if not resolve_request_auth():
+        return _auth_401_response()
+    in_path = (request.view_args or {}).get("project_id")
+    if in_path is not None:
+        real_id, err = authorize_project(in_path)
+        if err:
+            return err
+        # The stored id, when the project was named by its code
+        request.view_args["project_id"] = real_id
+    for project_id in (request.args.get("project_id"), _body().get("project_id")):
+        if str(project_id or "").strip():
+            _, err = authorize_project(project_id)
+            if err:
+                return err
+    return None
+
+
+def _job_error(job):
+    """A job of a project is for those who may use the project. A job of no project is for the user who
+    started it and full-access users."""
+    if allowed_project_keys() is None:
+        return None
+    if job.get("project_id"):
+        return authorize_project(job["project_id"])[1]
+    user = str((resolve_request_auth() or {}).get("user") or "").strip().lower()
+    owner = str(job.get("created_by") or "").strip().lower()
+    return None if user and user == owner else forbidden()
+
 
 @bp.route("/api/platform/release-readiness/<project_id>", methods=["GET"])
 def api_release_readiness(project_id):
@@ -88,7 +131,10 @@ def api_issue_sync():
 def api_ai_observability():
     try:
         from platform_intelligence import get_ai_observability_stats
-        pid = request.args.get("project_id") or ""
+        # Without a project the figures would be everyone's
+        pid, err = authorize_project(request.args.get("project_id") or "")
+        if err:
+            return err
         return jsonify({"success": True, "observability": get_ai_observability_stats(pid)})
     except Exception as e:
         logger.error(f"Error fetching AI observability: {e}", exc_info=True)
@@ -99,11 +145,14 @@ def api_ai_observability():
 def api_ai_feedback():
     try:
         from platform_intelligence import record_ai_feedback
-        data = request.get_json(silent=True) or {}
+        data = _body()
+        pid, err = authorize_project(data.get("project_id") or "")
+        if err:
+            return err
         entry = record_ai_feedback(
             module=data.get("module") or "qa_security",
             accepted=bool(data.get("accepted", True)),
-            project_id=str(data.get("project_id") or ""),
+            project_id=str(pid or ""),
             note=str(data.get("note") or ""),
         )
         return jsonify({"success": True, "entry": entry})
@@ -132,7 +181,13 @@ def api_platform_jobs_list():
     try:
         from core.job_queue import get_queue_stats, list_jobs
         pid = request.args.get("project_id") or ""
-        return jsonify({"success": True, "stats": get_queue_stats(), "jobs": list_jobs(project_id=pid)})
+        if pid:
+            pid, err = authorize_project(pid)
+            if err:
+                return err
+        # stats counts the whole queue, so users can see why their job waits
+        jobs = list_jobs(project_id=pid, visible=lambda job: _job_error(job) is None)
+        return jsonify({"success": True, "stats": get_queue_stats(), "jobs": jobs})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -143,10 +198,17 @@ def api_platform_job_detail(job_id):
     job = get_job(job_id)
     if not job:
         return jsonify({"error": "Job not found"}), 404
+    err = _job_error(job)
+    if err:
+        return err
     return jsonify({"success": True, "job": job})
 
 
 @bp.route("/api/platform/jobs/<job_id>/stream", methods=["GET"])
 def api_platform_job_stream(job_id):
-    from core.job_queue import stream_job_sse
+    from core.job_queue import get_job, stream_job_sse
+    job = get_job(job_id)
+    err = _job_error(job) if job else None
+    if err:
+        return err
     return Response(stream_job_sse(job_id), mimetype="text/event-stream")

@@ -56,7 +56,7 @@ class ClientSideQAConsultTests(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def _evaluator(self, doc_text, doc_type="ALL", project_id=None, qa_findings=None, custom_items_override=None,
-                   dry_run=False, prompt_only=False, ai_items=None):
+                   dry_run=False, prompt_only=False, ai_items=None, filename=None):
         # the real evaluator, with fixed items and no database
         return exit_criteria.evaluate_document_exit_criteria(doc_text, doc_type, None, qa_findings, ITEMS, True,
                                                              prompt_only, ai_items)

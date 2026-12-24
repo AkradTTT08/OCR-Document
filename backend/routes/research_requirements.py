@@ -19,7 +19,112 @@ from werkzeug.utils import secure_filename
 logger = logging.getLogger(__name__)
 bp = Blueprint('research_requirements', __name__)
 
-from core.auth import admin_required, get_request_user, project_access_required, resolve_request_auth
+from core.auth import (
+    _auth_401_response,
+    admin_required,
+    get_request_user,
+    has_menu_access,
+    project_access_required,
+    resolve_request_auth,
+)
+from core.project_access import allowed_project_keys, authorize_project, can_access, forbidden
+
+_SECURITY_PREFIX = '/api/qa/security/'
+_CI_GATE_PATH = _SECURITY_PREFIX + 'ci/gate'
+
+
+def _body():
+    """The JSON object sent, or {}."""
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _security_access_error():
+    payload = resolve_request_auth()
+    if not payload:
+        return _auth_401_response()
+    ok, message, code = has_menu_access(payload, 'qa_security')
+    # Approving an Active Scan is also an admin's job, though admins have no QA Security menu
+    admin_approval = code == 'MENU_FORBIDDEN' and payload.get('role') == 'admin' \
+        and request.path.startswith(_SECURITY_PREFIX + 'zap/approvals')
+    if not ok and not admin_approval:
+        return jsonify({'error': message, 'code': code}), 403
+    for project_id in (request.args.get('project_id'), _body().get('project_id')):
+        if str(project_id or '').strip():
+            _, err = authorize_project(project_id)
+            if err:
+                return err
+    return None
+
+
+@bp.before_request
+def _guard_security_routes():
+    """Every QA Security API needs the QA Security menu, and access to the project it names."""
+    if request.method == 'OPTIONS' or not request.path.startswith(_SECURITY_PREFIX):
+        return None
+    err = _security_access_error()
+    if err and request.path == _CI_GATE_PATH:
+        # Pipelines made from the older template read only exit_code, and take a missing one as a pass
+        response, status = err
+        return jsonify({**response.get_json(), 'exit_code': 1}), status
+    return err
+
+
+def _scan_source():
+    """'mcp' for API keys: a program, so Active Scans need a person's approval and the strict allowlist."""
+    return 'mcp' if (resolve_request_auth() or {}).get('auth_type') == 'api_token' else 'ui'
+
+
+def _server_path_error():
+    """A path is read on the server, which holds every project's files."""
+    if allowed_project_keys() is None:
+        return None
+    return jsonify({'error': 'การสแกนไฟล์บนเซิร์ฟเวอร์ใช้ได้เฉพาะผู้ที่มีสิทธิ์ทุกโปรเจกต์', 'code': 'FULL_ACCESS_REQUIRED'}), 403
+
+
+def _zap_job_error(job):
+    """A job without a project is for full-access users only."""
+    if allowed_project_keys() is None:
+        return None
+    return authorize_project(job['project_id'])[1] if job.get('project_id') else forbidden()
+
+
+def _zap_traffic_error(target_url, project_id):
+    """ZAP keeps the traffic of every project together. A limited user must name a project, and may not
+    read a host that was only ever scanned for projects they cannot see."""
+    if allowed_project_keys() is None:
+        return None
+    _, err = authorize_project(project_id)
+    if err:
+        return err
+    from urllib.parse import urlparse
+    from db_ingestion import get_db_connection
+    from security_scanner_engine import init_security_scans_table
+    from zap_scanner_engine import init_zap_jobs_table
+
+    def host(url):
+        try:
+            return (urlparse(str(url or '').strip()).hostname or '').lower()
+        except ValueError:
+            return ''
+    init_security_scans_table()
+    init_zap_jobs_table()
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT s.project_id, p.project_code, s.target FROM (
+                SELECT project_id, target_label AS target FROM qa_security_scans
+                UNION SELECT project_id, target_url FROM qa_security_zap_jobs
+            ) s LEFT JOIN projects p ON p.project_id::text = s.project_id
+        """)
+        owners = [(r[0], r[1]) for r in cur.fetchall() if host(r[2]) == host(target_url)]
+        cur.close()
+    finally:
+        conn.close()
+    if owners and not any(can_access(*o) for o in owners):
+        return forbidden()
+    return None
 
 @bp.route('/api/admin/usage', methods=['GET'])
 def admin_usage_stats():
@@ -501,7 +606,7 @@ def api_qa_security_history():
         from security_scanner_engine import get_security_scan_history
         project_id = (request.args.get('project_id') or '').strip() or None
         limit = max(1, min(50, int(request.args.get('limit') or 20)))
-        items = get_security_scan_history(project_id=project_id, limit=limit)
+        items = get_security_scan_history(project_id=project_id, limit=limit, allowed=allowed_project_keys())
         return jsonify({'success': True, 'history': items})
     except Exception as e:
         logger.error(f"Error loading security scan history: {e}")
@@ -511,8 +616,11 @@ def api_qa_security_history():
 @bp.route('/api/qa/security/history/<scan_id>', methods=['DELETE'])
 def api_qa_security_delete_history(scan_id):
     try:
-        from security_scanner_engine import delete_security_scan_record
-        ok = delete_security_scan_record(scan_id)
+        from security_scanner_engine import delete_security_scan_record, get_security_scan_project
+        found, project_id, project_code = get_security_scan_project(scan_id)
+        if found and not can_access(project_id, project_code):
+            return forbidden()
+        ok = found and delete_security_scan_record(scan_id)
         if ok:
             return jsonify({'success': True})
         return jsonify({'error': 'ไม่พบประวัติการสแกนที่ต้องการลบ'}), 404
@@ -600,6 +708,7 @@ def api_qa_security_zap_start():
             AllowlistViolationError,
             CircuitBreakerOpenError,
             ConcurrencyLimitError,
+            HITLApprovalRequiredError,
             ProductionGuardrailError,
             start_zap_scan_job,
         )
@@ -610,7 +719,10 @@ def api_qa_security_zap_start():
             return jsonify({'error': 'กรุณาระบุ URL ของเว็บไซต์ที่ต้องการสแกนด้วย OWASP ZAP'}), 400
 
         zap_mode = (data.get('scan_profile') or data.get('zap_mode') or 'zap_baseline').strip().lower()
-        project_id = (data.get('project_id') or '').strip()
+        # The job is followed by its id, so a limited user's job must belong to one of their projects
+        project_id, err = authorize_project((data.get('project_id') or '').strip())
+        if err:
+            return err
         max_pages = max(1, min(15, int(data.get('max_pages') or 5)))
         auth_config = data.get('auth_config') if isinstance(data.get('auth_config'), dict) else None
         confirm_production = bool(data.get('confirm_production', False))
@@ -624,11 +736,14 @@ def api_qa_security_zap_start():
             max_pages=max_pages,
             auth_config=auth_config,
             confirm_production=confirm_production,
-            source='ui',
+            source=_scan_source(),
+            approval_token=str(data.get('approval_token') or '').strip(),
         )
         return jsonify(res)
     except AllowlistViolationError as ave:
         return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'details': ave.details}), 403
+    except HITLApprovalRequiredError as hae:
+        return jsonify({'error': str(hae), 'code': 'HUMAN_APPROVAL_REQUIRED'}), 403
     except ProductionGuardrailError as pge:
         return jsonify({
             'error': str(pge),
@@ -666,12 +781,18 @@ def api_qa_security_zap_approvals_list():
 
 @bp.route('/api/qa/security/zap/approvals/<approval_id>/approve', methods=['POST'])
 def api_qa_security_zap_approval_approve(approval_id):
-    """Human-in-the-Loop (HITL) operator endpoint to approve a pending MCP Active Scan request."""
+    """Human-in-the-Loop (HITL) operator endpoint to approve a pending MCP Active Scan request.
+    Only a person signed in to the web, other than the requester, can approve."""
     try:
-        from zap_scanner_engine import approve_hitl_request
-        data = request.get_json(silent=True) or {}
-        approved_by = (data.get('approved_by') or 'human_operator').strip()
-        res = approve_hitl_request(approval_id, approved_by=approved_by)
+        from zap_scanner_engine import SelfApprovalError, approve_hitl_request
+        payload = resolve_request_auth() or {}
+        user = str(payload.get('user') or '').strip()
+        if payload.get('auth_type') == 'api_token' or not user:
+            return jsonify({'error': 'ต้องอนุมัติด้วยการล็อกอินหน้าเว็บ ใช้ API Key อนุมัติไม่ได้', 'code': 'HUMAN_LOGIN_REQUIRED'}), 403
+        try:
+            res = approve_hitl_request(approval_id, approved_by=user)
+        except SelfApprovalError as sae:
+            return jsonify({'error': str(sae), 'code': 'SELF_APPROVAL_FORBIDDEN'}), 403
         return jsonify(res)
     except ValueError as ve:
         return jsonify({'error': str(ve)}), 400
@@ -696,12 +817,18 @@ def api_qa_security_stack_scan():
     """Executes Gitleaks, Trivy, or Nuclei scan through unified guardrails and returns canonical Spectra QA report."""
     try:
         from devsecops_starter_stack import run_gitleaks_scan, run_nuclei_scan, run_trivy_scan
-        from zap_scanner_engine import AllowlistViolationError, ProductionGuardrailError
+        from zap_scanner_engine import AllowlistViolationError, HITLApprovalRequiredError, ProductionGuardrailError
 
         data = request.get_json(silent=True) or {}
         tool = (data.get('tool') or '').strip().lower()
         project_id = (data.get('project_id') or '').strip()
         standards = data.get('standards') or data.get('standard')
+
+        if (tool == 'gitleaks' and data.get('is_path')) or (
+                tool == 'trivy' and str(data.get('scan_type') or 'fs').strip().lower() != 'image'):
+            err = _server_path_error()
+            if err:
+                return err
 
         if tool == 'gitleaks':
             res = run_gitleaks_scan(
@@ -730,7 +857,8 @@ def api_qa_security_stack_scan():
                 min_severity=(data.get('min_severity') or 'low').strip().lower(),
                 standards=standards,
                 project_id=project_id,
-                source='ui',
+                source=_scan_source(),
+                approval_token=str(data.get('approval_token') or '').strip(),
                 confirm_production=bool(data.get('confirm_production', False)),
             )
             return jsonify(res)
@@ -738,6 +866,8 @@ def api_qa_security_stack_scan():
         return jsonify({'error': "กรุณาระบุ tool เป็น 'gitleaks', 'trivy', หรือ 'nuclei'"}), 400
     except AllowlistViolationError as ave:
         return jsonify({'error': str(ave), 'code': 'ALLOWLIST_VIOLATION', 'details': ave.details}), 403
+    except HITLApprovalRequiredError as hae:
+        return jsonify({'error': str(hae), 'code': 'HUMAN_APPROVAL_REQUIRED'}), 403
     except ProductionGuardrailError as pge:
         return jsonify({'error': str(pge), 'code': 'PRODUCTION_CONFIRMATION_REQUIRED', 'production_assessment': pge.assessment}), 409
     except ValueError as ve:
@@ -838,7 +968,7 @@ def api_qa_security_agent_auth_matrix():
             base_url=str(data.get('base_url') or ''),
             logout_check_token=str(data.get('logout_check_token') or ''),
             project_id=pid,
-            source='ui',
+            source=_scan_source(),
         )
         res = persist_agent_scan_if_scoped(pid, res)
         return jsonify(res)
@@ -862,10 +992,13 @@ def api_qa_security_agent_inspect_zap():
 
         data = request.get_json(silent=True) or {}
         pid = str(data.get('project_id') or '')
+        err = _zap_traffic_error(data.get('target_url'), pid)
+        if err:
+            return err
         res = inspect_zap_traffic(
             target_url=str(data.get('target_url') or ''),
             project_id=pid,
-            source='ui',
+            source=_scan_source(),
         )
         res = persist_agent_scan_if_scoped(pid, res)
         return jsonify(res)
@@ -886,10 +1019,13 @@ def api_qa_security_agent_playwright_zap():
         from zap_scanner_engine import AllowlistViolationError
 
         data = request.get_json(silent=True) or {}
+        err = _zap_traffic_error(data.get('target_url'), data.get('project_id'))
+        if err:
+            return err
         res = run_playwright_zap_passive_audit(
             target_url=str(data.get('target_url') or ''),
             project_id=str(data.get('project_id') or ''),
-            source='ui',
+            source=_scan_source(),
         )
         return jsonify(res)
     except AllowlistViolationError as ave:
@@ -932,10 +1068,15 @@ def api_qa_security_diff():
         from qa_security_agent import compute_security_scan_diff
 
         data = request.get_json(silent=True) or {}
+        # Without a project the comparison would be with everyone's scans
+        project_id, err = authorize_project(data.get('project_id'))
+        if err:
+            return err
         diff = compute_security_scan_diff(
-            project_id=str(data.get('project_id') or ''),
+            project_id=str(project_id or ''),
             target=str(data.get('target') or ''),
             current_findings=data.get('findings') or [],
+            current_scan_id=str(data.get('scan_id') or ''),
         )
         return jsonify({'success': True, 'diff': diff})
     except Exception as e:
@@ -976,10 +1117,13 @@ def api_qa_security_ci_gate():
         if isinstance(incoming_findings, list):
             findings = incoming_findings
         elif target_url:
+            err = _zap_traffic_error(target_url, project_id)
+            if err:
+                return jsonify({**err[0].get_json(), 'exit_code': 1}), err[1]
             scan = inspect_zap_traffic(target_url=target_url, project_id=project_id, source='mcp')
             findings = scan.get('findings') or []
         else:
-            return jsonify({'error': 'กรุณาระบุ target_url หรือ findings สำหรับตรวจ CI Quality Gate'}), 400
+            return jsonify({'error': 'กรุณาระบุ target_url หรือ findings สำหรับตรวจ CI Quality Gate', 'exit_code': 1}), 400
 
         rep = generate_security_report(
             findings=findings,
@@ -1030,6 +1174,9 @@ def api_qa_security_zap_job_status(job_id):
         job = get_zap_job_status(job_id)
         if not job:
             return jsonify({'error': 'ไม่พบงานสแกน OWASP ZAP ที่ระบุ'}), 404
+        err = _zap_job_error(job)
+        if err:
+            return err
         return jsonify(job)
     except Exception as e:
         logger.error(f"Error fetching ZAP job status {job_id}: {e}")
@@ -1039,7 +1186,11 @@ def api_qa_security_zap_job_status(job_id):
 @bp.route('/api/qa/security/zap/jobs/<job_id>/cancel', methods=['POST'])
 def api_qa_security_zap_job_cancel(job_id):
     try:
-        from zap_scanner_engine import cancel_zap_job
+        from zap_scanner_engine import cancel_zap_job, get_zap_job_status
+        job = get_zap_job_status(job_id)
+        err = _zap_job_error(job) if job else None
+        if err:
+            return err
         res = cancel_zap_job(job_id)
         return jsonify(res), (200 if res.get('success') else 404)
     except Exception as e:

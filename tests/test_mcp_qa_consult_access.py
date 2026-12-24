@@ -27,7 +27,7 @@ TX = {"1": (A, "PA"), "2": (B, "PB"), "3": (None, None)}   # 3 belongs to no pro
 
 
 def login(uid, projects, role="user", **kw):
-    return {"user_id": uid, "user": f"u{uid}", "role": role, "allowed_projects": projects, "allowed_menus": [],
+    return {"user_id": uid, "user": f"u{uid}", "role": role, "allowed_projects": projects, "allowed_menus": ["qa_automate"],
             "must_change_password": False, "auth_type": "api_token", "scopes": "extension,mcp", **kw}
 
 

@@ -721,11 +721,17 @@ def request_hitl_active_scan_approval(
     }
 
 
+class SelfApprovalError(ValueError):
+    """The person who asked for an Active Scan tried to approve it."""
+
+
 def approve_hitl_request(approval_id: str, approved_by: str = "human_operator") -> Dict[str, Any]:
     """Step 2 of HITL (called ONLY by a Human Operator via authenticated REST API)."""
     rec = _load_hitl_record(approval_id)
     if not rec:
         raise ValueError(f"ไม่พบคำขออนุมัติ HITL รหัส '{approval_id}'")
+    if str(rec.get("requested_by") or "").strip().lower() == str(approved_by or "").strip().lower():
+        raise SelfApprovalError("ผู้ขอ Active Scan อนุมัติคำขอของตัวเองไม่ได้ ต้องให้ผู้ดูแลหรือผู้ใช้ QA Security คนอื่นอนุมัติ")
     if rec.get("status") == "consumed":
         raise ValueError("คำขออนุมัตินี้ถูกใช้งานไปแล้ว (Single-Use)")
     if datetime.now() > datetime.fromisoformat(rec["expires_at"]):

@@ -292,8 +292,8 @@
   }
 
   async function fetchSecurityDiff(resObj) {
+    scanDiff = null;
     if (!resObj || !Array.isArray(resObj.findings)) {
-      scanDiff = null;
       return;
     }
     try {
@@ -303,6 +303,7 @@
         body: JSON.stringify({
           project_id: currentProjectId,
           target: resObj.target || "",
+          scan_id: resObj.scan_id || "",
           findings: resObj.findings
         })
       });
@@ -1079,6 +1080,7 @@ def load_session_blob(raw_bytes):
     scanAbortController = new AbortController();
 
     isLoading = true;
+    scanDiff = null;
     scanError = "";
     isViewingHistorySnapshot = false;
     activeHistoryTimestamp = "";
@@ -1333,6 +1335,7 @@ def load_session_blob(raw_bytes):
   }
 
   function loadHistoryRecord(item) {
+    scanDiff = null;
     scanResult = {
       ...item,
       target: item.target_label

@@ -42,10 +42,12 @@ from core.qa_helpers import (
     format_pages_with_role_headers,
 )
 from db_ingestion import search_knowledge_base
+from document_layout import check_pdf_layout, layout_report
+import requirement_check
 from email_service import send_qa_report
 from excel_report import generate_qa_excel
 from ocr_engine import ocr_pdf_bytes
-from routes.exit_criteria import MAX_CONSULT_DOC_CHARS, evaluate_document_exit_criteria, incomplete_evaluation
+from routes.exit_criteria import MAX_CONSULT_DOC_CHARS, evaluate_document_exit_criteria, incomplete_evaluation, is_requirement_document
 
 _ACTIVE_QA_CONSULT_CANCELS = {}  # (owner, scan id) -> threading.Event
 
@@ -532,6 +534,7 @@ def qa_consult_api():
             temp_img_dir = os.path.join(_QA_CONSULT_PAGES_DIR, temp_scan_key)
             pages_list = []
             coverage_gaps = []  # why part of the document was not checked; any entry rules out a pass
+            layout = None  # fonts, bold, indents, contents and numbering measured in a PDF
             try:
                 _ensure_not_cancelled()
                 if file_is_excel:
@@ -581,6 +584,7 @@ def qa_consult_api():
                         prefer_native_text=True,
                         max_workers=3
                     )
+                    layout = check_pdf_layout(file_bytes)
                     extracted_chunks = []
                     ocr_error_pages = []
                     total_pages = len(ocr_results)
@@ -652,37 +656,20 @@ def qa_consult_api():
                     search_knowledge_base,
                     get_latest_qa_transaction,
                     save_qa_transaction,
-                    get_project_markdown_documents_summary,
-                    get_db_connection as _get_kb_conn
+                    get_project_markdown_documents_summary
                 )
                 
                 available_md_docs = []
                 structured_reqs_context = ""
+                reference = None
                 if project_id:
                     try:
                         available_md_docs = get_project_markdown_documents_summary(project_id)
                     except Exception as e:
                         logger.error(f"Failed to fetch available project MD docs: {e}")
                     try:
-                        _rconn = _get_kb_conn()
-                        _rcur = _rconn.cursor()
-                        _rcur.execute("""
-                            SELECT req_code, title, status, description, expected_results
-                            FROM structured_requirements
-                            WHERE project_id = %s::uuid
-                            ORDER BY req_code ASC
-                            LIMIT 60
-                        """, (project_id,))
-                        _rrows = _rcur.fetchall()
-                        if _rrows:
-                            structured_reqs_context = "=== รายการ Requirement มาตรฐานของโครงการ (Structured Requirements Baseline) ===\n"
-                            for rr in _rrows:
-                                r_code, r_title, r_status, r_desc, r_expected = rr
-                                exp_short = f" | Expected: {str(r_expected)[:180]}" if r_expected else ""
-                                structured_reqs_context += f"- [{r_code}] ({r_status or 'Active'}) {r_title}: {str(r_desc or '')[:220]}{exp_short}\n"
-                            structured_reqs_context += "\n"
-                        _rcur.close()
-                        _rconn.close()
+                        reference = requirement_check.load_requirements(project_id, raw_original_filename)
+                        structured_reqs_context = requirement_check.baseline_context(reference)
                     except Exception as req_err:
                         logger.warning(f"Failed to load structured_requirements for QA Consult: {req_err}")
 
@@ -868,6 +855,22 @@ def qa_consult_api():
                     logger.error(f"Failed to parse QA findings: {pf_err}")
                     coverage_gaps.append('จัดทำรายการประเด็นจากรายงานไม่สำเร็จ')
 
+                if layout:
+                    qa_findings = [*(qa_findings or []), *layout['findings']]
+                    report = f"{report}\n\n{layout_report(layout)}"
+
+                # An SRS is compared with the stored requirements one by one; other documents are not
+                _ensure_not_cancelled()
+                compared = None
+                doc_type_eval = (', '.join(doc_type) if isinstance(doc_type, list) else (doc_type or '')) or group_type or 'ALL'
+                if is_requirement_document(doc_type_eval, extracted_text):
+                    msg_queue.put({'type': 'progress', 'pct': 78, 'message': 'กำลังเทียบกับ Requirement ในระบบ...'})
+                    compared = requirement_check.check_requirements(
+                        extracted_text, project_id, original_filename, reference,
+                        lambda message: msg_queue.put({'type': 'progress', 'pct': 80, 'message': message}))
+                    qa_findings = [*(qa_findings or []), *requirement_check.requirement_findings(compared)]
+                    report = f"{report}\n\n{requirement_check.requirement_report(compared)}"
+
                 pages_list = attach_page_highlight_boxes(pages_list, qa_findings)
                 # Strip bulky internal native_text before sending SSE payload
                 for _p_clean in pages_list:
@@ -881,9 +884,7 @@ def qa_consult_api():
                 exit_criteria_eval = None
                 try:
                     msg_queue.put({'type': 'progress', 'pct': 85, 'message': 'กำลังตรวจสอบเกณฑ์ Exit Criteria Review Gate...' })
-                    doc_type_str = ', '.join(doc_type) if isinstance(doc_type, list) else (doc_type or '')
-                    doc_type_eval = doc_type_str if doc_type_str else (group_type or 'ALL')
-                    exit_criteria_eval = evaluate_document_exit_criteria(extracted_text, doc_type=doc_type_eval, project_id=project_id, qa_findings=qa_findings, coverage_gaps=coverage_gaps)
+                    exit_criteria_eval = evaluate_document_exit_criteria(extracted_text, doc_type=doc_type_eval, project_id=project_id, qa_findings=qa_findings, coverage_gaps=coverage_gaps, layout=layout, requirement_check=compared, filename=original_filename)
                 except Exception as eval_err:
                     logger.error(f"Failed to evaluate document exit criteria: {eval_err}")
                 if not exit_criteria_eval:

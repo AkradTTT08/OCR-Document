@@ -124,11 +124,18 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
         return {k: v for k, v in j.items() if k != "created_at_ts"}
 
 
-def list_jobs(project_id: str = "", limit: int = 25) -> List[Dict[str, Any]]:
+def list_jobs(
+    project_id: str = "",
+    limit: int = 25,
+    visible: Optional[Callable[[Dict[str, Any]], bool]] = None,
+) -> List[Dict[str, Any]]:
+    """visible: keep only the jobs it accepts (None = every job)."""
     with _LOCK:
         items = list(_JOBS.values())
     if project_id:
         items = [j for j in items if j.get("project_id") == project_id]
+    if visible:
+        items = [j for j in items if visible(j)]
     items.sort(key=lambda j: j.get("created_at_ts", 0), reverse=True)
     return [
         {k: v for k, v in j.items() if k not in ("created_at_ts", "result")}

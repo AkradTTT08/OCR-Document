@@ -36,7 +36,9 @@ class Resp:
 def evaluate(replies, findings=(), **kw):
     """replies: AI answers in order; an Exception is raised."""
     effects = [r if isinstance(r, Exception) else (Resp(r), "m") for r in replies]
-    with mock.patch("gemini_utils.generate_content_with_rotation", side_effect=effects) as ai:
+    # The project has requirements to compare with; without any an SRS cannot pass: test_requirement_check.py
+    with mock.patch("gemini_utils.generate_content_with_rotation", side_effect=effects) as ai, \
+            mock.patch("requirement_check.has_reference", return_value=True):
         res = ec.evaluate_document_exit_criteria(
             kw.pop("doc", DOC), "SRS", qa_findings=None if findings is None else list(findings),
             custom_items_override=ITEMS, dry_run=True, **kw)
@@ -179,6 +181,8 @@ class ScanRouteTest(unittest.TestCase):
         app = Flask("t")
         app.register_blueprint(qc.bp)
         real = ec.evaluate_document_exit_criteria
+        compared = {"status": "COMPARED", "counts": {"MATCH": 1}, "sources": [{"name": "a"}], "total": 1, "items": [],
+                    "unsourced": [], "questions": [], "older_srs": [], "gaps": []}
 
         def passing(text, **kw):
             with mock.patch("gemini_utils.generate_content_with_rotation", return_value=(Resp(ALL_PASS), "m")):
@@ -199,6 +203,7 @@ class ScanRouteTest(unittest.TestCase):
                     mock.patch.object(qc, "get_request_user", return_value=None), \
                     mock.patch("core.project_access.resolve_request_auth", return_value={"user": "t", "role": "admin"}), \
                     mock.patch.object(qc, "resolve_request_auth", return_value={"user": "t", "role": "admin"}), \
+                    mock.patch("requirement_check.check_requirements", return_value=compared), \
                     mock.patch("db_ingestion.search_knowledge_base", return_value=[]), \
                     mock.patch("db_ingestion.save_qa_transaction", side_effect=lambda **k: saved.update(k)), \
                     mock.patch("orchestrator.pipeline.run_qa_consult", side_effect=fake_consult), \

@@ -16,10 +16,10 @@ from app import create_app
 from core.auth import JWT_SECRET
 
 
-def make_test_jwt(user: str = "smoke_admin", role: str = "admin") -> str:
+def make_test_jwt(user: str = "smoke_user", role: str = "user") -> str:
     now = int(time.time())
     return pyjwt.encode(
-        {"user": user, "role": role, "iat": now, "exp": now + 3600, "jti": "smoke-test-jti"},
+        {"user": user, "role": role, "allowed_menus": ["qa_security"], "allowed_projects": ["all"], "iat": now, "exp": now + 3600, "jti": "smoke-test-jti"},
         JWT_SECRET,
         algorithm="HS256",
     )
@@ -53,10 +53,10 @@ def run_smoke():
         f"HTTP {r_auth.status_code} (6 categories)",
     )
 
-    # 3. Public allowlist: CI/CD Quality Gate Templates remain accessible
-    r_ci = client.get("/api/qa/security/ci/templates?project_id=smoke&target_url=https://staging.example.com")
+    # 3. CI/CD Quality Gate Templates need a login
+    r_ci = client.get("/api/qa/security/ci/templates?project_id=smoke&target_url=https://staging.example.com", headers=auth_hdr)
     check(
-        "CI-1: Public CI/CD templates endpoint returns GitHub & GitLab YAML (200)",
+        "CI-1: CI/CD templates endpoint returns GitHub & GitLab YAML (200)",
         r_ci.status_code == 200 and "upload-sarif@v3" in r_ci.get_json()["templates"]["github_actions"],
         f"HTTP {r_ci.status_code}",
     )
@@ -65,6 +65,7 @@ def run_smoke():
     r_gate = client.post(
         "/api/qa/security/ci/gate",
         json={"findings": [{"id": "S1", "severity": "Critical", "title": "Role Bypass / IDOR", "owasp": "A01:2021", "cwe": "CWE-639"}]},
+        headers=auth_hdr,
     )
     d_gate = r_gate.get_json()
     check(

@@ -122,7 +122,10 @@ def classify_document_page_role(page_text: str, page_number: int = 1, total_page
     ]
     approval_hits = sum(1 for t in approval_terms if t in low)
     date_blank_hits = len(re.findall(r'(?:date|วันที่)\s*[._…\-]{3,}|(?:date|วันที่)\s*\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4}', low))
-    if not has_req_ids and (
+    numbered_sections = len(re.findall(r'(?m)^\s*(?:#{1,3}\s*)?\d+\.\d+\s+\S', raw))
+    # A cover that names its approvers is still the cover, and a page with sections 1.1, 1.2 is content
+    names_document = page_number == 1 and total_pages >= 5 and bool(re.search(r'(?:ชื่อเอกสาร|รหัสเอกสาร|document\s+(?:title|id|name))', low))
+    if not has_req_ids and not names_document and numbered_sections < 2 and (
         (approval_hits >= 3 and char_len < 1600)
         or (approval_hits >= 2 and date_blank_hits >= 2 and char_len < 1800)
         or (page_number <= 4 and approval_hits >= 2 and len(lines) <= 30 and not has_dense_prose)
@@ -144,7 +147,6 @@ def classify_document_page_role(page_text: str, page_number: int = 1, total_page
         return {"page_role": role, "page_role_label": PAGE_ROLE_META[role]["label"], "page_role_en": PAGE_ROLE_META[role]["en"], "is_frontmatter": False}
 
     # 5. Cover Page (หน้าปก) — usually page 1 with short title/project/company info and no numbered content sections
-    numbered_sections = len(re.findall(r'(?m)^\s*(?:#{1,3}\s*)?\d+\.\d+\s+\S', raw))
     if page_number == 1 and not has_req_ids and numbered_sections == 0 and char_len < 1200:
         role = "cover"
         return {"page_role": role, "page_role_label": PAGE_ROLE_META[role]["label"], "page_role_en": PAGE_ROLE_META[role]["en"], "is_frontmatter": True}

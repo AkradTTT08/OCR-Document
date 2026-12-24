@@ -270,8 +270,34 @@ def save_security_scan_record(
         return None
 
 
-def get_security_scan_history(project_id: Optional[str] = None, limit: int = 25) -> List[Dict[str, Any]]:
-    """Returns recent security scans for a project (or all if project_id omitted)."""
+def get_security_scan_project(scan_id: str):
+    """(found, project_id, project_code) of a saved scan."""
+    from db_ingestion import get_db_connection
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT s.project_id, p.project_code FROM qa_security_scans s
+            LEFT JOIN projects p ON p.project_id::text = s.project_id
+            WHERE s.id::text = %s;
+            """,
+            (str(scan_id).strip().lower(),),
+        )
+        row = cur.fetchone()
+        cur.close()
+    finally:
+        conn.close()
+    return (True, row[0], row[1]) if row else (False, None, None)
+
+
+def get_security_scan_history(
+    project_id: Optional[str] = None,
+    limit: int = 25,
+    allowed: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Returns recent security scans for a project (or all if project_id omitted).
+    allowed: only these lower-cased project ids/codes (None = every project)."""
     init_security_scans_table()
     try:
         from db_ingestion import get_db_connection
@@ -294,11 +320,13 @@ def get_security_scan_history(project_id: Optional[str] = None, limit: int = 25)
                 """
                 SELECT id, project_id, scan_mode, target_label, standard, security_score, grade,
                        vulnerabilities_found, severity_counts, summary_json, findings_json, report_markdown, created_at
-                FROM qa_security_scans
+                FROM qa_security_scans s
+                WHERE %s OR LOWER(project_id) = ANY(%s)
+                   OR EXISTS (SELECT 1 FROM projects p WHERE p.project_id::text = s.project_id AND LOWER(p.project_code) = ANY(%s))
                 ORDER BY created_at DESC
                 LIMIT %s;
                 """,
-                (int(limit),),
+                (allowed is None, allowed or [], allowed or [], int(limit)),
             )
         rows = cur.fetchall()
         cur.close()
@@ -331,6 +359,71 @@ def get_security_scan_history(project_id: Optional[str] = None, limit: int = 25)
     except Exception as e:
         logger.warning(f"Error fetching security scan history: {e}")
         return []
+
+
+# A web scan with one of these profiles repeats every check of the profiles listed for it
+_PROFILE_INCLUDES = {
+    "full_web": {"quick"},
+    "spa_headless": {"quick", "full_web"},
+    "zap_active": {"zap_baseline"},
+}
+
+
+def scan_target_key(value: Any) -> str:
+    return str(value or "").strip().lower().rstrip("/")
+
+
+def scan_kind(record: Dict[str, Any]) -> tuple:
+    """Scans of different kinds check different things, so a finding one of them lacks is not fixed."""
+    meta = record.get("scan_meta") if isinstance(record.get("scan_meta"), dict) else {}
+    # Some checks run only for some standards
+    standards = frozenset(normalize_security_standards(record.get("standard"))[0])
+    return record.get("scan_mode"), meta.get("engine"), meta.get("scan_type"), meta.get("profile"), standards
+
+
+def get_current_security_scans(project_id: str) -> List[Dict[str, Any]]:
+    """The scans that together describe a project now, newest first: for each target, the latest of each
+    kind of scan. A scan is out of date once a finished later scan of the same target repeats its checks.
+    Raises when the history cannot be read."""
+    init_security_scans_table()
+    from db_ingestion import get_db_connection
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT id, scan_mode, target_label, standard, security_score, grade, vulnerabilities_found,
+                   summary_json->'scan_meta', findings_json, created_at
+            FROM qa_security_scans WHERE project_id = %s ORDER BY created_at DESC;
+            """,
+            (str(project_id),),
+        )
+        rows = cur.fetchall()
+        cur.close()
+    finally:
+        conn.close()
+
+    current: List[Dict[str, Any]] = []
+    newer: List[tuple] = []
+    for r in rows:
+        scan = {
+            "id": str(r[0]), "scan_mode": r[1], "target_label": r[2], "standard": r[3], "security_score": r[4],
+            "grade": r[5], "vulnerabilities_found": r[6], "scan_meta": r[7] if isinstance(r[7], dict) else {},
+            "findings": r[8] if isinstance(r[8], list) else [], "created_at": r[9].isoformat() if r[9] else None,
+        }
+        *base, profile, standards = (scan_target_key(r[2]), *scan_kind(scan))
+        # An unfinished scan is only a sign that something is missing: it does not replace an older result
+        timed_out = bool(scan["scan_meta"].get("timed_out"))
+        if any(
+            later == base and standards <= more
+            and (p == profile or profile in _PROFILE_INCLUDES.get(p, ()))
+            and (finished or timed_out)
+            for later, p, more, finished in newer
+        ):
+            continue
+        newer.append((base, profile, standards, not timed_out))
+        current.append(scan)
+    return current
 
 
 def delete_security_scan_record(scan_id: str) -> bool:

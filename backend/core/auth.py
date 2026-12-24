@@ -1044,12 +1044,13 @@ _PUBLIC_API_EXACT_PATHS = {
     '/api/status',
     '/api/auth/forgot-password',
     '/api/auth/reset-password',
+    # Checks the API key itself, so that a refusal also carries exit_code=1 for the pipeline
+    '/api/qa/security/ci/gate',
 }
 
 _PUBLIC_API_PREFIXES = (
     '/api/extension/',
     '/api/webhooks/',
-    '/api/qa/security/ci/',
 )
 
 # Read-only GET endpoints intentionally accessible to Chrome Extension / healthchecks

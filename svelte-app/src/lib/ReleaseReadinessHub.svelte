@@ -14,9 +14,11 @@
   // Tab 1: Release Readiness
   let readiness = null;
   let loadingReadiness = false;
+  let readinessError = "";
 
   // Tab 2: Traceability & Impact
   let trace = null;
+  let traceError = "";
   let changeText = "";
   let impactResult = null;
   let analyzingImpact = false;
@@ -39,21 +41,39 @@
   let routeResult = null;
 
   async function loadReadiness() {
+    // Never leave another project's decision on screen
+    const pid = projectId;
     loadingReadiness = true;
+    readiness = null;
+    readinessError = "";
+    let data = {};
+    let ok = false;
     try {
-      const res = await fetch(`/api/platform/release-readiness/${encodeURIComponent(projectId)}`);
-      const data = await res.json();
-      if (res.ok && data.readiness) readiness = data.readiness;
+      const res = await fetch(`/api/platform/release-readiness/${encodeURIComponent(pid)}`);
+      data = await res.json();
+      ok = res.ok;
     } catch (_) {}
+    if (pid !== projectId) return;
+    if (ok && data.readiness) readiness = data.readiness;
+    else readinessError = data.error || "โหลดผล Release Readiness ไม่สำเร็จ";
     loadingReadiness = false;
   }
 
   async function loadTraceability() {
+    const pid = projectId;
+    trace = null;
+    traceError = "";
+    impactResult = null;
+    let data = {};
+    let ok = false;
     try {
-      const res = await fetch(`/api/platform/traceability/${encodeURIComponent(projectId)}`);
-      const data = await res.json();
-      if (res.ok && data.traceability) trace = data.traceability;
+      const res = await fetch(`/api/platform/traceability/${encodeURIComponent(pid)}`);
+      data = await res.json();
+      ok = res.ok;
     } catch (_) {}
+    if (pid !== projectId) return;
+    if (ok && data.traceability) trace = data.traceability;
+    else traceError = data.error || "โหลดตาราง Traceability ไม่สำเร็จ";
   }
 
   async function runImpactAnalysis() {
@@ -205,7 +225,7 @@
         </div>
         <div class="score-box">
           <span>Readiness Score</span>
-          <strong>{readiness.readiness_score}/100</strong>
+          <strong>{readiness.readiness_score ?? "N/A"}/100</strong>
         </div>
       </section>
 
@@ -213,19 +233,46 @@
         <div class="kpi-card">
           <span>Security Posture</span>
           <strong>{readiness.pillars.security.score ?? "N/A"}/100 ({readiness.pillars.security.grade})</strong>
-          <small>Blockers: {readiness.pillars.security.blockers} • Warnings: {readiness.pillars.security.warnings}</small>
+          <small>Blockers: {readiness.pillars.security.blockers ?? "N/A"} • Warnings: {readiness.pillars.security.warnings ?? "N/A"}</small>
         </div>
         <div class="kpi-card">
           <span>API Collection Coverage</span>
-          <strong>{readiness.pillars.api_coverage.endpoints} Endpoints</strong>
-          <small>{readiness.pillars.api_coverage.collections} Collections ในโครงการ</small>
+          <strong>{readiness.pillars.api_coverage.endpoints ?? "N/A"} Endpoints</strong>
+          <small>{readiness.pillars.api_coverage.collections ?? "N/A"} Collections ในโครงการ</small>
         </div>
         <div class="kpi-card">
           <span>QA Artifacts &amp; Reqs</span>
-          <strong>{readiness.pillars.qa_artifacts.requirements} Requirements</strong>
-          <small>{readiness.pillars.qa_artifacts.qa_transactions} QA Consult Sessions</small>
+          <strong>{readiness.pillars.qa_artifacts.requirements ?? "N/A"} Requirements</strong>
+          <small>{readiness.pillars.qa_artifacts.qa_transactions ?? "N/A"} QA Consult Sessions</small>
         </div>
       </div>
+
+      {#if readiness.pillars.security.scans?.length}
+        <section class="panel">
+          <h3>ผลสแกนล่าสุดของแต่ละเป้าหมาย</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>เป้าหมาย</th><th>ชนิดสแกน</th><th>คะแนน</th><th>Blockers</th><th>Warnings</th><th>สแกนเมื่อ</th></tr>
+              </thead>
+              <tbody>
+                {#each readiness.pillars.security.scans as s}
+                  <tr>
+                    <td>{s.target}</td>
+                    <td>{s.scan_type}{s.incomplete ? " (สแกนไม่จบ)" : ""}</td>
+                    <td>{s.score}/100</td>
+                    <td>{s.blockers}</td>
+                    <td>{s.warnings}</td>
+                    <td>{s.scanned_at.replace("T", " ")}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      {/if}
+    {:else if readinessError}
+      <div class="panel">{readinessError}</div>
     {/if}
 
   {:else if activeTab === "traceability"}
@@ -266,8 +313,11 @@
 
     <section class="panel">
       <h3>Requirement Traceability Matrix ({trace?.total_requirements || 0} Requirements)</h3>
+      {#if trace?.unreadable?.length}
+        <p class="muted">อ่านข้อมูลไม่ได้: {trace.unreadable.join(", ")} ผลในตารางจึงยังไม่ครบ</p>
+      {/if}
       {#if trace?.matrix?.length}
-        <div class="table-wrap">
+        <div class="table-wrap trace-table">
           <table>
             <thead>
               <tr><th>Req ID</th><th>Title</th><th>Linked APIs</th><th>Security Findings</th><th>Status</th></tr>
@@ -277,7 +327,12 @@
                 <tr>
                   <td><code>{row.req_id}</code></td>
                   <td>{row.title}</td>
-                  <td>{row.linked_endpoints.length ? row.linked_endpoints.join(", ") : "—"}</td>
+                  <td>
+                    {row.linked_endpoints.length ? row.linked_endpoints.join(", ") : "—"}
+                    {#if !row.linked_endpoints.length && row.declared_endpoints?.length}
+                      <small class="muted">ระบุใน Requirement แต่ยังไม่มีใน Collection: {row.declared_endpoints.join(", ")}</small>
+                    {/if}
+                  </td>
                   <td>{row.linked_security_findings.length ? row.linked_security_findings.join(", ") : "—"}</td>
                   <td><span class="mini-badge">{row.coverage_status}</span></td>
                 </tr>
@@ -285,7 +340,9 @@
             </tbody>
           </table>
         </div>
-      {:else}
+      {:else if traceError}
+        <p class="muted">{traceError}</p>
+      {:else if trace}
         <p class="muted">ยังไม่มีข้อมูล Structured Requirements ในโครงการนี้ — นำเข้าเอกสาร SRS ในเมนู QA Consult / Requirement เพื่อสร้าง Traceability Matrix อัตโนมัติ</p>
       {/if}
     </section>
@@ -539,6 +596,7 @@
   .impact-box ul { margin: 6px 0 0; padding-left: 18px; }
 
   .table-wrap { overflow-x: auto; }
+  .trace-table { max-height: 560px; overflow-y: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
   th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
   th { color: #94a3b8; font-size: 0.74rem; }

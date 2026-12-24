@@ -27,6 +27,8 @@ from security_scanner_engine import (
     _format_findings_to_markdown as _render_markdown_report,
     compute_report_verdict,
     get_security_scan_history,
+    scan_kind,
+    scan_target_key,
     normalize_security_standards,
     save_security_scan_record,
 )
@@ -157,6 +159,8 @@ def evaluate_exit_criteria(
             str(f.get("owasp") or ""),
             str(f.get("description") or ""),
         ]).lower()
+        # The name of an attack (guessing logins), not a leaked credential
+        haystack = re.sub(r"credential[\s-]+stuffing", " ", haystack)
 
         is_blocker = sev in blocker_sevs or any(kw in haystack for kw in blocker_keywords)
         if is_blocker:
@@ -1045,14 +1049,34 @@ def _finding_fingerprint(f: Dict[str, Any]) -> str:
     ])
 
 
+def _previous_scan(records: List[Dict[str, Any]], target: str, current_scan_id: str) -> Optional[Dict[str, Any]]:
+    """The newest scan of the same target older than the current one, which is usually saved already.
+    records: newest first. Without current_scan_id the current scan was not saved."""
+    current = None
+    if current_scan_id:
+        idx = next((i for i, r in enumerate(records) if str(r.get("id") or "") == current_scan_id), None)
+        if idx is None:
+            return None
+        current, records = records[idx], records[idx + 1:]
+    want = scan_target_key(current.get("target_label") if current else target)
+    for r in records:
+        if want and scan_target_key(r.get("target_label")) != want:
+            continue
+        if current is None or scan_kind(r) == scan_kind(current):
+            return r
+    return None
+
+
 def compute_security_scan_diff(
     project_id: str,
     target: str,
     current_findings: List[Dict[str, Any]],
+    current_scan_id: str = "",
 ) -> Dict[str, Any]:
     """
     Compares current findings against the previous saved scan for the same project/target
     and returns NEW / OPEN / FIXED classification + score trend points.
+    current_scan_id: the current scan's own record, so that it is not compared with itself.
     """
     records = get_security_scan_history(project_id=project_id or None, limit=20)
     norm_target = str(target or "").strip().lower()
@@ -1075,7 +1099,8 @@ def compute_security_scan_diff(
             "mode": str(r.get("scan_mode") or ""),
         })
 
-    if not matching_records:
+    baseline = _previous_scan([r for r in records if isinstance(r, dict)], target, str(current_scan_id or "").strip())
+    if not baseline:
         return {
             "has_baseline": False,
             "baseline_timestamp": None,
@@ -1086,10 +1111,7 @@ def compute_security_scan_diff(
             "trend_points": trend_points,
         }
 
-    # Pick the most recent historical scan (if the very latest is identical timestamp, pick index 1 if available)
-    baseline = matching_records[0]
-    prev_payload = baseline.get("result_payload") if isinstance(baseline.get("result_payload"), dict) else {}
-    prev_findings = prev_payload.get("findings") if isinstance(prev_payload.get("findings"), list) else []
+    prev_findings = baseline.get("findings") if isinstance(baseline.get("findings"), list) else []
 
     prev_by_fp = {_finding_fingerprint(f): f for f in prev_findings if isinstance(f, dict)}
     cur_fps = set()
@@ -1162,9 +1184,12 @@ jobs:
       - name: Run Spectra QA Security Gate & Export SARIF
         env:
           SPECTRA_API: ${{{{ secrets.SPECTRA_QA_API_URL || '{api}' }}}}
+          # Personal API key (sqa_...) of a user with the QA Security menu and this project
+          SPECTRA_API_KEY: ${{{{ secrets.SPECTRA_API_KEY }}}}
         run: |
           curl -sS -X POST "$SPECTRA_API/api/qa/security/ci/gate" \\
             -H "Content-Type: application/json" \\
+            -H "Authorization: Bearer $SPECTRA_API_KEY" \\
             -d '{{"project_id":"{proj}","target_url":"{tgt}","fail_on_warning":false}}' \\
             -o spectra-gate-result.json
 
@@ -1172,8 +1197,8 @@ jobs:
           import json, sys
           d = json.load(open('spectra-gate-result.json'))
           json.dump(d.get('sarif', {{}}), open('spectra-security.sarif.json', 'w'), indent=2)
-          print('Quality Gate:', d.get('gate_status'), '| Score:', d.get('security_score'))
-          sys.exit(int(d.get('exit_code', 0)))
+          print('Quality Gate:', d.get('gate_status') or d.get('error'), '| Score:', d.get('security_score'))
+          sys.exit(int(d.get('exit_code', 1)))
           "
 
       - name: Upload SARIF to GitHub Code Scanning
@@ -1183,7 +1208,9 @@ jobs:
           sarif_file: spectra-security.sarif.json
 """
 
-    gitlab_ci = f"""spectra_security_gate:
+    gitlab_ci = f"""# Add a masked CI/CD variable SPECTRA_API_KEY: personal API key (sqa_...) of a user
+# with the QA Security menu and this project
+spectra_security_gate:
   stage: test
   image: python:3.11-slim
   script:
@@ -1191,6 +1218,7 @@ jobs:
     - |
       curl -sS -X POST "${{SPECTRA_QA_API_URL:-{api}}}/api/qa/security/ci/gate" \\
         -H "Content-Type: application/json" \\
+        -H "Authorization: Bearer $SPECTRA_API_KEY" \\
         -d '{{"project_id":"{proj}","target_url":"{tgt}","fail_on_warning":false}}' \\
         -o spectra-gate-result.json
     - |
@@ -1198,8 +1226,8 @@ jobs:
       import json, sys
       d = json.load(open('spectra-gate-result.json'))
       json.dump(d.get('sarif', {{}}), open('spectra-security.sarif.json', 'w'), indent=2)
-      print('Quality Gate:', d.get('gate_status'), '| Score:', d.get('security_score'))
-      sys.exit(int(d.get('exit_code', 0)))
+      print('Quality Gate:', d.get('gate_status') or d.get('error'), '| Score:', d.get('security_score'))
+      sys.exit(int(d.get('exit_code', 1)))
       "
   artifacts:
     when: always

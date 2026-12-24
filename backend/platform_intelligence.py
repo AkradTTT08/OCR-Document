@@ -29,43 +29,86 @@ _FEEDBACK_LOCK = threading.Lock()
 # 1. RELEASE READINESS (GO / NO-GO) & SIGN-OFF PACKAGE
 # =========================================================================
 
+def _finding_summary(f: Dict[str, Any]) -> Dict[str, Any]:
+    """Without evidence or description: Release Hub is open to users who have no QA Security menu."""
+    return {k: f.get(k) for k in ("id", "severity", "title", "category", "owasp", "cwe", "target")}
+
+
 def compute_release_readiness(project_id: str) -> Dict[str, Any]:
     """
     Aggregates latest signals across Security Scans, API Collections,
     Project Test Cases, and Exit Criteria into a unified GO / CONDITIONAL_GO / NO_GO decision.
+
+    Security is judged on every scanned target, with the latest scan of each kind; the score is the lowest.
+    GO needs evidence: no readable security scan is NO_GO (readiness_score None), and a scan that did
+    not finish, or another signal that could not be read (its counts are None), is at best CONDITIONAL_GO.
     """
     pid = str(project_id or "").strip()
+    unreadable: List[str] = []
 
-    # 1) Security Posture Signal
+    # 1) Security Posture Signal: every scanned target, not only the last one scanned
     sec_score: Optional[int] = None
     sec_grade = "N/A"
-    sec_blockers = 0
-    sec_warnings = 0
-    sec_total_vulns = 0
+    sec_blockers: Optional[int] = None
+    sec_warnings: Optional[int] = None
+    sec_total_vulns: Optional[int] = None
     sec_last_scan = None
+    sec_scans: List[Dict[str, Any]] = []
     sec_findings: List[Dict[str, Any]] = []
+    no_evidence = "ยังไม่พบประวัติการสแกนความปลอดภัยของโครงการนี้"
     try:
-        from security_scanner_engine import get_security_scan_history
+        from security_scanner_engine import get_current_security_scans
         from qa_security_agent import evaluate_exit_criteria
 
-        scans = get_security_scan_history(project_id=pid or None, limit=5)
-        if scans:
-            latest = scans[0]
-            sec_score = int(latest.get("security_score") if latest.get("security_score") is not None else 100)
-            sec_grade = str(latest.get("grade") or "A")
-            sec_total_vulns = int(latest.get("vulnerabilities_found") or 0)
-            sec_last_scan = str(latest.get("created_at") or "")[:19]
-            payload = latest.get("result_payload") if isinstance(latest.get("result_payload"), dict) else {}
-            sec_findings = payload.get("findings") if isinstance(payload.get("findings"), list) else []
+        # Without a project the history would be everyone's
+        scans = get_current_security_scans(pid) if pid else []
+        by_severity: Dict[str, List[Dict[str, Any]]] = {}
+        seen = set()
+        for s in scans:
+            findings = [f for f in s["findings"] if isinstance(f, dict)]
+            if s["security_score"] is None or (int(s["vulnerabilities_found"] or 0) > 0 and not findings):
+                raise ValueError(f"scan {s['id']} has no score, or counts findings that it does not list")
+            gate = evaluate_exit_criteria(findings)
+            meta = s["scan_meta"]
+            sec_scans.append({
+                "target": str(s["target_label"] or ""),
+                "scan_type": str(meta.get("profile") or meta.get("engine") or s["scan_mode"] or ""),
+                "score": int(s["security_score"]),
+                "grade": str(s["grade"] or "N/A"),
+                "blockers": int(gate["blocker_count"]),
+                "warnings": int(gate["warning_count"]),
+                "incomplete": bool(meta.get("timed_out")),
+                "scanned_at": str(s["created_at"] or "")[:19],
+            })
+            for f in findings:
+                # Two kinds of scan can report the same thing
+                key = (f.get("severity"), f.get("title"), f.get("target"))
+                if key not in seen:
+                    seen.add(key)
+                    by_severity.setdefault(str(f.get("severity") or "Info").strip().lower(), []).append(f)
+        if sec_scans:
+            sec_findings = [f for sev in ("critical", "high", "medium", "low") for f in by_severity.pop(sev, [])]
+            sec_total_vulns = len(sec_findings)
+            sec_findings += [f for rest in by_severity.values() for f in rest]
             gate = evaluate_exit_criteria(sec_findings)
-            sec_blockers = int(gate.get("blocker_count") or 0)
-            sec_warnings = int(gate.get("warning_count") or 0)
+            sec_blockers, sec_warnings = int(gate["blocker_count"]), int(gate["warning_count"])
+            worst = min(sec_scans, key=lambda s: s["score"])
+            sec_score, sec_grade = worst["score"], worst["grade"]
+            sec_last_scan = sec_scans[0]["scanned_at"]
     except Exception as e:
-        logger.info(f"Release readiness security lookup skipped: {e}")
+        logger.warning(f"Release readiness security lookup failed: {e}")
+        no_evidence = "อ่านผลสแกนความปลอดภัยไม่ได้"
+        sec_score, sec_scans, sec_findings = None, [], []
+        sec_blockers = sec_warnings = sec_total_vulns = None
+
+    def where(scans_with_issue):
+        return ", ".join(dict.fromkeys(f"{s['target']} ({s['scan_type']})" for s in scans_with_issue))
+
+    incomplete = [s for s in sec_scans if s["incomplete"]]
 
     # 2) API Collection Coverage Signal
-    api_collections_count = 0
-    api_endpoints_count = 0
+    api_collections_count: Optional[int] = None
+    api_endpoints_count: Optional[int] = None
     try:
         from api_collections_manager import get_project_api_collections
 
@@ -74,61 +117,71 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
             api_collections_count = len(cols)
             api_endpoints_count = sum(len(c.get("endpoints") or []) for c in cols if isinstance(c, dict))
     except Exception as e:
-        logger.info(f"Release readiness API collections lookup skipped: {e}")
+        logger.warning(f"Release readiness API collections lookup failed: {e}")
+    if api_endpoints_count is None:
+        unreadable.append("API Collections")
 
     # 3) Requirements & Test Cases Signal
-    req_count = 0
-    tc_count = 0
+    counts: Dict[str, Optional[int]] = {"structured_requirements": None, "qa_transactions": None}
     try:
         from db_ingestion import get_db_connection
 
         conn = get_db_connection()
-        cur = conn.cursor()
         try:
-            cur.execute("SELECT COUNT(*) FROM structured_requirements WHERE project_id = %s", (pid,))
-            row = cur.fetchone()
-            req_count = int(row[0]) if row else 0
-        except Exception:
-            conn.rollback()
-        try:
-            cur.execute("SELECT COUNT(*) FROM qa_transactions WHERE project_id = %s", (pid,))
-            row = cur.fetchone()
-            tc_count = int(row[0]) if row else 0
-        except Exception:
-            conn.rollback()
-        cur.close()
-        conn.close()
+            cur = conn.cursor()
+            for table in counts:
+                try:
+                    cur.execute(f"SELECT COUNT(*) FROM {table} WHERE project_id = %s", (pid,))
+                    counts[table] = int(cur.fetchone()[0])
+                except Exception as e:
+                    logger.warning(f"Release readiness {table} count failed: {e}")
+                    conn.rollback()
+            cur.close()
+        finally:
+            conn.close()
     except Exception as e:
-        logger.info(f"Release readiness DB counts skipped: {e}")
+        logger.warning(f"Release readiness DB counts failed: {e}")
+    req_count, tc_count = counts["structured_requirements"], counts["qa_transactions"]
+    if req_count is None:
+        unreadable.append("Requirements")
+    if tc_count is None:
+        unreadable.append("QA Consult Sessions")
 
     # 4) Compute Unified GO / CONDITIONAL_GO / NO_GO Decision
     reasons: List[str] = []
-    if sec_blockers > 0:
+    if sec_score is None:
+        decision = "NO_GO"
+        decision_label = f"NO-GO — {no_evidence} จึงยังยืนยันความพร้อมไม่ได้"
+        tone = "critical"
+        reasons.append(f"{no_evidence} กรุณาสแกนที่เมนู QA Security ก่อนตัดสินใจ Release")
+    elif sec_blockers:
         decision = "NO_GO"
         decision_label = "NO-GO — พบ Security Blocker ที่ต้องแก้ไขก่อนขึ้น Production"
         tone = "critical"
-        reasons.append(f"พบช่องโหว่ระดับ Blocker จำนวน {sec_blockers} รายการ")
-    elif sec_score is not None and sec_score < 60:
+        reasons.append(f"พบช่องโหว่ระดับ Blocker จำนวน {sec_blockers} รายการ ที่ {where(s for s in sec_scans if s['blockers'])}")
+    elif sec_score < 60:
         decision = "NO_GO"
         decision_label = f"NO-GO — คะแนนความปลอดภัยต่ำกว่าเกณฑ์ ({sec_score}/100)"
         tone = "critical"
-        reasons.append(f"Security Posture Score ({sec_score}/100) ต่ำกว่าเกณฑ์ขั้นต่ำ 60/100")
-    elif sec_warnings > 0 or sec_score is None:
+        reasons.append(f"Security Posture Score ({sec_score}/100) ต่ำกว่าเกณฑ์ขั้นต่ำ 60/100 ที่ {where(s for s in sec_scans if s['score'] < 60)}")
+    elif sec_warnings or incomplete or unreadable:
         decision = "CONDITIONAL_GO"
-        decision_label = "CONDITIONAL GO — ผ่านเกณฑ์ Blocker แต่มีรายการ Warning หรือยังไม่ได้สแกนครบ"
+        decision_label = "CONDITIONAL GO — ไม่พบ Blocker แต่มีรายการ Warning หรือหลักฐานยังไม่ครบ"
         tone = "warning"
-        if sec_score is None:
-            reasons.append("ยังไม่พบประวัติการสแกนความปลอดภัยล่าสุดของโครงการนี้")
-        if sec_warnings > 0:
-            reasons.append(f"พบ Security Warning จำนวน {sec_warnings} รายการ ควรแก้ไขหรือขออนุมัติยกเว้นก่อน Release")
     else:
         decision = "GO"
-        decision_label = "GO FOR RELEASE — ผ่านทุกเกณฑ์ความปลอดภัยและคุณภาพพร้อมขึ้น Production"
+        decision_label = "GO FOR RELEASE — ผ่านเกณฑ์ความปลอดภัยของทุกเป้าหมายที่สแกน"
         tone = "pass"
-        reasons.append("ไม่พบ Security Blocker หรือ Warning ในรอบสแกนล่าสุด")
+        reasons.append(f"ไม่พบ Security Blocker หรือ Warning ในสแกนล่าสุดของ {where(sec_scans)}")
+    if sec_warnings:
+        reasons.append(f"พบ Security Warning จำนวน {sec_warnings} รายการ ที่ {where(s for s in sec_scans if s['warnings'])} ควรแก้ไขหรือขออนุมัติยกเว้นก่อน Release")
+    if incomplete:
+        reasons.append(f"การสแกน {where(incomplete)} หมดเวลาก่อนเสร็จ ผลที่ได้จึงไม่ครบ กรุณาสแกนใหม่")
+    if unreadable:
+        reasons.append(f"อ่านข้อมูลไม่ได้: {', '.join(unreadable)}")
 
-    readiness_score = sec_score if sec_score is not None else 70
-    if api_endpoints_count > 0:
+    readiness_score = sec_score
+    if readiness_score is not None and api_endpoints_count:
         readiness_score = min(100, readiness_score + 2)
 
     return {
@@ -147,6 +200,7 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
                 "warnings": sec_warnings,
                 "total_findings": sec_total_vulns,
                 "last_scan": sec_last_scan,
+                "scans": sec_scans,
             },
             "api_coverage": {
                 "collections": api_collections_count,
@@ -157,7 +211,7 @@ def compute_release_readiness(project_id: str) -> Dict[str, Any]:
                 "qa_transactions": tc_count,
             },
         },
-        "top_findings": sec_findings[:8],
+        "top_findings": [_finding_summary(f) for f in sec_findings[:8]],
     }
 
 
@@ -176,6 +230,10 @@ def generate_release_signoff_html(readiness: Dict[str, Any]) -> str:
     sec = (readiness.get("pillars") or {}).get("security") or {}
     api_c = (readiness.get("pillars") or {}).get("api_coverage") or {}
     qa_a = (readiness.get("pillars") or {}).get("qa_artifacts") or {}
+
+    def num(value: Any) -> Any:
+        return "N/A" if value is None else value
+
     reasons_li = "".join(f"<li>{esc(r)}</li>" for r in (readiness.get("reasons") or []))
     logo_img = f'<img src="{logo_src}" alt="Spectra QA Logo" />' if logo_src else ""
 
@@ -222,9 +280,9 @@ def generate_release_signoff_html(readiness: Dict[str, Any]) -> str:
     <p style="margin:16px 0 0;font-weight:600;">{esc(str(readiness.get('decision_label') or ''))}</p>
     <ul style="color:#cbd5e1;font-size:.88rem;">{reasons_li}</ul>
     <div class="grid">
-      <div class="kpi"><small>Security Posture</small><strong>{sec.get('score') if sec.get('score') is not None else 'N/A'}/100 ({esc(str(sec.get('grade') or 'N/A'))})</strong><div>Blockers: {sec.get('blockers',0)} • Warnings: {sec.get('warnings',0)}</div></div>
-      <div class="kpi"><small>API Coverage</small><strong>{api_c.get('endpoints',0)} Endpoints</strong><div>{api_c.get('collections',0)} Collections</div></div>
-      <div class="kpi"><small>QA Artifacts</small><strong>{qa_a.get('requirements',0)} Reqs</strong><div>{qa_a.get('qa_transactions',0)} QA Sessions</div></div>
+      <div class="kpi"><small>Security Posture</small><strong>{num(sec.get('score'))}/100 ({esc(str(sec.get('grade') or 'N/A'))})</strong><div>Blockers: {num(sec.get('blockers'))} • Warnings: {num(sec.get('warnings'))}</div></div>
+      <div class="kpi"><small>API Coverage</small><strong>{num(api_c.get('endpoints'))} Endpoints</strong><div>{num(api_c.get('collections'))} Collections</div></div>
+      <div class="kpi"><small>QA Artifacts</small><strong>{num(qa_a.get('requirements'))} Reqs</strong><div>{num(qa_a.get('qa_transactions'))} QA Sessions</div></div>
     </div>
   </div>
 </body>
@@ -241,64 +299,124 @@ def _extract_keywords(text: str) -> set:
     return {t for t in tokens if t not in stop}
 
 
+# Words in most requirements, URLs or findings: sharing one does not make two of them related
+_COMMON_WORDS = {
+    "the", "and", "for", "with", "from", "via", "not", "all", "can", "api", "http", "https", "get", "post", "put", "patch", "delete",
+    "user", "users", "system", "data", "web", "page", "app", "application", "static", "assets", "health", "healthz",
+    "test", "index", "html", "missing", "header", "headers", "content", "information", "security", "policy", "type", "set", "server",
+}
+
+
+def _words(text: Any) -> set:
+    found = re.findall(r"[a-z][a-z0-9]{2,}|[\u0E00-\u0E7F]{3,}", str(text or "").lower())
+    # "orders" and "order" are the same word here
+    return {w[:-1] if w.endswith("s") and len(w) > 4 else w for w in found if w not in _COMMON_WORDS}
+
+
+def _url_path(url: Any) -> str:
+    """The path in 'https://host/a/b?x=1' or '/a/b', without '/' at the end."""
+    path = re.sub(r"^[a-z][a-z0-9+.-]*://[^/?#]*", "", str(url or "").strip(), flags=re.I)
+    return re.split(r"[?#]", path)[0].rstrip("/").lower()
+
+
+def _declared_endpoint(text: Any) -> Optional[tuple]:
+    """(method, path) of a requirement's API such as 'POST /api/orders (implied)', or None."""
+    m = re.search(r"\b(GET|POST|PUT|PATCH|DELETE)\s+(\S+)", str(text or ""), re.I)
+    return (m.group(1).upper(), _url_path(m.group(2).rstrip(",;)"))) if m else None
+
+
+def _same_path(declared: str, actual: str) -> bool:
+    """'/api/orders/{id}' is the same endpoint as '/api/orders/15'."""
+    pattern = re.sub(r"\\\{[^/]*?\\\}|:[a-z_]\w*", "[^/]+", re.escape(declared))
+    return bool(declared) and re.fullmatch(pattern, actual) is not None
+
+
 def build_traceability_matrix(project_id: str) -> Dict[str, Any]:
-    """Links Requirements <-> API Endpoints <-> Security Findings for a project."""
+    """Links Requirements <-> API Endpoints <-> Security Findings for a project.
+    COVERED needs an endpoint in an API Collection; a security finding alone is not coverage.
+    Raises when the requirements cannot be read; 'unreadable' names the other sources that could not be."""
     pid = str(project_id or "").strip()
     reqs: List[Dict[str, Any]] = []
     endpoints: List[Dict[str, Any]] = []
     sec_findings: List[Dict[str, Any]] = []
+    unreadable: List[str] = []
 
-    try:
+    if pid:
         from db_ingestion import get_db_connection
         conn = get_db_connection()
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT id, title, description FROM structured_requirements WHERE project_id = %s ORDER BY id DESC LIMIT 25",
-            (pid,),
-        )
-        for row in cur.fetchall() or []:
-            reqs.append({"id": f"REQ-{row[0]}", "title": str(row[1] or ""), "description": str(row[2] or "")[:240]})
-        cur.close()
-        conn.close()
-    except Exception:
-        pass
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT req_id, req_code, title, description, api_endpoints FROM structured_requirements "
+                "WHERE project_id = %s ORDER BY created_at DESC, req_code",
+                (pid,),
+            )
+            for row in cur.fetchall() or []:
+                reqs.append({
+                    "id": str(row[1] or f"REQ-{str(row[0])[:8]}"),
+                    "title": str(row[2] or ""),
+                    "words": _words(f"{row[2] or ''} {row[3] or ''}"),
+                    "declared": [str(e) for e in row[4] if e] if isinstance(row[4], list) else [],
+                })
+            cur.close()
+        finally:
+            conn.close()
 
-    try:
-        from api_collections_manager import get_project_api_collections
-        ok, cols = get_project_api_collections(pid) if pid else (False, [])
-        if ok and isinstance(cols, list):
+        try:
+            from api_collections_manager import get_project_api_collections
+            ok, cols = get_project_api_collections(pid)
+            if not ok or not isinstance(cols, list):
+                raise RuntimeError(cols)
             for c in cols:
-                for ep in (c.get("endpoints") or [])[:30]:
-                    endpoints.append({
-                        "collection": c.get("name") or "",
-                        "method": (ep.get("method") or "GET").upper(),
-                        "url": str(ep.get("url") or ep.get("path") or ""),
-                    })
-    except Exception:
-        pass
+                for ep in c.get("endpoints") or []:
+                    url = str(ep.get("url") or ep.get("path") or "")
+                    path = _url_path(url)
+                    entry = {"method": (ep.get("method") or "GET").upper(), "url": url, "path": path, "words": _words(path)}
+                    # The same request is often captured more than once
+                    if entry not in endpoints:
+                        endpoints.append(entry)
+        except Exception as e:
+            logger.warning(f"Traceability API collections lookup failed: {e}")
+            unreadable.append("API Collections")
 
-    try:
-        from security_scanner_engine import get_security_scan_history
-        scans = get_security_scan_history(project_id=pid or None, limit=3)
-        for s in scans:
-            p = s.get("result_payload") if isinstance(s.get("result_payload"), dict) else {}
-            for f in (p.get("findings") or [])[:20]:
-                if isinstance(f, dict):
-                    sec_findings.append(f)
-    except Exception:
-        pass
+        try:
+            from security_scanner_engine import get_current_security_scans
+            seen = set()
+            for s in get_current_security_scans(pid):
+                for f in s["findings"]:
+                    key = (f.get("title"), f.get("target")) if isinstance(f, dict) else None
+                    if key and key not in seen:
+                        seen.add(key)
+                        path = _url_path(f.get("target"))
+                        asset = re.search(r"\.(js|css|svg|png|jpe?g|ico|woff2?|xml|txt|map)$", path)
+                        sec_findings.append({
+                            "label": f"[{f.get('severity')}] {f.get('title')}",
+                            "title_words": _words(f.get("title")),
+                            "path_words": set() if asset else _words(path),
+                        })
+        except Exception as e:
+            logger.warning(f"Traceability security lookup failed: {e}")
+            unreadable.append("Security Findings")
 
     rows: List[Dict[str, Any]] = []
     for req in reqs:
-        rk = _extract_keywords(req["title"] + " " + req["description"])
-        linked_eps = [ep for ep in endpoints if rk & _extract_keywords(ep["url"] + " " + ep["collection"])]
-        linked_sec = [f for f in sec_findings if rk & _extract_keywords(str(f.get("title", "")) + " " + str(f.get("target", "")))]
+        declared = [d for d in map(_declared_endpoint, req["declared"]) if d]
+        linked_eps = [
+            ep for ep in endpoints
+            if req["words"] & ep["words"]
+            or any(method == ep["method"] and _same_path(path, ep["path"]) for method, path in declared)
+        ]
+        linked_sec = [
+            f for f in sec_findings
+            if req["words"] & f["path_words"] or len(req["words"] & f["title_words"]) >= 2
+        ]
         rows.append({
             "req_id": req["id"],
             "title": req["title"],
             "linked_endpoints": [f"{e['method']} {e['url']}" for e in linked_eps[:5]],
-            "linked_security_findings": [f"[{f.get('severity')}] {f.get('title')}" for f in linked_sec[:5]],
-            "coverage_status": "COVERED" if (linked_eps or linked_sec) else "NEEDS_LINKING",
+            "declared_endpoints": req["declared"][:5],
+            "linked_security_findings": list(dict.fromkeys(f["label"] for f in linked_sec))[:5],
+            "coverage_status": "COVERED" if linked_eps else "NEEDS_LINKING",
         })
 
     return {
@@ -306,6 +424,7 @@ def build_traceability_matrix(project_id: str) -> Dict[str, Any]:
         "total_requirements": len(reqs),
         "total_endpoints": len(endpoints),
         "total_security_findings": len(sec_findings),
+        "unreadable": unreadable,
         "matrix": rows,
     }
 

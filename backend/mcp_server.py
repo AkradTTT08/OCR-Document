@@ -60,40 +60,10 @@ def _is_safe_url(url: str) -> bool:
         return False
 
 
-def _get_internal_backend_headers() -> dict:
-    """Build JSON + Bearer JWT headers for internal backend API calls."""
-    headers = {'Content-Type': 'application/json'}
-    try:
-        import time
-        import uuid
-        import jwt as pyjwt
-        try:
-            from core.auth import JWT_SECRET
-        except ImportError:
-            from backend.core.auth import JWT_SECRET
-        now = int(time.time())
-        token = pyjwt.encode(
-            {
-                "user": "spectra_mcp_service",
-                "role": "admin",
-                "scope": "internal_mcp",
-                "jti": str(uuid.uuid4()),
-                "iat": now,
-                "exp": now + 300,
-            },
-            JWT_SECRET,
-            algorithm="HS256",
-        )
-        if isinstance(token, bytes):
-            token = token.decode("utf-8")
-        headers["Authorization"] = f"Bearer {token}"
-    except Exception as exc:
-        logger.warning(f"Could not mint internal MCP JWT header: {exc}")
-    return headers
-
 # ------------------------------------------
-# Who is calling: QA Consult tools need the caller's personal API key and only give that person's projects.
-# Same rules as the web APIs (core/project_access.py).
+# Who is calling: every tool needs the caller's personal API key and only gives that person's projects.
+# Same rules as the web APIs (core/project_access.py). A new tool must call _authenticate or _authorize
+# first; tests/test_mcp_tools_need_key.py fails when one does not.
 # ------------------------------------------
 _KEY_REQUIRED = ("ต้องเชื่อมต่อ MCP ด้วย API Key ส่วนตัว (sqa_...) — ขอจากผู้ดูแลในเมนู QA Member แล้วใส่เป็น header "
                  "'Authorization: Bearer sqa_...' (หรือ env SPECTRA_API_KEY เมื่อรันแบบ stdio)")
@@ -101,12 +71,16 @@ _KEY_INVALID = "API Key ไม่ถูกต้อง ถูกยกเลิ�
 _PROJECT_DENIED = "ไม่พบโปรเจกต์นี้ หรือคุณไม่มีสิทธิ์เข้าถึง — ใช้ list_projects เพื่อดูโปรเจกต์ที่คุณใช้ได้"
 
 
+_MENUS = {"qa_automate": "QA Test Automation", "qa_security": "QA Security"}
+
+
 def _error(message, code):
     return json.dumps({"status": "ERROR", "code": code, "message": message}, ensure_ascii=False)
 
 
-def _authenticate(ctx):
-    """Returns (caller, error_json); exactly one is None. caller: id, key, projects (None = every project)."""
+def _authenticate(ctx, menu=None):
+    """Returns (caller, error_json); exactly one is None. caller: id, key, projects (None = every project).
+    menu: the web menu this work belongs to; the caller must have it, as on the web page."""
     from core.auth import decode_api_token, has_menu_access
     from core.project_access import project_keys_for
     key = mcp_automation._caller_key(ctx)
@@ -115,12 +89,14 @@ def _authenticate(ctx):
     payload = decode_api_token(key)
     if not payload or not payload.get("user_id"):
         return None, _error(_KEY_INVALID, "API_KEY_INVALID")
-    ok, _, code = has_menu_access(payload, required_scopes=("mcp", "api"))
+    ok, _, code = has_menu_access(payload, *([menu] if menu else []), required_scopes=("mcp", "api"))
     if not ok:
-        message = ("ต้องเปลี่ยนรหัสผ่านในหน้าเว็บ Spectra ก่อนจึงจะใช้ API Key ได้" if code == "PASSWORD_CHANGE_REQUIRED"
-                   else "API Key นี้ไม่ได้เปิดสิทธิ์ใช้งาน MCP (scope mcp)")
+        message = {
+            "PASSWORD_CHANGE_REQUIRED": "ต้องเปลี่ยนรหัสผ่านในหน้าเว็บ Spectra ก่อนจึงจะใช้ API Key ได้",
+            "MENU_FORBIDDEN": f"บัญชีนี้ไม่มีสิทธิ์เมนู {_MENUS.get(menu, menu)} — ขอสิทธิ์จากผู้ดูแลในเมนู QA Member",
+        }.get(code, "API Key นี้ไม่ได้เปิดสิทธิ์ใช้งาน MCP (scope mcp)")
         return None, _error(message, code)
-    return {"id": str(payload["user_id"]), "key": key, "projects": project_keys_for(payload)}, None
+    return {"id": str(payload["user_id"]), "user": str(payload.get("user") or payload["user_id"]), "key": key, "projects": project_keys_for(payload)}, None
 
 
 def _may_use(caller, project_id, project_code=None) -> bool:
@@ -128,9 +104,9 @@ def _may_use(caller, project_id, project_code=None) -> bool:
     return keys_allow(caller["projects"], project_id, project_code)
 
 
-def _authorize(ctx, project):
+def _authorize(ctx, project, menu=None):
     """Returns (caller, (project_id, name, code), error_json) for a tool that works on one project."""
-    caller, err = _authenticate(ctx)
+    caller, err = _authenticate(ctx, menu)
     if err:
         return None, None, err
     found = _resolve_project(project, caller["projects"])
@@ -138,22 +114,55 @@ def _authorize(ctx, project):
         return None, None, _error(_PROJECT_DENIED, "PROJECT_FORBIDDEN")
     return caller, found, None
 
+
+def _authorize_security(ctx, project=""):
+    """Returns (caller, project_id, error_json) for QA Security tools, where the project is optional
+    ("" = the result is only returned to the caller, not saved to a project)."""
+    if str(project or "").strip():
+        caller, found, err = _authorize(ctx, project, "qa_security")
+        return caller, found[0] if found else "", err
+    caller, err = _authenticate(ctx, "qa_security")
+    return caller, "", err
+
+
+def _full_access_only(caller, what):
+    """Error for data that belongs to no project, or to any of them: only for people who see every project."""
+    if caller["projects"] is None:
+        return None
+    return _error(f"{what} ใช้ได้เฉพาะผู้ที่มีสิทธิ์ทุกโปรเจกต์", "FULL_ACCESS_REQUIRED")
+
+
+def _server_file_error(ctx, caller):
+    """A path is read on the machine running this server. Over HTTP that is Spectra's server, which holds
+    every project's files; a local stdio server only reads its own user's computer."""
+    try:
+        remote = ctx is not None and ctx.request_context.request is not None
+    except Exception:
+        remote = False
+    return _full_access_only(caller, "การอ่านไฟล์บนเซิร์ฟเวอร์ Spectra") if remote else None
+
 # ==========================================
 # Tool 1: OCR & Document Extraction
 # ==========================================
 
 @mcp.tool()
-def ocr_document(source: str, lang: str = "tha+eng") -> str:
+def ocr_document(source: str, lang: str = "tha+eng", ctx: Context = None) -> str:
     """
     Extracts structured text/markdown from a document (PDF or Image) using GLM-OCR / Vision OCR.
     
     Args:
-        source: Absolute path to a local file, or a direct HTTP/HTTPS URL to the file.
+        source: A direct HTTP/HTTPS URL to the file, or an absolute path on the machine running this server
+            (on the shared Spectra server, only for users with access to every project).
         lang: Language for extraction (default 'tha+eng').
         
     Returns:
         The extracted markdown text from the document.
     """
+    caller, err = _authenticate(ctx)
+    if not err and not _is_url(source):
+        err = _server_file_error(ctx, caller)
+    if err:
+        return err
     from ocr_engine import ocr_pdf_bytes, ocr_image
     
     logger.info(f"Processing OCR request for source: {source}")
@@ -386,13 +395,16 @@ def get_project_context(project_id: str, query: str = "", ctx: Context = None) -
 # ==========================================
 
 @mcp.tool()
-def get_qa_skills(skill_id: str = None) -> str:
+def get_qa_skills(skill_id: str = None, ctx: Context = None) -> str:
     """
     Retrieves the list of active QA consulting skills, guidelines, and review standards.
     
     Args:
         skill_id: (Optional) Specific skill UUID or name to fetch detailed instructions for.
     """
+    _, err = _authenticate(ctx)
+    if err:
+        return err
     try:
         from db_ingestion import get_db_connection
         conn = get_db_connection()
@@ -470,7 +482,12 @@ def _qa_consult_context(project_id, document_content, group_name="General", doc_
         top_k=6
     )
     
+    import requirement_check
     kb_context = ""
+    try:
+        kb_context = requirement_check.baseline_context(requirement_check.load_requirements(resolved_pid, filename))
+    except Exception as req_err:
+        logger.warning(f"Failed to load the project requirements: {req_err}")
     memory_ctx = format_kb_feedback_memory_context(resolved_pid, limit=12)
     if memory_ctx:
         kb_context += memory_ctx + "\n"
@@ -665,16 +682,24 @@ def _qa_consult_impl(
         exit_criteria_eval = None
         try:
             try:
-                from routes.exit_criteria import evaluate_document_exit_criteria
+                from routes.exit_criteria import evaluate_document_exit_criteria, is_requirement_document
             except ImportError:
-                from app import evaluate_document_exit_criteria
+                from backend.routes.exit_criteria import evaluate_document_exit_criteria, is_requirement_document
             doc_type_eval = doc_type if doc_type else (group_type or 'ALL')
+            compared = None
+            if is_requirement_document(doc_type_eval, enriched_doc_content):
+                import requirement_check
+                compared = requirement_check.check_requirements(enriched_doc_content, resolved_pid, filename)
+                qa_findings = [*(qa_findings or []), *requirement_check.requirement_findings(compared)]
+                qa_report_content = f"{qa_report_content}\n\n{requirement_check.requirement_report(compared)}"
             exit_criteria_eval = evaluate_document_exit_criteria(
                 enriched_doc_content,
                 doc_type=doc_type_eval,
                 project_id=resolved_pid,
                 qa_findings=qa_findings,
-                coverage_gaps=coverage_gaps
+                coverage_gaps=coverage_gaps,
+                requirement_check=compared,
+                filename=filename
             )
         except Exception as eval_err:
             logger.warning(f"Exit criteria evaluation note: {eval_err}")
@@ -1351,7 +1376,7 @@ async def submit_exit_criteria_result(prepare_id: str, items: list, ctx: Context
         from db_ingestion import save_qa_transaction
         evaluator = _import_exit_evaluator()
         exit_eval = evaluator(scan["enriched_doc_content"], doc_type=doc_type_eval, project_id=scan["resolved_pid"],
-                              qa_findings=entry["qa_findings"], ai_items=ai_items)
+                              qa_findings=entry["qa_findings"], ai_items=ai_items, filename=entry["filename"])
         exit_eval = mark_client_evaluated(exit_eval)
         transaction_id = save_qa_transaction(
             project_id=scan["resolved_pid"], group_name=entry["group_name"], group_type=entry["group_type"],
@@ -1484,7 +1509,7 @@ def evaluate_spectra_qa(
 # ==========================================
 
 @mcp.tool()
-def send_email_report(to_email: str, subject: str, report_body: str) -> str:
+def send_email_report(to_email: str, subject: str, report_body: str, ctx: Context = None) -> str:
     """
     Sends an email report containing the final QA Consult evaluation, audit report, or summary.
     
@@ -1496,6 +1521,9 @@ def send_email_report(to_email: str, subject: str, report_body: str) -> str:
     Returns:
         A success or error message.
     """
+    caller, err = _authenticate(ctx)
+    if err:
+        return err
     try:
         import requests
         backend_base = os.environ.get("BACKEND_INTERNAL_URL") or ("http://backend:5000" if os.environ.get("DB_HOST") == "qa_agent_db" else "http://127.0.0.1:5000")
@@ -1506,7 +1534,10 @@ def send_email_report(to_email: str, subject: str, report_body: str) -> str:
             "filename": subject,
             "report": report_body
         }
-        response = requests.post(url, json=payload, headers=_get_internal_backend_headers(), timeout=15)
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {caller['key']}"}
+        response = requests.post(url, json=payload, headers=headers, timeout=15)
+        if response.status_code in (401, 403):   # refused: never send it another way
+            return _error("Spectra ไม่อนุญาตให้บัญชีนี้ส่งอีเมล", "FORBIDDEN")
         response.raise_for_status()
         res_data = response.json()
         if res_data.get('success'):
@@ -1528,7 +1559,7 @@ def send_email_report(to_email: str, subject: str, report_body: str) -> str:
 # ==========================================
 
 @mcp.tool()
-def analyze_automation_strategy(project_id: str, custom_focus: str = "") -> str:
+def analyze_automation_strategy(project_id: str, custom_focus: str = "", ctx: Context = None) -> str:
     """
     Analyzes project requirements, documents, QA Consult audit findings, and QA Analysis Diagrams
     to recommend which features should be automated (MUST_AUTOMATE), partially automated (SELECTIVE),
@@ -1538,11 +1569,12 @@ def analyze_automation_strategy(project_id: str, custom_focus: str = "") -> str:
         project_id: The UUID or Code of the project.
         custom_focus: (Optional) Specific business focus or constraints for the automation strategy.
     """
+    _, project, err = _authorize(ctx, project_id, "qa_automate")
+    if err:
+        return err
+    resolved_pid = project[0]
     try:
         from agent_playwright_automation import analyze_requirement_automation_strategy
-        resolved_pid, _, _ = _resolve_project(project_id)
-        if not resolved_pid:
-            return json.dumps({"status": "ERROR", "message": f"Project '{project_id}' not found."}, ensure_ascii=False)
         ok, res = analyze_requirement_automation_strategy(resolved_pid, custom_focus=custom_focus)
         return json.dumps({"status": "SUCCESS" if ok else "ERROR", "strategy": res}, indent=2, ensure_ascii=False)
     except Exception as e:
@@ -1561,7 +1593,7 @@ def get_project_test_cases(project_id: str, force_refresh: bool = False, ctx: Co
         force_refresh: If True, re-extracts test cases from all connected agent documents.
     """
     try:
-        _, project, err = _authorize(ctx, project_id)
+        _, project, err = _authorize(ctx, project_id, "qa_automate")
         if err:
             return err
         resolved_pid = project[0]
@@ -1580,7 +1612,8 @@ def playwright_mcp_play_website(
     username: str = "",
     password: str = "",
     play_instructions: str = "",
-    browser_type: str = "chromium"
+    browser_type: str = "chromium",
+    ctx: Context = None
 ) -> str:
     """
     Connects Playwright MCP to a live website, plays and interacts with the web application,
@@ -1595,11 +1628,14 @@ def playwright_mcp_play_website(
         play_instructions: (Optional) Specific business flow or scenario to play on the web page.
         browser_type: Browser engine ('chromium', 'firefox', 'webkit').
     """
+    _, project, err = _authorize(ctx, project_id, "qa_automate")
+    if err:
+        return err
+    resolved_pid = project[0]
     try:
         from agent_playwright_automation import playwright_mcp_interactive_play
-        resolved_pid, _, _ = _resolve_project(project_id)
         ok, res = playwright_mcp_interactive_play(
-            project_id=resolved_pid or project_id,
+            project_id=resolved_pid,
             url=url,
             username=username,
             password=password,
@@ -1617,7 +1653,8 @@ def generate_playwright_automation_script(
     project_id: str,
     mode: str = "hybrid",
     target_url: str = "",
-    web_state_file: str = ""
+    web_state_file: str = "",
+    ctx: Context = None
 ) -> str:
     """
     Generates Playwright TypeScript (.spec.ts) test scripts in Page Object Model (POM) pattern
@@ -1630,11 +1667,12 @@ def generate_playwright_automation_script(
         target_url: (Optional) Base URL for the generated test script.
         web_state_file: (Optional) Path to saved web_state JSON from playwright_mcp_play_website.
     """
+    _, project, err = _authorize(ctx, project_id, "qa_automate")
+    if err:
+        return err
+    resolved_pid = project[0]
     try:
         from agent_playwright_automation import generate_accurate_playwright_scripts
-        resolved_pid, _, _ = _resolve_project(project_id)
-        if not resolved_pid:
-            return json.dumps({"status": "ERROR", "message": f"Project '{project_id}' not found."}, ensure_ascii=False)
         ok, res = generate_accurate_playwright_scripts(
             project_id=resolved_pid,
             mode=mode,
@@ -1648,7 +1686,7 @@ def generate_playwright_automation_script(
 
 
 @mcp.tool()
-def run_and_evaluate_playwright_script(project_id: str, file_name: str) -> str:
+def run_and_evaluate_playwright_script(project_id: str, file_name: str, ctx: Context = None) -> str:
     """
     Executes a generated Playwright test script (.spec.ts) and evaluates its Business & Flow Accuracy
     against the customer's requirements, test cases, and QA Analysis Diagram.
@@ -1657,10 +1695,18 @@ def run_and_evaluate_playwright_script(project_id: str, file_name: str) -> str:
         project_id: The UUID or Code of the project.
         file_name: Relative test file path (e.g. '<project_id>/req001_business_flow.spec.ts').
     """
+    _, project, err = _authorize(ctx, project_id, "qa_automate")
+    if err:
+        return err
+    resolved_pid = project[0]
+    # The file's own project folder decides whose script it is, as in the web API
+    from routes.automation_agents import _extract_project_id_from_test_filename
+    file_pid = _extract_project_id_from_test_filename(str(file_name or "").strip())
+    if file_pid and file_pid.lower() != resolved_pid.lower():
+        return _error("ไฟล์สคริปต์นี้ไม่ได้อยู่ในโปรเจกต์ที่ระบุ", "PROJECT_FORBIDDEN")
     try:
         from agent_5_test_runner import run_playwright_test_detailed, _resolve_test_file
         from agent_playwright_automation import evaluate_automation_business_and_flow_accuracy
-        resolved_pid, _, _ = _resolve_project(project_id)
         run = run_playwright_test_detailed(file_name)
         code_str = ""
         try:
@@ -1670,7 +1716,7 @@ def run_and_evaluate_playwright_script(project_id: str, file_name: str) -> str:
         except (ValueError, OSError):
             pass
         eval_ok, eval_report = evaluate_automation_business_and_flow_accuracy(
-            project_id=resolved_pid or project_id,
+            project_id=resolved_pid,
             file_name=file_name,
             code=code_str,
             test_output=run["output"],
@@ -1762,14 +1808,30 @@ def _format_zap_guardrail_exception(err: Exception) -> str:
     return json.dumps({"status": "ERROR", "message": str(err)}, ensure_ascii=False)
 
 
+_ZAP_JOB_OWNERS = {}   # job_id -> caller id, for scans started here (forgotten when the server restarts)
+
+
+def _may_read_zap_job(caller, job_id, job) -> bool:
+    """A scan saved to a project is for people with that project; one without a project is for whoever
+    started it and people who see every project."""
+    if caller["projects"] is None:
+        return True
+    if job.get("project_id"):
+        return bool(_resolve_project(job["project_id"], caller["projects"])[0])
+    return _ZAP_JOB_OWNERS.get(job_id) == caller["id"]
+
+
 # --- TIER 1: READ-ONLY INSPECTION TOOLS (ZERO LOAD / SAFE DEFAULT) ---
 
 @mcp.tool()
-def zap_check_status() -> str:
+def zap_check_status(ctx: Context = None) -> str:
     """
     [Read-Only] Checks OWASP ZAP daemon health, version, active Target Allowlist policy,
     Concurrency Quota, and Circuit Breaker status.
     """
+    _, err = _authenticate(ctx, "qa_security")
+    if err:
+        return err
     try:
         from zap_scanner_engine import get_zap_status
         return json.dumps(get_zap_status(), indent=2, ensure_ascii=False)
@@ -1778,12 +1840,15 @@ def zap_check_status() -> str:
 
 
 @mcp.tool()
-def zap_check_security_headers(target_url: str) -> str:
+def zap_check_security_headers(target_url: str, ctx: Context = None) -> str:
     """
     [Read-Only / Passive] Performs a lightweight single-request HTTP Security Headers check
     (HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, CORS) without spidering
     or sending active payloads. Enforces Strict Target Allowlist.
     """
+    _, err = _authenticate(ctx, "qa_security")
+    if err:
+        return err
     try:
         from zap_scanner_engine import check_target_security_headers_passive
         return json.dumps(check_target_security_headers_passive(target_url), indent=2, ensure_ascii=False)
@@ -1792,11 +1857,16 @@ def zap_check_security_headers(target_url: str) -> str:
 
 
 @mcp.tool()
-def zap_get_sitemap(base_url: str = "", max_urls: int = 60) -> str:
+def zap_get_sitemap(base_url: str = "", max_urls: int = 60, ctx: Context = None) -> str:
     """
     [Read-Only] Returns a compact, capped summary of the Sites Tree and discovered URLs
     already present in OWASP ZAP (token-controlled). Enforces Strict Target Allowlist if base_url is provided.
     """
+    # ZAP keeps the sites of every project in one tree
+    caller, err = _authenticate(ctx, "qa_security")
+    err = err or _full_access_only(caller, "ข้อมูลเว็บรวมใน OWASP ZAP")
+    if err:
+        return err
     try:
         from zap_scanner_engine import get_zap_sitemap_summary
         return json.dumps(get_zap_sitemap_summary(base_url=base_url, max_urls=max_urls), indent=2, ensure_ascii=False)
@@ -1805,15 +1875,18 @@ def zap_get_sitemap(base_url: str = "", max_urls: int = 60) -> str:
 
 
 @mcp.tool()
-def zap_get_scan_status(job_id: str) -> str:
+def zap_get_scan_status(job_id: str, ctx: Context = None) -> str:
     """
     [Read-Only] Checks live progress (queued / running / completed / failed / cancelled,
     spider %, active scan %, timeout flags) of a ZAP scan job.
     """
+    caller, err = _authenticate(ctx, "qa_security")
+    if err:
+        return err
     try:
         from zap_scanner_engine import get_zap_job_status
         job = get_zap_job_status(job_id)
-        if not job:
+        if not job or not _may_read_zap_job(caller, job_id, job):
             return json.dumps({"status": "NOT_FOUND", "job_id": job_id}, ensure_ascii=False)
         compact = {k: v for k, v in job.items() if k != "result"}
         if isinstance(job.get("result"), dict):
@@ -1833,17 +1906,20 @@ def zap_get_scan_status(job_id: str) -> str:
 
 
 @mcp.tool()
-def zap_get_scan_alerts(job_id: str, min_severity: str = "Info", max_groups: int = 20) -> str:
+def zap_get_scan_alerts(job_id: str, min_severity: str = "Info", max_groups: int = 20, ctx: Context = None) -> str:
     """
     [Read-Only • Token-Controlled] Retrieves deduplicated, grouped vulnerability alerts from a
     completed OWASP ZAP scan job, returning ONLY essential fields (alert, risk, confidence, cweid,
     owasp, occurrences, sample_urls, evidence_sample, solution) to prevent LLM token overflow.
     """
+    caller, err = _authenticate(ctx, "qa_security")
+    if err:
+        return err
     try:
         from zap_scanner_engine import get_zap_job_status, summarize_zap_alerts_for_llm
 
         job = get_zap_job_status(job_id)
-        if not job:
+        if not job or not _may_read_zap_job(caller, job_id, job):
             return json.dumps({"status": "NOT_FOUND", "job_id": job_id}, ensure_ascii=False)
         if job.get("status") != "completed" or not isinstance(job.get("result"), dict):
             return json.dumps(
@@ -1891,11 +1967,15 @@ def zap_passive_baseline_scan(
     custom_headers_json: str = "",
     project_id: str = "",
     max_pages: int = 5,
+    ctx: Context = None,
 ) -> str:
     """
     [Passive-First Safe Scan] Starts a non-intrusive OWASP ZAP Baseline Scan (Spider + Passive Rules ONLY,
     no attack payloads). Enforces Strict Target Allowlist, Concurrency Limit, and Circuit Breaker.
     """
+    caller, project_id, err = _authorize_security(ctx, project_id)
+    if err:
+        return err
     try:
         from zap_scanner_engine import start_zap_scan_job
         res = start_zap_scan_job(
@@ -1908,6 +1988,7 @@ def zap_passive_baseline_scan(
             confirm_production=False,
             source="mcp",
         )
+        _ZAP_JOB_OWNERS[res.get("job_id")] = caller["id"]
         return json.dumps(res, indent=2, ensure_ascii=False)
     except Exception as e:
         return _format_zap_guardrail_exception(e)
@@ -1916,16 +1997,19 @@ def zap_passive_baseline_scan(
 # --- TIER 3: HEAVY ACTIVE SCAN (HUMAN-IN-THE-LOOP GATED) ---
 
 @mcp.tool()
-def zap_request_active_scan_approval(target_url: str, reason: str = "") -> str:
+def zap_request_active_scan_approval(target_url: str, reason: str = "", ctx: Context = None) -> str:
     """
     [Human-in-the-Loop Step 1] Requests human operator approval before running a heavy/intrusive
     OWASP ZAP Active Scan. Enforces Strict Target Allowlist first and returns an approval_id
     for the human operator to approve via POST /api/qa/security/zap/approvals/<approval_id>/approve.
     """
+    caller, err = _authenticate(ctx, "qa_security")
+    if err:
+        return err
     try:
         from zap_scanner_engine import request_hitl_active_scan_approval
         return json.dumps(
-            request_hitl_active_scan_approval(target_url=target_url, reason=reason, requested_by="mcp_agent"),
+            request_hitl_active_scan_approval(target_url=target_url, reason=reason, requested_by=caller["user"]),
             indent=2,
             ensure_ascii=False,
         )
@@ -1942,12 +2026,16 @@ def zap_start_active_scan(
     confirm_production: bool = False,
     project_id: str = "",
     max_pages: int = 5,
+    ctx: Context = None,
 ) -> str:
     """
     [Human-in-the-Loop Step 2 • Heavy Active Scan] Runs a full OWASP ZAP Active Scan ONLY when
     supplied with a valid, single-use human-approved `approval_token` bound to target_url's domain.
     Enforces Strict Allowlist + HITL Gate + Production Guardrail + Concurrency Limit + Circuit Breaker.
     """
+    caller, project_id, err = _authorize_security(ctx, project_id)
+    if err:
+        return err
     try:
         from zap_scanner_engine import start_zap_scan_job
         res = start_zap_scan_job(
@@ -1961,6 +2049,7 @@ def zap_start_active_scan(
             source="mcp",
             approval_token=str(approval_token or "").strip(),
         )
+        _ZAP_JOB_OWNERS[res.get("job_id")] = caller["id"]
         return json.dumps(res, indent=2, ensure_ascii=False)
     except Exception as e:
         return _format_zap_guardrail_exception(e)
@@ -1976,6 +2065,7 @@ def zap_start_scan(
     approval_token: str = "",
     project_id: str = "",
     max_pages: int = 5,
+    ctx: Context = None,
 ) -> str:
     """
     Unified OWASP ZAP scan wrapper (Passive-First default: mode='baseline').
@@ -1992,6 +2082,7 @@ def zap_start_scan(
             confirm_production=confirm_production,
             project_id=project_id,
             max_pages=max_pages,
+            ctx=ctx,
         )
     return zap_passive_baseline_scan(
         target_url=target_url,
@@ -1999,6 +2090,7 @@ def zap_start_scan(
         custom_headers_json=custom_headers_json,
         project_id=project_id,
         max_pages=max_pages,
+        ctx=ctx,
     )
 
 
@@ -2008,11 +2100,14 @@ def zap_start_scan(
 # ==========================================
 
 @mcp.tool()
-def security_stack_status() -> str:
+def security_stack_status(ctx: Context = None) -> str:
     """
     [Read-Only] Checks live readiness & versions of all 4 Free Starter Stack security tools
     (Gitleaks, Trivy, Nuclei, OWASP ZAP) and active MCP Guardrail policies.
     """
+    _, err = _authenticate(ctx, "qa_security")
+    if err:
+        return err
     try:
         from devsecops_starter_stack import get_starter_stack_status
         return json.dumps(get_starter_stack_status(), indent=2, ensure_ascii=False)
@@ -2026,11 +2121,17 @@ def gitleaks_scan_secrets(
     is_path: bool = False,
     project_id: str = "",
     max_groups: int = 20,
+    ctx: Context = None,
 ) -> str:
     """
     [Gitleaks • Auto-Redacted] Scans source code text or a workspace folder/file path for leaked
     secrets, API keys, and credentials. Secrets are always masked/redacted before returning to AI.
     """
+    caller, project_id, err = _authorize_security(ctx, project_id)
+    if not err and is_path:
+        err = _server_file_error(ctx, caller)
+    if err:
+        return err
     try:
         from devsecops_starter_stack import run_gitleaks_scan
         from zap_scanner_engine import summarize_zap_alerts_for_llm
@@ -2058,12 +2159,18 @@ def trivy_scan_dependencies_or_image(
     min_severity: str = "MEDIUM",
     project_id: str = "",
     max_groups: int = 20,
+    ctx: Context = None,
 ) -> str:
     """
     [Trivy SCA & Container] Scans project dependencies/Dockerfiles (scan_type='fs') or a Docker
     image reference (scan_type='image') for CVEs and misconfigurations. Returns a compact,
     token-controlled grouped summary.
     """
+    caller, project_id, err = _authorize_security(ctx, project_id)
+    if not err and str(scan_type or "fs").strip().lower() != "image":
+        err = _server_file_error(ctx, caller)
+    if err:
+        return err
     try:
         from devsecops_starter_stack import run_trivy_scan
         from zap_scanner_engine import summarize_zap_alerts_for_llm
@@ -2094,12 +2201,16 @@ def nuclei_scan_target(
     confirm_production: bool = False,
     project_id: str = "",
     max_groups: int = 20,
+    ctx: Context = None,
 ) -> str:
     """
     [Nuclei • Rate-Limited & Allowlist-Guarded] Fast CVE and misconfiguration scan for Web/API.
     Defaults to non-intrusive profile='safe_misconfig'. Profile='cve_full' requires HITL approval_token
     and obeys Strict Target Allowlist (ALLOWED_DOMAINS).
     """
+    _, project_id, err = _authorize_security(ctx, project_id)
+    if err:
+        return err
     try:
         from devsecops_starter_stack import run_nuclei_scan
         from zap_scanner_engine import summarize_zap_alerts_for_llm
@@ -2136,12 +2247,18 @@ def security_stack_unified_report(
     min_severity: str = "Info",
     max_groups: int = 25,
     export_sarif: bool = False,
+    ctx: Context = None,
 ) -> str:
     """
     [Unified 4-Tool Report & SARIF 2.1.0] Aggregates recent security scan findings across
     Gitleaks, Trivy, Nuclei, and OWASP ZAP into a single deduplicated, token-controlled executive
     summary (and optional SARIF 2.1.0 payload) for AI triage and remediation planning.
     """
+    caller, project_id, err = _authorize_security(ctx, project_id)
+    if not err and not project_id and caller["projects"] is not None:
+        err = _error("กรุณาระบุ project_id ของโปรเจกต์ที่คุณมีสิทธิ์", "PROJECT_REQUIRED")
+    if err:
+        return err
     try:
         from devsecops_starter_stack import build_unified_starter_stack_report
         report = build_unified_starter_stack_report(
@@ -2166,12 +2283,15 @@ def security_stack_unified_report(
 # ==========================================
 
 @mcp.tool()
-def get_qa_security_rules() -> str:
+def get_qa_security_rules(ctx: Context = None) -> str:
     """
     [Layer 1 • Rules & Checklist] Returns the 6 QA Security categories, deterministic audit rules
     (Data Exposure, Access Control 403, Verbose Error, Cookie Flags), Layer 3 Guardrails,
     and Exit Criteria Quality Gate definitions.
     """
+    _, err = _authenticate(ctx, "qa_security")
+    if err:
+        return err
     try:
         from qa_security_agent import load_qa_security_rules
         return json.dumps(load_qa_security_rules(), indent=2, ensure_ascii=False)
@@ -2184,12 +2304,16 @@ def audit_spec_for_security(
     spec_text: str,
     project_id: str = "",
     use_ai: bool = True,
+    ctx: Context = None,
 ) -> str:
     """
     [Layer 2 • Shift-Left Co-pilot] Analyzes SRS or Swagger/OpenAPI spec text to identify
     security hotspots (IDOR, Parameter Tampering, Role Bypass, File Upload, Sensitive Data)
     and generates Security Test Cases + Manual HITL Business Logic Checklist.
     """
+    _, project_id, err = _authorize_security(ctx, project_id)
+    if err:
+        return err
     try:
         from qa_security_agent import audit_spec_for_security as _audit_spec
         res = _audit_spec(spec_text=spec_text, project_id=project_id, use_ai=bool(use_ai))
@@ -2205,6 +2329,7 @@ def run_auth_matrix_test(
     base_url: str = "",
     logout_check_token: str = "",
     project_id: str = "",
+    ctx: Context = None,
 ) -> str:
     """
     [Layer 2 • Semi-Auto Access Control Matrix] Tests Staging/UAT endpoints across multiple test
@@ -2218,6 +2343,9 @@ def run_auth_matrix_test(
         base_url: Staging/UAT base URL (Production domains are strictly blocked).
         logout_check_token: Optional revoked token to verify post-logout invalidation.
     """
+    _, project_id, err = _authorize_security(ctx, project_id)
+    if err:
+        return err
     try:
         from qa_security_agent import run_auth_matrix_test as _run_matrix
         endpoints = json.loads(endpoints_json) if isinstance(endpoints_json, str) else endpoints_json
@@ -2239,6 +2367,7 @@ def run_auth_matrix_test(
 def inspect_zap_traffic(
     target_url: str,
     project_id: str = "",
+    ctx: Context = None,
 ) -> str:
     """
     [Layer 2 • Auto-Audit ZAP Traffic] Pulls passive alerts and captured HTTP traffic from
@@ -2246,6 +2375,11 @@ def inspect_zap_traffic(
     Exposure (Rule 1), Cookie Flags (Rule 4), and Verbose Errors (Rule 3). Falls back to
     passive HTTP header audit if ZAP is offline. Enforces Strict Target Allowlist.
     """
+    # ZAP keeps the traffic of every project together, so target_url does not say whose it is
+    caller, project_id, err = _authorize_security(ctx, project_id)
+    err = err or _full_access_only(caller, "ข้อมูล Traffic รวมใน OWASP ZAP")
+    if err:
+        return err
     try:
         from qa_security_agent import inspect_zap_traffic as _inspect_zap
         res = _inspect_zap(target_url=target_url, project_id=project_id, source="mcp")
@@ -2259,12 +2393,16 @@ def generate_security_report(
     findings_json: str,
     target_label: str = "Spectra QA Unified Security Audit",
     include_manual_checklist: bool = True,
+    ctx: Context = None,
 ) -> str:
     """
     [Layer 2 & 3 • Quality Gate Report] Deduplicates findings from ZAP, Auth Matrix, and Spec Audit,
     maps them to OWASP Top 10, evaluates Exit Criteria (FAIL_BLOCKER / WARNING / PASS), and returns
     Markdown + JSON + SARIF 2.1.0 + Manual HITL Business Logic Checklist.
     """
+    _, err = _authenticate(ctx, "qa_security")
+    if err:
+        return err
     try:
         from qa_security_agent import generate_security_report as _gen_report
         findings = json.loads(findings_json) if isinstance(findings_json, str) else findings_json

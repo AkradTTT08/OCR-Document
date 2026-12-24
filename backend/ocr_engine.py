@@ -4,6 +4,7 @@ OCR Engine - แปลง PDF เป็นข้อความภาษาไ�
 """
 import os
 import io
+import threading
 import time
 import base64
 import logging
@@ -309,6 +310,10 @@ def _build_ocr_generate_config(model_name: str, max_output_tokens: int = 8192, s
     return types.GenerateContentConfig(**kwargs)
 
 
+# PDFium is not thread-safe: two threads inside it make it fail on good files, or crash the process
+PDFIUM_LOCK = threading.RLock()
+
+
 def _slice_pdf_pages_bytes(pdf_bytes: bytes, zero_based_indices: list[int]) -> bytes | None:
     """
     Slice specific 0-based pages from a PDF byte stream into a compact standalone PDF in memory
@@ -318,22 +323,23 @@ def _slice_pdf_pages_bytes(pdf_bytes: bytes, zero_based_indices: list[int]) -> b
         return None
     try:
         import pypdfium2 as pdfium
-        src = pdfium.PdfDocument(pdf_bytes)
-        try:
-            total = len(src)
-            valid_indices = [i for i in zero_based_indices if 0 <= i < total]
-            if not valid_indices:
-                return None
-            sub = pdfium.PdfDocument.new()
+        with PDFIUM_LOCK:
+            src = pdfium.PdfDocument(pdf_bytes)
             try:
-                sub.import_pages(src, pages=valid_indices)
-                buf = io.BytesIO()
-                sub.save(buf)
-                return buf.getvalue()
+                total = len(src)
+                valid_indices = [i for i in zero_based_indices if 0 <= i < total]
+                if not valid_indices:
+                    return None
+                sub = pdfium.PdfDocument.new()
+                try:
+                    sub.import_pages(src, pages=valid_indices)
+                    buf = io.BytesIO()
+                    sub.save(buf)
+                    return buf.getvalue()
+                finally:
+                    sub.close()
             finally:
-                sub.close()
-        finally:
-            src.close()
+                src.close()
     except Exception as slice_err:
         logger.warning(f"Could not slice PDF pages {zero_based_indices}: {slice_err}")
         return None
@@ -614,6 +620,17 @@ def ocr_pdf_file(pdf_path: str, dpi: int = 150, lang: str = 'tha+eng', progress_
     return results
 
 
+# Thai fonts such as TH Sarabun keep shifted copies of vowels and tone marks at U+F700-F71A, and a PDF made
+# from Word names those copies: "ข้อ" is stored as "ข" U+F70B "อ".
+_THAI_SHIFTED_GLYPHS = {
+    0xF700 + i: ch for i, ch in enumerate(
+        "\u0e10\u0e34\u0e35\u0e36\u0e37\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e0d"
+        "\u0e31\u0e4d\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e38\u0e39\u0e3a")
+}
+# PDFium's sign for a hyphen at the end of a line: "FR-USR-" + "01"
+_THAI_SHIFTED_GLYPHS[0xFFFE] = "-"
+
+
 def _normalize_thai_pdf_text(text: str) -> str:
     """
     ทำความสะอาดและเรียงลำดับสระ/วรรณยุกต์ภาษาไทยที่มักเพี้ยนจากการดึง Embedded Text ใน PDF
@@ -622,7 +639,8 @@ def _normalize_thai_pdf_text(text: str) -> str:
     """
     if not text:
         return ""
-    out = text.replace("\u0e4d\u0e32", "\u0e33")
+    out = text.translate(_THAI_SHIFTED_GLYPHS)
+    out = re.sub("\u0e4d([\u0e48-\u0e4c]?)\u0e32", "\\1\u0e33", out)
     # ลบช่องว่างหลุดระหว่างพยัญชนะไทยกับสระบน/ล่าง/วรรณยุกต์ เช่น 'รห ัส' -> 'รหัส', 'ข ้อมูล' -> 'ข้อมูล'
     out = re.sub(r"([\u0e01-\u0e2e])[ \t]+([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])", r"\1\2", out)
     # สลับวรรณยุกต์ที่ไปเกาะหลังสระอา เช่น 'คา้' -> 'ค้า', 'หนา้' -> 'หน้า', 'กา้' -> 'ก้า'
@@ -688,6 +706,11 @@ def _count_thai_pdf_glitches(text: str) -> int:
     # 5) สระหน้า (เ แ โ ใ ไ) ตามด้วยเว้นวรรคแล้วค่อยตามด้วยพยัญชนะ เช่น 'ใ นไฟล์'
     glitches += len(re.findall(r"[\u0e40-\u0e44][ \t]+[\u0e01-\u0e2e]", text))
     return glitches
+
+
+def _thai_split_score(text: str) -> tuple[int, int]:
+    """How broken the Thai of an extraction is: (misplaced vowels, spaces inside Thai text). Lower is better."""
+    return _count_thai_pdf_glitches(text), len(re.findall(r"(?<=[\u0e01-\u0e5b]) (?=[\u0e01-\u0e5b])", text))
 
 
 def _is_native_pdf_text_usable(text: str) -> bool:
@@ -1039,79 +1062,83 @@ def ocr_pdf_bytes(
         try:
             import pypdfium2 as pdfium
 
-            pdf_doc = pdfium.PdfDocument(pdf_bytes)
-            total_pages = len(pdf_doc)
-            pdftotext_pages = _extract_pages_with_pdftotext(pdf_bytes)
-            results_by_page = {}
-            page_boxes_map = {}
-            vision_queue = []  # (page_num, pil_image, saved_image, native_hint)
-            completed_count = 0
-            render_scale = max(1.0, float(dpi) / 72.0)
+            with PDFIUM_LOCK:
+                pdf_doc = pdfium.PdfDocument(pdf_bytes)
+                total_pages = len(pdf_doc)
+                pdftotext_pages = _extract_pages_with_pdftotext(pdf_bytes)
+                results_by_page = {}
+                page_boxes_map = {}
+                vision_queue = []  # (page_num, pil_image, saved_image, native_hint)
+                completed_count = 0
+                render_scale = max(1.0, float(dpi) / 72.0)
 
-            for i in range(total_pages):
-                page_num = i + 1
-                page_start = time.time()
-                page = pdf_doc[i]
-                native_text = ""
-                pdfium_raw_text = ""
-                page_line_boxes = []
-                # ดึง Bounding Box ของบรรทัดข้อความจริงจาก PDFium สำหรับวาดไฮไลต์บนภาพหน้าเอกสาร
-                try:
-                    textpage = page.get_textpage()
+                for i in range(total_pages):
+                    page_num = i + 1
+                    page_start = time.time()
+                    page = pdf_doc[i]
+                    native_text = ""
+                    pdfium_raw_text = ""
+                    page_line_boxes = []
+                    # ดึง Bounding Box ของบรรทัดข้อความจริงจาก PDFium สำหรับวาดไฮไลต์บนภาพหน้าเอกสาร
                     try:
-                        pdfium_raw_text = _normalize_thai_pdf_text((textpage.get_text_range() or "").strip())
-                        if save_images_dir:
-                            page_line_boxes = _extract_pdfium_line_boxes(page, textpage)
-                    finally:
-                        textpage.close()
-                except Exception as tp_err:
-                    logger.debug(f"pypdfium2 text extract failed on page {page_num}: {tp_err}")
+                        textpage = page.get_textpage()
+                        try:
+                            pdfium_raw_text = _normalize_thai_pdf_text((textpage.get_text_range() or "").strip())
+                            if save_images_dir:
+                                page_line_boxes = _extract_pdfium_line_boxes(page, textpage)
+                        finally:
+                            textpage.close()
+                    except Exception as tp_err:
+                        logger.debug(f"pypdfium2 text extract failed on page {page_num}: {tp_err}")
 
-                # ลองใช้ pdftotext ก่อนถ้ามีและจำนวนหน้าตรงกัน (บางไฟล์เรียงสระไทยดีกว่า PDFium)
-                if pdftotext_pages and len(pdftotext_pages) == total_pages:
-                    cand_pt = _normalize_thai_pdf_text((pdftotext_pages[i] or "").strip())
-                    if _is_native_pdf_text_usable(cand_pt):
-                        native_text = cand_pt
-                if not native_text:
-                    native_text = pdfium_raw_text
+                    # ลองใช้ pdftotext ก่อนถ้ามีและจำนวนหน้าตรงกัน (บางไฟล์เรียงสระไทยดีกว่า PDFium)
+                    if pdftotext_pages and len(pdftotext_pages) == total_pages:
+                        cand_pt = _normalize_thai_pdf_text((pdftotext_pages[i] or "").strip())
+                        # pdftotext may split words ("ผู้ขาย" -> "ผขู้ าย"), which the AI then reports as typing errors
+                    if _is_native_pdf_text_usable(cand_pt) and not (
+                            _is_native_pdf_text_usable(pdfium_raw_text)
+                            and _thai_split_score(pdfium_raw_text) < _thai_split_score(cand_pt)):
+                            native_text = cand_pt
+                    if not native_text:
+                        native_text = pdfium_raw_text
 
-                if page_line_boxes:
-                    page_boxes_map[str(page_num)] = page_line_boxes
+                    if page_line_boxes:
+                        page_boxes_map[str(page_num)] = page_line_boxes
 
-                usable_native = _is_native_pdf_text_usable(native_text)
-                pil_img = None
-                saved_image = False
-                if save_images_dir or not usable_native:
-                    try:
-                        # สำหรับหน้าที่มี native text ใช้ scale 1.5 เพื่อสร้าง preview เร็ว; หน้าสแกนใช้ render_scale เต็ม
-                        scale_to_use = min(render_scale, 1.5) if usable_native else render_scale
-                        bitmap = page.render(scale=scale_to_use)
-                        pil_img = bitmap.to_pil()
-                        saved_image = _save_preview(pil_img, page_num)
-                    except Exception as ren_err:
-                        logger.warning(f"pypdfium2 render failed on page {page_num}: {ren_err}")
-                page.close()
+                    usable_native = _is_native_pdf_text_usable(native_text)
+                    pil_img = None
+                    saved_image = False
+                    if save_images_dir or not usable_native:
+                        try:
+                            # สำหรับหน้าที่มี native text ใช้ scale 1.5 เพื่อสร้าง preview เร็ว; หน้าสแกนใช้ render_scale เต็ม
+                            scale_to_use = min(render_scale, 1.5) if usable_native else render_scale
+                            bitmap = page.render(scale=scale_to_use)
+                            pil_img = bitmap.to_pil()
+                            saved_image = _save_preview(pil_img, page_num)
+                        except Exception as ren_err:
+                            logger.warning(f"pypdfium2 render failed on page {page_num}: {ren_err}")
+                    page.close()
 
-                if usable_native:
-                    cleaned_text = _apply_it_keyword_correction(native_text)
-                    results_by_page[page_num] = {
-                        'page_number': page_num,
-                        'text': cleaned_text,
-                        'native_text': cleaned_text,
-                        'words': [],
-                        'line_boxes': page_line_boxes,
-                        'total_pages': total_pages,
-                        'has_image': saved_image,
-                        'extraction_mode': 'native_pdf',
-                        'time_taken': round(time.time() - page_start, 2)
-                    }
-                    completed_count += 1
-                    if progress_callback:
-                        progress_callback(completed_count, total_pages, "extracting_native", time.time() - start_time)
-                else:
-                    vision_queue.append((page_num, pil_img, saved_image, native_text, page_line_boxes))
+                    if usable_native:
+                        cleaned_text = _apply_it_keyword_correction(native_text)
+                        results_by_page[page_num] = {
+                            'page_number': page_num,
+                            'text': cleaned_text,
+                            'native_text': cleaned_text,
+                            'words': [],
+                            'line_boxes': page_line_boxes,
+                            'total_pages': total_pages,
+                            'has_image': saved_image,
+                            'extraction_mode': 'native_pdf',
+                            'time_taken': round(time.time() - page_start, 2)
+                        }
+                        completed_count += 1
+                        if progress_callback:
+                            progress_callback(completed_count, total_pages, "extracting_native", time.time() - start_time)
+                    else:
+                        vision_queue.append((page_num, pil_img, saved_image, native_text, page_line_boxes))
 
-            pdf_doc.close()
+                pdf_doc.close()
 
             if save_images_dir and page_boxes_map:
                 try:
