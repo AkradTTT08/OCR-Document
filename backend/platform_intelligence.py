@@ -397,7 +397,7 @@ def build_traceability_matrix(project_id: str) -> Dict[str, Any]:
                         asset = re.search(r"\.(js|css|svg|png|jpe?g|ico|woff2?|xml|txt|map)$", path)
                         sec_findings.append({
                             "label": f"[{f.get('severity')}] {f.get('title')}",
-                            "title_words": _words(f.get("title")),
+                            "title_words": _words(f"{f.get('title')} {f.get('title_en') or ''}"),
                             "path_words": set() if asset else _words(path),
                         })
         except Exception as e:

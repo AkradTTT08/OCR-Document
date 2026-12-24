@@ -109,6 +109,22 @@ except ImportError:
             pass
         return builder.root
 
+from security_thai import thai_scan
+from web_page_crawler import (
+    SAMPLES_PER_PATTERN,
+    PageBrowser,
+    PageOpener,
+    PageQueue,
+    has_buttons,
+    has_password_field,
+    is_home_url,
+    is_login_url,
+    needs_browser,
+    page_links,
+    script_routes,
+    sitemap_pages,
+)
+
 logger = logging.getLogger(__name__)
 
 AVAILABLE_SECURITY_STANDARDS = [
@@ -223,7 +239,8 @@ def save_security_scan_record(
     standard: str,
     result_payload: Dict[str, Any],
 ) -> Optional[str]:
-    """Persists a completed security scan into qa_security_scans."""
+    """Persists a completed security scan into qa_security_scans, after putting its findings into Thai (changes result_payload)."""
+    thai_scan(result_payload, ai=True)
     init_security_scans_table()
     try:
         from db_ingestion import get_db_connection
@@ -335,7 +352,7 @@ def get_security_scan_history(
         items = []
         for r in rows:
             summary_obj = r[9] if isinstance(r[9], dict) else {}
-            items.append(withhold_score(
+            items.append(withhold_score(thai_scan(
                 {
                     "id": str(r[0]),
                     "project_id": r[1],
@@ -354,7 +371,7 @@ def get_security_scan_history(
                     "report": r[11] or "",
                     "created_at": r[12].isoformat() if r[12] else None,
                 }
-            ))
+            )))
         return items
     except Exception as e:
         logger.warning(f"Error fetching security scan history: {e}")
@@ -411,6 +428,7 @@ def get_current_security_scans(project_id: str) -> List[Dict[str, Any]]:
             "grade": r[5], "vulnerabilities_found": r[6], "scan_meta": r[7] if isinstance(r[7], dict) else {},
             "findings": r[8] if isinstance(r[8], list) else [], "created_at": r[9].isoformat() if r[9] else None,
         }
+        thai_scan(scan)
         *base, profile, standards = (scan_target_key(r[2]), *scan_kind(scan))
         # An unfinished scan is only a sign that something is missing: it does not replace an older result
         incomplete = bool(incomplete_reasons(withhold_score(scan)))
@@ -775,93 +793,57 @@ SECRET_PATTERNS = [
 ]
 
 
-def _try_headless_spa_capture(
-    target_url: str,
-    extra_headers: Dict[str, str],
-    timeout_ms: int = 12000,
-) -> Dict[str, Any]:
-    """
-    Uses Playwright Headless Chromium to render SPAs (React/Vue/Svelte/Next.js/Angular),
-    capturing post-hydration DOM, runtime XHR/Fetch API calls, browser cookies, and storage keys.
-    Gracefully returns {'rendered': False} if Playwright browser binary is unavailable.
-    """
-    capture: Dict[str, Any] = {
-        "rendered": False,
-        "html": "",
-        "xhr_urls": [],
-        "console_errors": [],
-        "cookies": [],
-        "local_storage_keys": [],
-        "framework_detected": "",
-    }
-    try:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            context = browser.new_context(
-                ignore_https_errors=True,
-                extra_http_headers={k: v for k, v in extra_headers.items() if k.lower() != "host"},
-            )
-            page = context.new_page()
-            xhr_set = set()
+MAX_CRAWL_SECONDS = 220  # browsers give up on a request after 300 seconds
+MAX_SCRIPTS = 1500
+NEEDS_LOGIN = "ต้องเข้าสู่ระบบหรือไม่มีสิทธิ์"
+SENT_HOME = "เว็บส่งกลับหน้าแรก น่าจะต้องเข้าสู่ระบบก่อน"
 
-            def _on_request(req):
-                if req.resource_type in ("xhr", "fetch") or "/api/" in req.url or "/graphql" in req.url:
-                    xhr_set.add(f"{req.method} {req.url}")
 
-            def _on_console(msg):
-                if msg.type == "error":
-                    capture["console_errors"].append(msg.text[:250])
-
-            page.on("request", _on_request)
-            page.on("console", _on_console)
-
-            page.goto(target_url, wait_until="load", timeout=timeout_ms)
-            try:
-                page.wait_for_load_state("networkidle", timeout=timeout_ms)
-            except Exception:
-                pass  # a page that keeps polling is never idle: use what it has shown
-            capture["html"] = page.content()
-            capture["cookies"] = context.cookies()
-            capture["xhr_urls"] = sorted(list(xhr_set))[:40]
-
-            try:
-                storage_info = page.evaluate("""() => {
-                    const lsKeys = Object.keys(window.localStorage || {});
-                    const ssKeys = Object.keys(window.sessionStorage || {});
-                    let fw = '';
-                    if (window.__NEXT_DATA__) fw = 'Next.js';
-                    else if (window.__NUXT__) fw = 'Nuxt / Vue';
-                    else if (document.querySelector('[data-reactroot], #__next, #root')) fw = 'React / SPA';
-                    else if (document.querySelector('#app, [data-v-]')) fw = 'Vue / Vite SPA';
-                    else if (document.querySelector('[class*="svelte-"]')) fw = 'Svelte SPA';
-                    return { lsKeys, ssKeys, fw };
-                }""")
-                capture["local_storage_keys"] = (storage_info.get("lsKeys") or []) + (storage_info.get("ssKeys") or [])
-                capture["framework_detected"] = storage_info.get("fw") or ""
-            except Exception:
-                pass
-
-            capture["rendered"] = True
-            context.close()
-            browser.close()
-    except Exception as e:
-        logger.info(f"Headless SPA capture skipped/fallback to HTTP parser: {e}")
-    return capture
+def coverage_report(c: Dict[str, Any]) -> str:
+    """The report section that says which pages the scan did and did not check."""
+    lines = ["", "", "## หน้าที่ตรวจ (Scan Coverage)", f"- ตรวจแล้ว **{c['checked']} หน้า**" + (" (เฉพาะหน้าแรก)" if c["first_page_only"] else "")]
+    if c["waiting"]:
+        lines.append(f"- พบแล้วแต่ยังไม่ได้ตรวจอย่างน้อย {c['waiting']} หน้า")
+    if c["sampled_out"]:
+        lines.append(f"- ข้ามหน้ารูปแบบซ้ำที่ต่างกันแค่รหัสข้อมูล {c['sampled_out']} หน้า (สุ่มตรวจแบบละไม่เกิน {SAMPLES_PER_PATTERN} หน้า)")
+    if c["skipped_risky"]:
+        lines.append(f"- ไม่เปิด {len(c['skipped_risky'])} ลิงก์ที่อาจออกจากระบบหรือเปลี่ยนข้อมูล เช่น `{c['skipped_risky'][0]}`")
+    lines += [f"- ตรวจไม่ได้: `{p['url']}` ({p['reason']})" for p in c["not_checked"][:20]]
+    return "\n".join(lines)
 
 
 def scan_web_application(
     target_url: str,
     standard: str = "OWASP Top 10 (2021)",
     scan_profile: str = "full_web",  # 'quick' | 'full_web' | 'spa_headless'
-    max_pages: int = 5,
+    max_pages: int = 300,
     auth_config: Optional[Dict[str, Any]] = None,
     use_ai: bool = False,
 ) -> Dict[str, Any]:
     """
     Universal Web Application Security Scanner (DAST).
     Works across traditional SSR sites, SPAs, local dev servers, and authenticated staging/production portals.
+    Every profile but 'quick' follows the site's own links and checks each page, up to max_pages. Pages that it could not
+    check make the result incomplete.
     """
+    openers: List[Any] = []
+    try:
+        return _scan_web_pages(target_url, standard, scan_profile, max_pages, auth_config, use_ai, openers)
+    finally:
+        for opener in openers:
+            opener.close()
+
+
+def _scan_web_pages(
+    target_url: str,
+    standard: str,
+    scan_profile: str,
+    max_pages: int,
+    auth_config: Optional[Dict[str, Any]],
+    use_ai: bool,
+    openers: List[Any],
+) -> Dict[str, Any]:
+    """scan_web_application, which closes the browsers put in openers."""
     t0 = time.time()
     raw_url = (target_url or "").strip()
     if not raw_url:
@@ -882,6 +864,11 @@ def scan_web_application(
     discovered_apis: List[str] = []
     discovered_forms: List[Dict[str, Any]] = []
     scripts_analyzed: List[str] = []
+    finding_places: Dict[Any, List[str]] = {}
+    script_urls: Dict[str, bool] = {}  # address -> already read
+    external_scripts_seen = set()
+    std_key = (standard or "").upper()
+    crawls = scan_profile in ("full_web", "spa_headless")
 
     def add_finding(
         severity: str,
@@ -894,7 +881,14 @@ def scan_web_application(
         target: str = raw_url,
         evidence: str = "",
         code_snippet: str = "",
+        key: Any = None,
     ):
+        # The same problem on many pages is one finding that lists its pages, so that it lowers the score once
+        places = finding_places.setdefault((cwe, key or (title, evidence)), [])
+        if target not in places:
+            places.append(target)
+        if len(places) > 1 or any(f["places"] is places for f in findings):
+            return
         findings.append(
             {
                 "id": f"SEC-{len(findings) + 1:03d}",
@@ -908,6 +902,7 @@ def scan_web_application(
                 "evidence": evidence,
                 "remediation": remediation,
                 "code_snippet": code_snippet,
+                "places": places,
             }
         )
 
@@ -957,22 +952,31 @@ def scan_web_application(
     if resp.status_code >= 400:
         unchecked.append(f"เว็บตอบ HTTP {resp.status_code} จึงยังไม่ได้ตรวจหน้าเว็บจริง")
 
-    # --- 2. Optional Headless Chromium SPA Render (for React/Vue/Svelte/Next.js) ---
-    spa_info = {"rendered": False, "framework_detected": ""}
-    if scan_profile == "spa_headless" or (
-        "<div id=\"app\"></div>" in html_body
-        or "<div id=\"root\"></div>" in html_body
-        or "__NEXT_DATA__" in html_body
-    ):
-        if scan_profile in ("spa_headless", "full_web"):
-            spa_info = _try_headless_spa_capture(final_url, extra_headers)
-            if spa_info.get("rendered") and spa_info.get("html"):
-                html_body = spa_info["html"]
-                for xurl in spa_info.get("xhr_urls") or []:
-                    if xurl not in discovered_apis:
-                        discovered_apis.append(xurl)
-            if not spa_info.get("rendered"):
-                unchecked.append("เปิดหน้าเว็บด้วยเบราว์เซอร์จำลองไม่สำเร็จ จึงตรวจได้เฉพาะ HTML เริ่มต้น")
+    # --- 2. Headless Chromium render (for React/Vue/Svelte/Next.js) ---
+    spa_info: Dict[str, Any] = {"rendered": False, "framework_detected": ""}
+    basic = auth_config if isinstance(auth_config, dict) and str(auth_config.get("type") or "").lower().strip() == "basic" else None
+
+    def open_browser(url: str) -> PageBrowser:
+        return PageBrowser(url, extra_headers, (str(basic.get("username") or ""), str(basic.get("password") or "")) if basic else None)
+
+    browser = open_browser(final_url)
+    openers.append(browser)
+    use_browser = scan_profile == "spa_headless" or (scan_profile == "full_web" and needs_browser(html_body))
+
+    def note_browser_calls(info: Dict[str, Any]):
+        for call in info.get("xhr_urls") or []:
+            if call not in discovered_apis and len(discovered_apis) < 100:
+                discovered_apis.append(call)
+        for src in info.get("scripts") or []:
+            script_urls.setdefault(src, False)
+
+    if use_browser:
+        spa_info = browser.open(final_url)
+        if spa_info.get("rendered") and spa_info.get("html"):
+            html_body = spa_info["html"]
+            note_browser_calls(spa_info)
+        else:
+            unchecked.append("เปิดหน้าเว็บด้วยเบราว์เซอร์จำลองไม่สำเร็จ จึงตรวจได้เฉพาะ HTML เริ่มต้น")
 
     # --- 3. Transport & TLS / HTTPS Checks ---
     if final_parsed.scheme != "https":
@@ -1020,200 +1024,470 @@ def scan_web_application(
             {
                 "header": "HTTPS / TLS Encryption",
                 "status": "pass",
-                "value": "HTTPS Enabled (Valid TLS)",
+                "value": "ใช้ HTTPS และใบรับรองถูกต้อง",
                 "recommendation": "เข้ารหัสการเชื่อมต่อด้วย HTTPS เรียบร้อยแล้ว",
             }
         )
 
-    # --- 4. HTTP Security Headers Audit ---
-    # 4.1 CSP
-    csp = headers_lower.get("content-security-policy", "")
-    if not csp:
-        header_checks.append(
-            {
-                "header": "Content-Security-Policy (CSP)",
-                "status": "fail",
-                "value": "ไม่พบ Header นี้",
-                "recommendation": "กำหนด Content-Security-Policy เพื่อจำกัดแหล่งที่มาของ Script และป้องกัน XSS",
-            }
-        )
-        add_finding(
-            severity="Medium",
-            category="Security Headers",
-            owasp="A05:2021 Security Misconfiguration",
-            cwe="CWE-693",
-            title="ไม่พบการกำหนด Content-Security-Policy (CSP) Header",
-            description="การไม่ระบุ Content-Security-Policy ทำให้เบราว์เซอร์อนุญาตให้รัน Inline Script หรือโหลด Script จากโดเมนภายนอกได้หากเกิดช่องโหว่ XSS",
-            remediation="เพิ่ม HTTP Response Header `Content-Security-Policy: default-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'`",
-            target=final_url,
-            evidence="Missing response header: Content-Security-Policy",
-        )
-    elif "'unsafe-inline'" in csp or "'unsafe-eval'" in csp or " *" in csp:
-        header_checks.append(
-            {
-                "header": "Content-Security-Policy (CSP)",
-                "status": "warn",
-                "value": csp[:120],
-                "recommendation": "หลีกเลี่ยงการใช้ 'unsafe-inline', 'unsafe-eval' หรือ Wildcard (*) ใน CSP",
-            }
-        )
-        add_finding(
-            severity="Low",
-            category="Security Headers",
-            owasp="A05:2021 Security Misconfiguration",
-            cwe="CWE-693",
-            title="นโยบาย Content-Security-Policy (CSP) อนุญาต 'unsafe-inline' หรือ 'unsafe-eval'",
-            description="พบการตั้งค่า CSP ที่ยังมีคำสั่ง `'unsafe-inline'` หรือ `'unsafe-eval'` ซึ่งลดทอนประสิทธิภาพในการป้องกัน Cross-Site Scripting (XSS)",
-            remediation="เปลี่ยนไปใช้ CSP Nonce หรือ Hash สำหรับ Inline Script และนำ `'unsafe-eval'` ออก",
-            target=final_url,
-            evidence=csp[:200],
-        )
-    else:
-        header_checks.append(
-            {
-                "header": "Content-Security-Policy (CSP)",
-                "status": "pass",
-                "value": csp[:120],
-                "recommendation": "ตั้งค่า CSP อย่างรัดกุมแล้ว",
-            }
-        )
+    def audit_page(final_url: str, headers_lower: Dict[str, str], raw_set_cookies: List[str], html_body: str,
+                   header_checks: List[Dict[str, Any]], framework: str):
+        """Everything that is checked on each page. header_checks receives the table of header results."""
+        final_parsed = urlparse(final_url)
 
-    # 4.2 HSTS
-    hsts = headers_lower.get("strict-transport-security", "")
-    if final_parsed.scheme == "https":
-        if not hsts:
+        # --- 4. HTTP Security Headers Audit ---
+        # 4.1 CSP
+        csp = headers_lower.get("content-security-policy", "")
+        if not csp:
             header_checks.append(
                 {
-                    "header": "Strict-Transport-Security (HSTS)",
-                    "status": "warn",
+                    "header": "Content-Security-Policy (CSP)",
+                    "status": "fail",
                     "value": "ไม่พบ Header นี้",
-                    "recommendation": "เพิ่ม Strict-Transport-Security: max-age=31536000; includeSubDomains",
+                    "recommendation": "กำหนด Content-Security-Policy เพื่อจำกัดแหล่งที่มาของ Script และป้องกัน XSS",
+                }
+            )
+            add_finding(
+                severity="Medium",
+                category="Security Headers",
+                owasp="A05:2021 Security Misconfiguration",
+                cwe="CWE-693",
+                title="ไม่พบการกำหนด Content-Security-Policy (CSP) Header",
+                description="การไม่ระบุ Content-Security-Policy ทำให้เบราว์เซอร์อนุญาตให้รัน Inline Script หรือโหลด Script จากโดเมนภายนอกได้หากเกิดช่องโหว่ XSS",
+                remediation="เพิ่ม HTTP Response Header `Content-Security-Policy: default-src 'self'; object-src 'none'; frame-ancestors 'self'; base-uri 'self'`",
+                target=final_url,
+                evidence="Missing response header: Content-Security-Policy",
+            )
+        elif "'unsafe-inline'" in csp or "'unsafe-eval'" in csp or " *" in csp:
+            header_checks.append(
+                {
+                    "header": "Content-Security-Policy (CSP)",
+                    "status": "warn",
+                    "value": csp[:120],
+                    "recommendation": "หลีกเลี่ยงการใช้ 'unsafe-inline', 'unsafe-eval' หรือ Wildcard (*) ใน CSP",
                 }
             )
             add_finding(
                 severity="Low",
                 category="Security Headers",
                 owasp="A05:2021 Security Misconfiguration",
-                cwe="CWE-319",
-                title="ไม่พบ Strict-Transport-Security (HSTS) Header บน HTTPS",
-                description="เว็บไซต์ใช้ HTTPS แต่ไม่ได้ส่ง HSTS Header ทำให้ผู้ใช้ที่เข้าผ่านลิงก์ HTTP ครั้งแรกยังเสี่ยงต่อ SSL Stripping",
-                remediation="ตั้งค่า Header `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`",
+                cwe="CWE-693",
+                title="นโยบาย Content-Security-Policy (CSP) อนุญาต 'unsafe-inline' หรือ 'unsafe-eval'",
+                description="พบการตั้งค่า CSP ที่ยังมีคำสั่ง `'unsafe-inline'` หรือ `'unsafe-eval'` ซึ่งลดทอนประสิทธิภาพในการป้องกัน Cross-Site Scripting (XSS)",
+                remediation="เปลี่ยนไปใช้ CSP Nonce หรือ Hash สำหรับ Inline Script และนำ `'unsafe-eval'` ออก",
                 target=final_url,
-                evidence="Missing response header: Strict-Transport-Security",
+                evidence=csp[:200],
+                key=("csp", re.sub(r"'nonce-[^']*'", "", csp)),
             )
         else:
             header_checks.append(
                 {
-                    "header": "Strict-Transport-Security (HSTS)",
+                    "header": "Content-Security-Policy (CSP)",
                     "status": "pass",
-                    "value": hsts[:100],
-                    "recommendation": "เปิดใช้งาน HSTS เรียบร้อยแล้ว",
+                    "value": csp[:120],
+                    "recommendation": "ตั้งค่า CSP อย่างรัดกุมแล้ว",
                 }
             )
 
-    # 4.3 Clickjacking (X-Frame-Options / frame-ancestors)
-    xfo = headers_lower.get("x-frame-options", "")
-    has_frame_ancestors = "frame-ancestors" in csp.lower()
-    if not xfo and not has_frame_ancestors:
+        # 4.2 HSTS
+        hsts = headers_lower.get("strict-transport-security", "")
+        if final_parsed.scheme == "https":
+            if not hsts:
+                header_checks.append(
+                    {
+                        "header": "Strict-Transport-Security (HSTS)",
+                        "status": "warn",
+                        "value": "ไม่พบ Header นี้",
+                        "recommendation": "เพิ่ม Strict-Transport-Security: max-age=31536000; includeSubDomains",
+                    }
+                )
+                add_finding(
+                    severity="Low",
+                    category="Security Headers",
+                    owasp="A05:2021 Security Misconfiguration",
+                    cwe="CWE-319",
+                    title="ไม่พบ Strict-Transport-Security (HSTS) Header บน HTTPS",
+                    description="เว็บไซต์ใช้ HTTPS แต่ไม่ได้ส่ง HSTS Header ทำให้ผู้ใช้ที่เข้าผ่านลิงก์ HTTP ครั้งแรกยังเสี่ยงต่อ SSL Stripping",
+                    remediation="ตั้งค่า Header `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`",
+                    target=final_url,
+                    evidence="Missing response header: Strict-Transport-Security",
+                )
+            else:
+                header_checks.append(
+                    {
+                        "header": "Strict-Transport-Security (HSTS)",
+                        "status": "pass",
+                        "value": hsts[:100],
+                        "recommendation": "เปิดใช้งาน HSTS เรียบร้อยแล้ว",
+                    }
+                )
+
+        # 4.3 Clickjacking (X-Frame-Options / frame-ancestors)
+        xfo = headers_lower.get("x-frame-options", "")
+        has_frame_ancestors = "frame-ancestors" in csp.lower()
+        if not xfo and not has_frame_ancestors:
+            header_checks.append(
+                {
+                    "header": "X-Frame-Options / frame-ancestors",
+                    "status": "fail",
+                    "value": "ไม่พบการป้องกัน Clickjacking",
+                    "recommendation": "กำหนด X-Frame-Options: DENY หรือ SAMEORIGIN",
+                }
+            )
+            add_finding(
+                severity="Medium",
+                category="Security Headers",
+                owasp="A05:2021 Security Misconfiguration",
+                cwe="CWE-1021",
+                title="ขาดการป้องกัน Clickjacking (ไม่พบ X-Frame-Options หรือ CSP frame-ancestors)",
+                description="หน้าเว็บสามารถถูกนำไปฝังใน `<iframe>` บนเว็บไซต์ของผู้โจมตีเพื่อหลอกให้ผู้ใช้คลิกทำรายการโดยไม่รู้ตัว (Clickjacking)",
+                remediation="เพิ่ม Header `X-Frame-Options: SAMEORIGIN` (หรือ `DENY`) และกำหนด `frame-ancestors 'self'` ใน CSP",
+                target=final_url,
+                evidence="Missing X-Frame-Options and CSP frame-ancestors",
+            )
+        else:
+            header_checks.append(
+                {
+                    "header": "X-Frame-Options / frame-ancestors",
+                    "status": "pass",
+                    "value": xfo or "CSP frame-ancestors",
+                    "recommendation": "มีการป้องกันการฝัง Iframe (Clickjacking) แล้ว",
+                }
+            )
+
+        # 4.4 X-Content-Type-Options
+        xcto = headers_lower.get("x-content-type-options", "")
+        if xcto.lower() != "nosniff":
+            header_checks.append(
+                {
+                    "header": "X-Content-Type-Options",
+                    "status": "warn",
+                    "value": xcto or "ไม่พบ Header นี้",
+                    "recommendation": "ตั้งค่า X-Content-Type-Options: nosniff",
+                }
+            )
+            add_finding(
+                severity="Low",
+                category="Security Headers",
+                owasp="A05:2021 Security Misconfiguration",
+                cwe="CWE-16",
+                title="ไม่พบ Header X-Content-Type-Options: nosniff",
+                description="เบราว์เซอร์อาจพยายามเดาประเภทไฟล์เอง (MIME-Sniffing) ซึ่งอาจนำไปสู่การรันโค้ดจากไฟล์ที่อัปโหลด",
+                remediation="เพิ่ม HTTP Response Header `X-Content-Type-Options: nosniff`",
+                target=final_url,
+                evidence="Missing X-Content-Type-Options: nosniff",
+            )
+        else:
+            header_checks.append(
+                {
+                    "header": "X-Content-Type-Options",
+                    "status": "pass",
+                    "value": "nosniff",
+                    "recommendation": "ป้องกัน MIME-Sniffing เรียบร้อยแล้ว",
+                }
+            )
+
+        # 4.5 Referrer-Policy & Permissions-Policy
+        ref_pol = headers_lower.get("referrer-policy", "")
+        perm_pol = headers_lower.get("permissions-policy", "")
         header_checks.append(
             {
-                "header": "X-Frame-Options / frame-ancestors",
-                "status": "fail",
-                "value": "ไม่พบการป้องกัน Clickjacking",
-                "recommendation": "กำหนด X-Frame-Options: DENY หรือ SAMEORIGIN",
+                "header": "Referrer-Policy",
+                "status": "pass" if ref_pol else "warn",
+                "value": ref_pol or "ไม่พบ Header นี้",
+                "recommendation": "แนะนำ strict-origin-when-cross-origin หรือ no-referrer",
             }
         )
-        add_finding(
-            severity="Medium",
-            category="Security Headers",
-            owasp="A05:2021 Security Misconfiguration",
-            cwe="CWE-1021",
-            title="ขาดการป้องกัน Clickjacking (ไม่พบ X-Frame-Options หรือ CSP frame-ancestors)",
-            description="หน้าเว็บสามารถถูกนำไปฝังใน `<iframe>` บนเว็บไซต์ของผู้โจมตีเพื่อหลอกให้ผู้ใช้คลิกทำรายการโดยไม่รู้ตัว (Clickjacking)",
-            remediation="เพิ่ม Header `X-Frame-Options: SAMEORIGIN` (หรือ `DENY`) และกำหนด `frame-ancestors 'self'` ใน CSP",
-            target=final_url,
-            evidence="Missing X-Frame-Options and CSP frame-ancestors",
-        )
-    else:
         header_checks.append(
             {
-                "header": "X-Frame-Options / frame-ancestors",
-                "status": "pass",
-                "value": xfo or "CSP frame-ancestors",
-                "recommendation": "มีการป้องกันการฝัง Iframe (Clickjacking) แล้ว",
+                "header": "Permissions-Policy",
+                "status": "pass" if perm_pol else "warn",
+                "value": (perm_pol[:90] if perm_pol else "ไม่พบ Header นี้"),
+                "recommendation": "แนะนำจำกัดสิทธิ์ Browser API เช่น camera=(), microphone=(), geolocation=()",
             }
         )
 
-    # 4.4 X-Content-Type-Options
-    xcto = headers_lower.get("x-content-type-options", "")
-    if xcto.lower() != "nosniff":
-        header_checks.append(
-            {
-                "header": "X-Content-Type-Options",
-                "status": "warn",
-                "value": xcto or "ไม่พบ Header นี้",
-                "recommendation": "ตั้งค่า X-Content-Type-Options: nosniff",
-            }
-        )
-        add_finding(
-            severity="Low",
-            category="Security Headers",
-            owasp="A05:2021 Security Misconfiguration",
-            cwe="CWE-16",
-            title="ไม่พบ Header X-Content-Type-Options: nosniff",
-            description="เบราว์เซอร์อาจพยายามเดาประเภทไฟล์เอง (MIME-Sniffing) ซึ่งอาจนำไปสู่การรันโค้ดจากไฟล์ที่อัปโหลด",
-            remediation="เพิ่ม HTTP Response Header `X-Content-Type-Options: nosniff`",
-            target=final_url,
-            evidence="Missing X-Content-Type-Options: nosniff",
-        )
-    else:
-        header_checks.append(
-            {
-                "header": "X-Content-Type-Options",
-                "status": "pass",
-                "value": "nosniff",
-                "recommendation": "ป้องกัน MIME-Sniffing เรียบร้อยแล้ว",
-            }
-        )
+        # 4.6 Server Version / Technology Fingerprint Disclosure
+        leaked_tech = []
+        for h_name in ("server", "x-powered-by", "x-aspnet-version", "x-aspnetmvc-version", "x-generator"):
+            val = headers_lower.get(h_name, "")
+            if val and re.search(r"\d+\.\d+", val):
+                leaked_tech.append(f"{h_name}: {val}")
+        if leaked_tech:
+            add_finding(
+                severity="Low",
+                category="Information Disclosure",
+                owasp="A05:2021 Security Misconfiguration",
+                cwe="CWE-200",
+                title="เซิร์ฟเวอร์เปิดเผยหมายเลขเวอร์ชันของซอฟต์แวร์ใน HTTP Headers",
+                description="การเปิดเผยชื่อและหมายเลขเวอร์ชันของ Web Server หรือ Framework ช่วยให้ผู้โจมตีค้นหา CVE ที่จำเพาะเจาะจงกับเวอร์ชันนั้นได้ง่ายขึ้น",
+                remediation="ปิดการแสดงเลขเวอร์ชันใน Web Server (เช่น `server_tokens off;` ใน Nginx หรือ `app.disable('x-powered-by')` ใน Express)",
+                target=final_url,
+                evidence="; ".join(leaked_tech),
+            )
 
-    # 4.5 Referrer-Policy & Permissions-Policy
-    ref_pol = headers_lower.get("referrer-policy", "")
-    perm_pol = headers_lower.get("permissions-policy", "")
-    header_checks.append(
-        {
-            "header": "Referrer-Policy",
-            "status": "pass" if ref_pol else "warn",
-            "value": ref_pol or "ไม่พบ Header นี้",
-            "recommendation": "แนะนำ strict-origin-when-cross-origin หรือ no-referrer",
-        }
-    )
-    header_checks.append(
-        {
-            "header": "Permissions-Policy",
-            "status": "pass" if perm_pol else "warn",
-            "value": (perm_pol[:90] if perm_pol else "ไม่พบ Header นี้"),
-            "recommendation": "แนะนำจำกัดสิทธิ์ Browser API เช่น camera=(), microphone=(), geolocation=()",
-        }
-    )
+        # --- 6. Cookie & Session Security Audit ---
+        for sc in raw_set_cookies:
+            if not sc:
+                continue
+            cookie_name = sc.split("=", 1)[0].strip()
+            sc_lower = sc.lower()
+            missing_flags = []
+            if "httponly" not in sc_lower:
+                missing_flags.append("HttpOnly")
+            if final_parsed.scheme == "https" and "secure" not in sc_lower:
+                missing_flags.append("Secure")
+            if "samesite" not in sc_lower:
+                missing_flags.append("SameSite")
 
-    # 4.6 Server Version / Technology Fingerprint Disclosure
-    leaked_tech = []
-    for h_name in ("server", "x-powered-by", "x-aspnet-version", "x-aspnetmvc-version", "x-generator"):
-        val = headers_lower.get(h_name, "")
-        if val and re.search(r"\d+\.\d+", val):
-            leaked_tech.append(f"{h_name}: {val}")
-    if leaked_tech:
-        add_finding(
-            severity="Low",
-            category="Information Disclosure",
-            owasp="A05:2021 Security Misconfiguration",
-            cwe="CWE-200",
-            title="เซิร์ฟเวอร์เปิดเผยหมายเลขเวอร์ชันของซอฟต์แวร์ใน HTTP Headers",
-            description="การเปิดเผยชื่อและหมายเลขเวอร์ชันของ Web Server หรือ Framework ช่วยให้ผู้โจมตีค้นหา CVE ที่จำเพาะเจาะจงกับเวอร์ชันนั้นได้ง่ายขึ้น",
-            remediation="ปิดการแสดงเลขเวอร์ชันใน Web Server (เช่น `server_tokens off;` ใน Nginx หรือ `app.disable('x-powered-by')` ใน Express)",
-            target=final_url,
-            evidence="; ".join(leaked_tech),
-        )
+            if missing_flags:
+                is_session_like = any(k in cookie_name.lower() for k in ("sess", "token", "jwt", "auth", "sid", "user"))
+                add_finding(
+                    severity="Medium" if is_session_like else "Low",
+                    category="Cookie & Session Security",
+                    owasp="A07:2021 Identification and Authentication Failures",
+                    cwe="CWE-614",
+                    title=f"คุกกี้ `{cookie_name}` ขาดคุณสมบัติความปลอดภัย ({', '.join(missing_flags)})",
+                    description=f"คุกกี้ `{cookie_name}` ถูกตั้งค่าโดยไม่มีแฟล็ก {', '.join(missing_flags)} ทำให้เสี่ยงต่อการถูกอ่านด้วย JavaScript (XSS) หรือถูกส่งผ่านช่องทางที่ไม่ปลอดภัย",
+                    remediation=f"ตั้งค่าคุกกี้โดยระบุ `HttpOnly; Secure; SameSite=Lax` (หรือ `Strict` สำหรับ Session Cookie)",
+                    target=final_url,
+                    evidence=sc[:180],
+                    key=("cookie", cookie_name, tuple(missing_flags)),
+                )
+
+        # --- 7. DOM, Forms, Mixed Content, SRI & Client-Side JS Bundle Audit ---
+        soup = BeautifulSoup(html_body, "html.parser")
+
+        # 7.1 Mixed Content on HTTPS page
+        if final_parsed.scheme == "https":
+            mixed_resources = []
+            for tag, attr in (("script", "src"), ("iframe", "src"), ("link", "href"), ("img", "src")):
+                for el in soup.find_all(tag):
+                    val = (el.get(attr) or "").strip()
+                    if val.startswith("http://"):
+                        mixed_resources.append(f"<{tag} {attr}=\"{val}\">")
+            if mixed_resources:
+                add_finding(
+                    severity="Medium",
+                    category="Transport Security",
+                    owasp="A02:2021 Cryptographic Failures",
+                    cwe="CWE-311",
+                    title="ตรวจพบ Mixed Content (โหลดทรัพยากรผ่าน HTTP บนหน้าเว็บ HTTPS)",
+                    description="หน้าเว็บ HTTPS มีการเรียกโหลด Script, Iframe หรือทรัพยากรผ่าน `http://` ซึ่งอาจถูกบล็อกโดยเบราว์เซอร์หรือถูกดัดแปลงระหว่างทาง",
+                    remediation="เปลี่ยน URL ของทรัพยากรทั้งหมดให้เป็น `https://`",
+                    target=final_url,
+                    evidence=", ".join(mixed_resources[:3]),
+                )
+
+        # 7.2 External Scripts without Subresource Integrity (SRI)
+        external_no_sri = []
+        for s_tag in soup.find_all("script"):
+            src = (s_tag.get("src") or "").strip()
+            if not src:
+                continue
+            full_src = urljoin(final_url, src)
+            src_parsed = urlparse(full_src)
+            if src_parsed.netloc and src_parsed.netloc != final_parsed.netloc:
+                if not s_tag.get("integrity") and full_src not in external_scripts_seen:
+                    external_scripts_seen.add(full_src)
+                    external_no_sri.append(full_src)
+            elif src_parsed.netloc == final_parsed.netloc:
+                script_urls.setdefault(full_src, False)
+        for l_tag in soup.find_all("link", rel="modulepreload", href=True):
+            full_src = urljoin(final_url, l_tag["href"].strip())
+            if urlparse(full_src).netloc == final_parsed.netloc:
+                script_urls.setdefault(full_src, False)
+
+        if external_no_sri:
+            add_finding(
+                severity="Low",
+                category="Supply Chain & Client Integrity",
+                owasp="A08:2021 Software and Data Integrity Failures",
+                cwe="CWE-829",
+                title=f"โหลด JavaScript จากภายนอก ({len(external_no_sri)} ไฟล์) โดยไม่ระบุ Subresource Integrity (SRI)",
+                description="การโหลดสคริปต์จาก CDN หรือโดเมนภายนอกโดยไม่มีแอตทริบิวต์ `integrity` ทำให้หาก CDN ถูกเจาะ ผู้โจมตีจะสามารถรันโค้ดอันตรายบนเว็บได้ทันที",
+                remediation="เพิ่ม `integrity=\"sha384-...\" crossorigin=\"anonymous\"` ให้กับ `<script>` ที่โหลดจาก CDN ภายนอก",
+                target=final_url,
+                evidence=external_no_sri[0],
+            )
+
+        # 7.3 Forms Security (Insecure HTTP action, missing CSRF on POST, password autocomplete)
+        for idx, form in enumerate(soup.find_all("form"), 1):
+            action = (form.get("action") or "").strip()
+            method = (form.get("method") or "GET").upper().strip()
+            full_action = urljoin(final_url, action) if action else final_url
+            inputs = form.find_all(["input", "textarea", "select"])
+            input_names = [(inp.get("name") or inp.get("id") or "").lower() for inp in inputs]
+            has_password = any((inp.get("type") or "").lower() == "password" for inp in inputs)
+            has_csrf = any(any(k in nm for k in ("csrf", "xsrf", "token", "_token", "authenticity")) for nm in input_names)
+
+            discovered_forms.append(
+                {
+                    "page": final_url,
+                    "action": full_action,
+                    "method": method,
+                    "inputs_count": len(inputs),
+                    "has_password": has_password,
+                    "has_csrf_field": has_csrf,
+                }
+            )
+
+            if full_action.startswith("http://") and final_parsed.scheme == "https":
+                add_finding(
+                    severity="High",
+                    category="Form & Authentication Security",
+                    owasp="A02:2021 Cryptographic Failures",
+                    cwe="CWE-319",
+                    title="พบฟอร์มที่ส่งข้อมูลไปยังปลายทาง HTTP ที่ไม่เข้ารหัส",
+                    description="ฟอร์มบนหน้า HTTPS มีการตั้งค่า `action` ส่งข้อมูลออกไปที่ `http://` ทำให้ข้อมูลที่ผู้ใช้กรอกถูกส่งแบบไม่เข้ารหัส",
+                    remediation="แก้ไข `action` ของ `<form>` ให้ชี้ไปยัง `https://` เสมอ",
+                    target=final_url,
+                    evidence=f"<form method=\"{method}\" action=\"{full_action}\">",
+                )
+
+            if has_password and method == "GET":
+                add_finding(
+                    severity="Critical",
+                    category="Form & Authentication Security",
+                    owasp="A07:2021 Identification and Authentication Failures",
+                    cwe="CWE-598",
+                    title="ฟอร์มรหัสผ่านใช้ HTTP GET ทำให้รหัสผ่านหลุดไปอยู่ใน URL Query String",
+                    description="พบช่องกรอกรหัสผ่าน (`type=\"password\"`) อยู่ใน `<form method=\"GET\">` ซึ่งจะทำให้รหัสผ่านปรากฏใน URL, Browser History และ Server Access Logs",
+                    remediation="เปลี่ยน `<form method=\"POST\">` สำหรับฟอร์มเข้าสู่ระบบหรือฟอร์มที่มีข้อมูลสำคัญทั้งหมด",
+                    target=final_url,
+                    evidence=f"Form #{idx} action={full_action} method=GET with password input",
+                    key=("password-get", action or tuple(input_names)),
+                )
+
+            if method == "POST" and not has_csrf and not framework:
+                add_finding(
+                    severity="Low",
+                    category="CSRF Protection",
+                    owasp="A01:2021 Broken Access Control",
+                    cwe="CWE-352",
+                    title="พบฟอร์ม POST ที่ไม่มีฟิลด์ Anti-CSRF Token ใน HTML",
+                    description="ฟอร์มแบบ `<form method=\"POST\">` ไม่มีฟิลด์ซ่อนสำหรับตรวจสอบ CSRF Token ซึ่งอาจเสี่ยงต่อ Cross-Site Request Forgery หากใช้ Cookie-based Session",
+                    remediation="เพิ่ม Anti-CSRF Token ในฟอร์ม หรือใช้ `SameSite=Strict/Lax` คู่กับการส่ง Custom Headerผ่าน Fetch/XHR",
+                    target=final_url,
+                    evidence=f"<form method=\"POST\" action=\"{full_action}\">",
+                    key=("csrf", action or tuple(input_names)),
+                )
+
+        if "ASVS" in std_key:
+            # OWASP ASVS 4.0.3 (Level 2) Specific Checks
+            cc_val = headers_lower.get("cache-control", "")
+            if "no-store" not in cc_val.lower():
+                header_checks.append(
+                    {
+                        "header": "Cache-Control (ASVS V8.3.4)",
+                        "status": "warn",
+                        "value": cc_val or "ไม่พบ Header นี้",
+                        "recommendation": "กำหนด Cache-Control: no-store, max-age=0 สำหรับหน้าเว็บหรือ API ที่มีข้อมูลผู้ใช้",
+                    }
+                )
+                add_finding(
+                    severity="Low",
+                    category="ASVS V8 Data Protection",
+                    owasp="ASVS V8.3.4 / V14.4.7",
+                    cwe="CWE-525",
+                    title="ไม่ได้กำหนด Cache-Control: no-store ตามเกณฑ์ OWASP ASVS 4.0.3",
+                    description="การไม่ระบุ `Cache-Control: no-store` อาจทำให้เบราว์เซอร์หรือ Shared Proxy บันทึกหน้าเว็บที่มีข้อมูลสำคัญไว้ใน Local Cache",
+                    remediation="ตั้งค่า Header `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`",
+                    target=final_url,
+                    evidence=f"Cache-Control: {cc_val or 'Missing'}",
+                )
+            else:
+                header_checks.append(
+                    {
+                        "header": "Cache-Control (ASVS V8.3.4)",
+                        "status": "pass",
+                        "value": cc_val,
+                        "recommendation": "ป้องกันการแคชข้อมูลสำคัญตามเกณฑ์ ASVS แล้ว",
+                    }
+                )
+
+            coop_val = headers_lower.get("cross-origin-opener-policy", "")
+            corp_val = headers_lower.get("cross-origin-resource-policy", "")
+            if not coop_val or not corp_val:
+                header_checks.append(
+                    {
+                        "header": "COOP / CORP Isolation (ASVS V14.4)",
+                        "status": "warn",
+                        "value": f"COOP: {coop_val or 'Missing'}, CORP: {corp_val or 'Missing'}",
+                        "recommendation": "กำหนด Cross-Origin-Opener-Policy: same-origin และ Cross-Origin-Resource-Policy: same-origin",
+                    }
+                )
+                add_finding(
+                    severity="Low",
+                    category="ASVS V14 Configuration",
+                    owasp="ASVS V14.4.5 / V14.4.6",
+                    cwe="CWE-693",
+                    title="ขาด Cross-Origin Isolation Headers (COOP / CORP) ตามเกณฑ์เชิงลึก ASVS 4.0.3",
+                    description="ไม่พบ `Cross-Origin-Opener-Policy` หรือ `Cross-Origin-Resource-Policy` ซึ่งช่วยป้องกันการโจมตีระดับโปรเซสของเบราว์เซอร์ (Spectre / Cross-Window Leaks)",
+                    remediation="เพิ่ม Header `Cross-Origin-Opener-Policy: same-origin` และ `Cross-Origin-Resource-Policy: same-origin`",
+                    target=final_url,
+                    evidence=f"COOP={coop_val or 'none'}, CORP={corp_val or 'none'}",
+                )
+
+            unsafe_blank_links = []
+            for a_el in soup.find_all("a", target="_blank"):
+                rel_val = " ".join(a_el.get("rel") or []) if isinstance(a_el.get("rel"), list) else str(a_el.get("rel") or "")
+                if "noopener" not in rel_val.lower() and "noreferrer" not in rel_val.lower():
+                    unsafe_blank_links.append(a_el.get("href") or "target=_blank")
+            if unsafe_blank_links:
+                add_finding(
+                    severity="Low",
+                    category="ASVS V14 Client Integrity",
+                    owasp="ASVS V14.2.2",
+                    cwe="CWE-1022",
+                    title=f"พบลิงก์ `target=\"_blank\"` ({len(unsafe_blank_links)} จุด) ที่ไม่ระบุ `rel=\"noopener\"` (Reverse Tabnabbing)",
+                    description="การเปิดแท็บใหม่ด้วย `target=\"_blank\"` โดยไม่มี `rel=\"noopener noreferrer\"` อาจทำให้หน้าเว็บปลายทางเข้าถึง `window.opener` ได้บนเบราว์เซอร์รุ่นเก่า",
+                    remediation="เพิ่ม `rel=\"noopener noreferrer\"` ให้กับลิงก์ที่เปิดแท็บใหม่ทั้งหมด",
+                    target=final_url,
+                    evidence=str(unsafe_blank_links[0])[:160],
+                    key="blank-target",
+                )
+
+        if "CWE" in std_key:
+            # CWE Top 25 Specific Web & DOM Checks
+            unrestricted_file_inputs = []
+            for f_inp in soup.find_all("input", {"type": "file"}):
+                if not (f_inp.get("accept") or "").strip():
+                    unrestricted_file_inputs.append(f_inp.get("name") or f_inp.get("id") or "<input type='file'>")
+            if unrestricted_file_inputs:
+                add_finding(
+                    severity="Medium",
+                    category="File Upload Validation",
+                    owasp="CWE Top 25 (#10 CWE-434)",
+                    cwe="CWE-434",
+                    title="พบช่องอัปโหลดไฟล์ `<input type=\"file\">` ที่ไม่จำกัดนามสกุลไฟล์ (`accept` attribute)",
+                    description="ฟอร์มอัปโหลดไฟล์ไม่ได้กำหนดแอตทริบิวต์ `accept` เพื่อจำกัดประเภทไฟล์ฝั่ง Client และต้องตรวจสอบ Magic Bytes / Whitelist นามสกุลไฟล์ที่ฝั่ง Server เพื่อป้องกันการอัปโหลด Web Shell",
+                    remediation="กำหนด `accept=\".pdf,.png,.jpg\"` ที่ฝั่ง Frontend และตรวจสอบ MIME Type + นามสกุลไฟล์ด้วย Whitelist ที่ฝั่ง Backend เสมอ",
+                    target=final_url,
+                    evidence=f"Unrestricted file input: {', '.join(unrestricted_file_inputs[:3])}",
+                )
+
+            ssrf_or_traversal_params = []
+            for qk, _ in parse_qsl(final_parsed.query, keep_blank_values=True):
+                if any(p in qk.lower() for p in ("file", "path", "doc", "template", "dir", "folder")):
+                    ssrf_or_traversal_params.append(("CWE-22 Path Traversal", "CWE-22", qk))
+                elif any(p in qk.lower() for p in ("url", "uri", "webhook", "callback", "proxy", "fetch", "target")):
+                    ssrf_or_traversal_params.append(("CWE-918 SSRF", "CWE-918", qk))
+            for cat_lbl, cwe_code, param_nm in ssrf_or_traversal_params:
+                add_finding(
+                    severity="Medium",
+                    category=cat_lbl,
+                    owasp=f"CWE Top 25 ({cwe_code})",
+                    cwe=cwe_code,
+                    title=f"พบพารามิเตอร์ `{param_nm}` ที่เป็นจุดรับค่าไฟล์หรือ URL ({cat_lbl} Attack Surface)",
+                    description=f"พารามิเตอร์ `{param_nm}` บน URL มีลักษณะใช้ระบุตำแหน่งไฟล์หรือ URL ปลายทาง ซึ่งติดอันดับ CWE Top 25 ที่ต้องมีการกรอง Path Traversal (`../`) และ SSRF Internal IP",
+                    remediation="ห้ามนำค่าจากพารามิเตอร์ไปเปิดไฟล์หรือยิง HTTP Request โดยตรง ให้ใช้ ID อ้างอิงจากฐานข้อมูล หรือตรวจสอบด้วย Whitelist อย่างเข้มงวด",
+                    target=final_url,
+                    evidence=f"Query parameter: ?{param_nm}=...",
+                )
+
+    entry_url = spa_info.get("url") or final_url
+    raw_set_cookies = resp.raw.headers.getlist("Set-Cookie") if hasattr(getattr(resp.raw, "headers", None), "getlist") else []
+    audit_page(entry_url, headers_lower, raw_set_cookies, html_body, header_checks, spa_info.get("framework_detected") or "")
 
     # --- 5. CORS Misconfiguration Probe ---
     try:
@@ -1260,193 +1534,22 @@ def scan_web_application(
                 {
                     "header": "CORS Policy",
                     "status": "pass",
-                    "value": acao or "Restricted (Same-Origin)",
+                    "value": acao or "จำกัดเฉพาะเว็บเดียวกัน (Same-Origin)",
                     "recommendation": "ไม่พบการเปิด CORS แบบไม่ปลอดภัย",
                 }
             )
     except Exception:
         pass
 
-    # --- 6. Cookie & Session Security Audit ---
-    raw_set_cookies = []
-    if hasattr(resp.raw, "headers") and hasattr(resp.raw.headers, "getlist"):
-        raw_set_cookies = resp.raw.headers.getlist("Set-Cookie")
-    elif resp.headers.get("Set-Cookie"):
-        raw_set_cookies = [resp.headers.get("Set-Cookie")]
-
-    for sc in raw_set_cookies:
-        if not sc:
-            continue
-        cookie_name = sc.split("=", 1)[0].strip()
-        sc_lower = sc.lower()
-        missing_flags = []
-        if "httponly" not in sc_lower:
-            missing_flags.append("HttpOnly")
-        if final_parsed.scheme == "https" and "secure" not in sc_lower:
-            missing_flags.append("Secure")
-        if "samesite" not in sc_lower:
-            missing_flags.append("SameSite")
-
-        if missing_flags:
-            is_session_like = any(k in cookie_name.lower() for k in ("sess", "token", "jwt", "auth", "sid", "user"))
-            add_finding(
-                severity="Medium" if is_session_like else "Low",
-                category="Cookie & Session Security",
-                owasp="A07:2021 Identification and Authentication Failures",
-                cwe="CWE-614",
-                title=f"คุกกี้ `{cookie_name}` ขาดคุณสมบัติความปลอดภัย ({', '.join(missing_flags)})",
-                description=f"คุกกี้ `{cookie_name}` ถูกตั้งค่าโดยไม่มีแฟล็ก {', '.join(missing_flags)} ทำให้เสี่ยงต่อการถูกอ่านด้วย JavaScript (XSS) หรือถูกส่งผ่านช่องทางที่ไม่ปลอดภัย",
-                remediation=f"ตั้งค่าคุกกี้โดยระบุ `HttpOnly; Secure; SameSite=Lax` (หรือ `Strict` สำหรับ Session Cookie)",
-                target=final_url,
-                evidence=sc[:180],
-            )
-
-    # --- 7. DOM, Forms, Mixed Content, SRI & Client-Side JS Bundle Audit ---
-    soup = BeautifulSoup(html_body, "html.parser")
-
-    # 7.1 Mixed Content on HTTPS page
-    if final_parsed.scheme == "https":
-        mixed_resources = []
-        for tag, attr in (("script", "src"), ("iframe", "src"), ("link", "href"), ("img", "src")):
-            for el in soup.find_all(tag):
-                val = (el.get(attr) or "").strip()
-                if val.startswith("http://"):
-                    mixed_resources.append(f"<{tag} {attr}=\"{val}\">")
-        if mixed_resources:
-            add_finding(
-                severity="Medium",
-                category="Transport Security",
-                owasp="A02:2021 Cryptographic Failures",
-                cwe="CWE-311",
-                title="ตรวจพบ Mixed Content (โหลดทรัพยากรผ่าน HTTP บนหน้าเว็บ HTTPS)",
-                description="หน้าเว็บ HTTPS มีการเรียกโหลด Script, Iframe หรือทรัพยากรผ่าน `http://` ซึ่งอาจถูกบล็อกโดยเบราว์เซอร์หรือถูกดัดแปลงระหว่างทาง",
-                remediation="เปลี่ยน URL ของทรัพยากรทั้งหมดให้เป็น `https://`",
-                target=final_url,
-                evidence=", ".join(mixed_resources[:3]),
-            )
-
-    # 7.2 External Scripts without Subresource Integrity (SRI)
-    external_no_sri = []
-    script_urls_to_fetch = []
-    for s_tag in soup.find_all("script"):
-        src = (s_tag.get("src") or "").strip()
-        if not src:
-            continue
-        full_src = urljoin(final_url, src)
-        src_parsed = urlparse(full_src)
-        if src_parsed.netloc and src_parsed.netloc != final_parsed.netloc:
-            if not s_tag.get("integrity"):
-                external_no_sri.append(full_src)
-        elif src_parsed.netloc == final_parsed.netloc and len(script_urls_to_fetch) < 6:
-            script_urls_to_fetch.append(full_src)
-
-    if external_no_sri:
-        add_finding(
-            severity="Low",
-            category="Supply Chain & Client Integrity",
-            owasp="A08:2021 Software and Data Integrity Failures",
-            cwe="CWE-829",
-            title=f"โหลด JavaScript จากภายนอก ({len(external_no_sri)} ไฟล์) โดยไม่ระบุ Subresource Integrity (SRI)",
-            description="การโหลดสคริปต์จาก CDN หรือโดเมนภายนอกโดยไม่มีแอตทริบิวต์ `integrity` ทำให้หาก CDN ถูกเจาะ ผู้โจมตีจะสามารถรันโค้ดอันตรายบนเว็บได้ทันที",
-            remediation="เพิ่ม `integrity=\"sha384-...\" crossorigin=\"anonymous\"` ให้กับ `<script>` ที่โหลดจาก CDN ภายนอก",
-            target=final_url,
-            evidence=external_no_sri[0],
-        )
-
-    # 7.3 Forms Security (Insecure HTTP action, missing CSRF on POST, password autocomplete)
-    for idx, form in enumerate(soup.find_all("form"), 1):
-        action = (form.get("action") or "").strip()
-        method = (form.get("method") or "GET").upper().strip()
-        full_action = urljoin(final_url, action) if action else final_url
-        inputs = form.find_all(["input", "textarea", "select"])
-        input_names = [(inp.get("name") or inp.get("id") or "").lower() for inp in inputs]
-        has_password = any((inp.get("type") or "").lower() == "password" for inp in inputs)
-        has_csrf = any(any(k in nm for k in ("csrf", "xsrf", "token", "_token", "authenticity")) for nm in input_names)
-
-        discovered_forms.append(
-            {
-                "action": full_action,
-                "method": method,
-                "inputs_count": len(inputs),
-                "has_password": has_password,
-                "has_csrf_field": has_csrf,
-            }
-        )
-
-        if full_action.startswith("http://") and final_parsed.scheme == "https":
-            add_finding(
-                severity="High",
-                category="Form & Authentication Security",
-                owasp="A02:2021 Cryptographic Failures",
-                cwe="CWE-319",
-                title="พบฟอร์มที่ส่งข้อมูลไปยังปลายทาง HTTP ที่ไม่เข้ารหัส",
-                description="ฟอร์มบนหน้า HTTPS มีการตั้งค่า `action` ส่งข้อมูลออกไปที่ `http://` ทำให้ข้อมูลที่ผู้ใช้กรอกถูกส่งแบบไม่เข้ารหัส",
-                remediation="แก้ไข `action` ของ `<form>` ให้ชี้ไปยัง `https://` เสมอ",
-                target=final_url,
-                evidence=f"<form method=\"{method}\" action=\"{full_action}\">",
-            )
-
-        if has_password and method == "GET":
-            add_finding(
-                severity="Critical",
-                category="Form & Authentication Security",
-                owasp="A07:2021 Identification and Authentication Failures",
-                cwe="CWE-598",
-                title="ฟอร์มรหัสผ่านใช้ HTTP GET ทำให้รหัสผ่านหลุดไปอยู่ใน URL Query String",
-                description="พบช่องกรอกรหัสผ่าน (`type=\"password\"`) อยู่ใน `<form method=\"GET\">` ซึ่งจะทำให้รหัสผ่านปรากฏใน URL, Browser History และ Server Access Logs",
-                remediation="เปลี่ยน `<form method=\"POST\">` สำหรับฟอร์มเข้าสู่ระบบหรือฟอร์มที่มีข้อมูลสำคัญทั้งหมด",
-                target=final_url,
-                evidence=f"Form #{idx} action={full_action} method=GET with password input",
-            )
-
-        if method == "POST" and not has_csrf and not spa_info.get("framework_detected"):
-            add_finding(
-                severity="Low",
-                category="CSRF Protection",
-                owasp="A01:2021 Broken Access Control",
-                cwe="CWE-352",
-                title="พบฟอร์ม POST ที่ไม่มีฟิลด์ Anti-CSRF Token ใน HTML",
-                description="ฟอร์มแบบ `<form method=\"POST\">` ไม่มีฟิลด์ซ่อนสำหรับตรวจสอบ CSRF Token ซึ่งอาจเสี่ยงต่อ Cross-Site Request Forgery หากใช้ Cookie-based Session",
-                remediation="เพิ่ม Anti-CSRF Token ในฟอร์ม หรือใช้ `SameSite=Strict/Lax` คู่กับการส่ง Custom Headerผ่าน Fetch/XHR",
-                target=final_url,
-                evidence=f"<form method=\"POST\" action=\"{full_action}\">",
-            )
-
-    # 7.4 Scan HTML & Same-Origin JS Bundles for Hardcoded Secrets & API Routes
-    js_blobs_to_scan: List[Tuple[str, str]] = [(final_url, html_body)]
-    for js_url in script_urls_to_fetch:
-        try:
-            js_res = session.get(js_url, timeout=6, verify=False)
-            if js_res.status_code == 200 and len(js_res.text) < 2_500_000:
-                scripts_analyzed.append(js_url)
-                js_blobs_to_scan.append((js_url, js_res.text))
-                # Check if source map (.map) is publicly exposed
-                if scan_profile in ("full_web", "spa_headless"):
-                    map_url = js_url + ".map"
-                    map_res = session.head(map_url, timeout=4, verify=False)
-                    if map_res.status_code == 200 and "html" not in (map_res.headers.get("Content-Type") or "").lower():
-                        add_finding(
-                            severity="Low",
-                            category="Information Disclosure",
-                            owasp="A05:2021 Security Misconfiguration",
-                            cwe="CWE-540",
-                            title="เปิดเผยไฟล์ JavaScript Source Map (.js.map) บน Production",
-                            description="ไฟล์ `.js.map` สามารถเข้าถึงได้จากภายนอก ทำให้ผู้โจมตีสามารถถอดรหัสโครงสร้าง Source Code ต้นฉบับของ Frontend ได้ทั้งหมด",
-                            remediation="ปิดการสร้างหรือบล็อกการเข้าถึงไฟล์ `*.map` บน Production Web Server",
-                            target=map_url,
-                            evidence=f"HTTP 200 on {map_url}",
-                        )
-        except Exception:
-            pass
-
+    # --- 5.2 Hardcoded Secrets & API Routes in HTML and Same-Origin JS Bundles ---
     api_route_regex = re.compile(r"""['"`](/(?:api|v1|v2|v3|graphql|auth|admin|users|orders)[a-zA-Z0-9_\-/]*?)['"`]""")
-    for src_label, content_blob in js_blobs_to_scan:
+    def scan_text(src_label: str, content_blob: str):
         # Extract API routes referenced in frontend code
         for m in api_route_regex.finditer(content_blob):
             route_path = m.group(1)
             if len(route_path) > 3 and not route_path.endswith((".png", ".jpg", ".svg", ".css", ".js")):
                 entry = f"GET {urljoin(base_origin, route_path)}"
-                if entry not in discovered_apis and len(discovered_apis) < 50:
+                if entry not in discovered_apis and len(discovered_apis) < 100:
                     discovered_apis.append(entry)
 
         # Scan for hardcoded secrets
@@ -1465,10 +1568,54 @@ def scan_web_application(
                     remediation="ทำการ Revoke กุญแจดังกล่าวทันที และย้ายการเรียก API ที่ต้องใช้ Secret Key ไปไว้ที่ฝั่ง Backend Server เท่านั้น",
                     target=src_label,
                     evidence=masked,
+                    key=("secret", sec_name, matched_val),
                 )
 
+    unread_scripts = set()
+
+    def read_new_scripts():
+        """Reads the site's scripts that no earlier page has shown."""
+        for js_url in [u for u, done in script_urls.items() if not done]:
+            if len(scripts_analyzed) + len(unread_scripts) >= (MAX_SCRIPTS if crawls else 6) or time.time() - t0 > MAX_CRAWL_SECONDS:
+                return
+            script_urls[js_url] = True
+            try:
+                js_res = session.get(js_url, timeout=6, verify=False)
+                if js_res.status_code in (404, 410):
+                    continue
+                if js_res.status_code != 200 or len(js_res.text) >= 10_000_000:
+                    unread_scripts.add(js_url)
+                    continue
+                scripts_analyzed.append(js_url)
+                scan_text(js_url, js_res.text)
+                if use_browser and "/node_modules/" not in js_url:
+                    app_routes.extend(script_routes(js_res.text))
+            except Exception:
+                unread_scripts.add(js_url)
+                continue
+            try:
+                # Check if source map (.map) is publicly exposed
+                if crawls:
+                    map_url = js_url + ".map"
+                    map_res = session.head(map_url, timeout=4, verify=False)
+                    if map_res.status_code == 200 and "html" not in (map_res.headers.get("Content-Type") or "").lower():
+                        add_finding(
+                            severity="Low",
+                            category="Information Disclosure",
+                            owasp="A05:2021 Security Misconfiguration",
+                            cwe="CWE-540",
+                            title="เปิดเผยไฟล์ JavaScript Source Map (.js.map) บน Production",
+                            description="ไฟล์ `.js.map` สามารถเข้าถึงได้จากภายนอก ทำให้ผู้โจมตีสามารถถอดรหัสโครงสร้าง Source Code ต้นฉบับของ Frontend ได้ทั้งหมด",
+                            remediation="ปิดการสร้างหรือบล็อกการเข้าถึงไฟล์ `*.map` บน Production Web Server",
+                            target=map_url,
+                            evidence=f"HTTP 200 on {map_url}",
+                            key="source-map",
+                        )
+            except Exception:
+                pass
+
     # --- 8. Sensitive Path & Manifest Probing (with Soft-404 Baseline Detection) ---
-    if scan_profile in ("full_web", "spa_headless"):
+    if crawls:
         baseline_404_len = -1
         baseline_404_text = ""
         try:
@@ -1512,34 +1659,135 @@ def scan_web_application(
             except Exception:
                 pass
 
-    # --- 9. Same-Origin Multi-Page Crawl & Active Safe OWASP Probe ---
-    if scan_profile in ("full_web", "spa_headless") and max_pages > 1:
-        internal_links = []
-        for a_tag in soup.find_all("a", href=True):
-            href = (a_tag.get("href") or "").strip()
-            if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
-                continue
-            full_link = urljoin(final_url, href)
-            lp = urlparse(full_link)
-            if lp.netloc == final_parsed.netloc and full_link not in [p["url"] for p in crawled_pages]:
-                if full_link not in internal_links:
-                    internal_links.append(full_link)
+    # --- 9. Open and check the site's other pages ---
+    pages_checked = 1 if resp.status_code < 400 else 0
+    not_checked: List[Dict[str, str]] = []
+    app_routes: List[str] = []
+    queue = PageQueue(final_url, hash_routes=use_browser)
+    has_login = any(k for k in (auth_config or {}) if k != "type" and auth_config.get(k))
 
-        for link_url in internal_links[: max(0, int(max_pages) - 1)]:
-            try:
-                t_link = time.time()
-                l_res = session.get(link_url, timeout=6, verify=False)
-                crawled_pages.append(
-                    {
-                        "url": link_url,
-                        "status_code": l_res.status_code,
-                        "latency_ms": int((time.time() - t_link) * 1000),
-                        "content_type": l_res.headers.get("Content-Type", ""),
-                        "size_bytes": len(l_res.content or b""),
-                    }
-                )
-            except Exception:
-                pass
+    scan_text(entry_url, html_body)
+    read_new_scripts()
+
+    if crawls:
+        queue.first_visit(entry_url)
+        queue.add(entry_url, page_links(html_body))
+        first_links = len(queue.waiting)
+        left_site = urlparse(raw_url).netloc != urlparse(final_url).netloc
+        starts_at_login = (left_site and is_login_url(final_url)) or (
+            has_password_field(html_body) and (is_login_url(entry_url) or first_links <= 3)
+        )
+        if starts_at_login:
+            unchecked.append(
+                "ข้อมูลเข้าสู่ระบบที่ใส่ไว้ใช้ไม่ได้ เว็บยังแสดงหน้าเข้าสู่ระบบ" if has_login
+                else "หน้าแรกเป็นหน้าเข้าสู่ระบบ จึงยังไม่ได้ตรวจหน้าหลังเข้าสู่ระบบ"
+            )
+        queue.add(final_url, [(u, "") for u in sitemap_pages(session, base_origin)])
+        queue.add(final_url, [(u, "") for u in app_routes])
+
+        def sent_home(asked: str, got: str) -> bool:
+            """Sites send visitors who may not see a page to their first page. /home and /index.html are that page."""
+            return urlparse(got).netloc == final_parsed.netloc and (queue.same_page(got, entry_url) or queue.same_page(got, base_origin)) and not queue.same_page(asked, got) \
+                and not is_login_url(asked) and not is_home_url(asked)
+
+        opened, stop_reason, needs_login = 1, "", 0
+        opener = PageOpener(session, final_url, use_browser, lambda: open_browser(final_url), queue.is_known)
+        openers.append(opener)
+        while True:
+            while queue.waiting and not stop_reason and not opener.full:
+                if opened >= max_pages:
+                    stop_reason = f"ตั้งไว้สูงสุด {max_pages} หน้า"
+                elif time.time() - t0 > MAX_CRAWL_SECONDS:
+                    stop_reason = "หมดเวลา"
+                else:
+                    opener.open(queue.waiting.popleft())
+                    opened += 1
+            if not opener.pending:
+                break
+            url, page = opener.next()
+            entry: Dict[str, Any] = {"url": url, "status_code": None}
+            problem, framework = page.get("problem", ""), ""
+            if not problem:
+                moved = not queue.same_page(page["url"], url)
+                if page.get("risky"):
+                    queue.skipped_risky.append(url)
+                    continue
+                if (moved or page.get("offsite")) and is_login_url(page["url"]) and not is_login_url(url):
+                    problem = NEEDS_LOGIN
+                elif sent_home(url, page["url"]):
+                    problem = SENT_HOME
+                elif page.get("offsite") or (moved and not queue.first_visit(page["url"])):
+                    continue  # another site, or a page that has its own turn
+                else:
+                    entry.update(url=page["url"], status_code=page["status"], latency_ms=page["latency_ms"],
+                                 content_type=page["headers"].get("Content-Type", ""), size_bytes=page["size"])
+                    if page["status"] in (401, 403):
+                        problem = NEEDS_LOGIN
+                    elif page["status"] == 429:
+                        problem = "HTTP 429"
+                        stop_reason = "เว็บจำกัดจำนวนคำขอ"
+                    elif page["status"] in (404, 410) or (page["status"] < 400 and not page["is_html"]):
+                        crawled_pages.append(entry)  # a broken link or a file: no page to check
+                        continue
+                    elif page["status"] >= 400:
+                        problem = f"HTTP {page['status']}"
+                    elif page["cut"]:
+                        problem = "หน้าใหญ่เกินไป"
+
+            shown = page.get("shown")
+            if not problem and shown is not None:
+                if not shown.get("rendered"):
+                    problem = "เบราว์เซอร์จำลองเปิดไม่ได้"
+                elif not queue.same_page(shown["url"], url) and not queue.same_page(shown["url"], page["url"]):
+                    if is_login_url(shown["url"]) and not is_login_url(url):
+                        problem = NEEDS_LOGIN
+                    elif sent_home(url, shown["url"]):
+                        problem = SENT_HOME
+                    elif urlparse(shown["url"]).netloc != final_parsed.netloc or not queue.first_visit(shown["url"]):
+                        continue
+                if not problem:
+                    page["html"], page["url"], framework = shown["html"], shown["url"], shown.get("framework_detected") or "SPA"
+                    entry["url"] = page["url"]
+                    note_browser_calls(shown)
+
+            crawled_pages.append(entry)
+            if problem:
+                entry["problem"] = problem
+                needs_login += problem in (NEEDS_LOGIN, SENT_HOME)
+                not_checked.append({"url": url, "reason": problem})
+                continue
+            pages_checked += 1
+            audit_page(page["url"], {k.lower(): v for k, v in page["headers"].items()}, page["cookies"], page["html"], [], framework)
+            scan_text(page["url"], page["html"])
+            queue.add(page["url"], page_links(page["html"]))
+            read_new_scripts()
+            if app_routes:
+                queue.add(final_url, [(u, "") for u in app_routes])
+                app_routes.clear()
+
+        if queue.waiting:
+            unchecked.append(f"ยังมีหน้าที่ไม่ได้ตรวจอย่างน้อย {len(queue.waiting)} หน้า ({stop_reason})")
+        if needs_login:
+            unchecked.append(f"มี {needs_login} หน้าที่ต้องเข้าสู่ระบบหรือไม่มีสิทธิ์เปิด จึงยังไม่ได้ตรวจ")
+        if len(not_checked) > needs_login:
+            unchecked.append(f"เปิดไม่สำเร็จ {len(not_checked) - needs_login} หน้า")
+        if use_browser and not starts_at_login and pages_checked == 1 and not not_checked and not queue.waiting and has_buttons(html_body):
+            unchecked.append("เว็บเป็นแอปหน้าเดียวที่ไม่มีลิงก์ไปหน้าอื่น จึงตรวจได้เฉพาะหน้าจอแรก หน้าจอที่ต้องกดปุ่มยังไม่ได้ตรวจ")
+        left_scripts = len(unread_scripts) + sum(not done for done in script_urls.values())
+        if left_scripts:
+            unchecked.append(f"ยังไม่ได้อ่านไฟล์ JavaScript {left_scripts} ไฟล์")
+    coverage = {
+        "checked": pages_checked,
+        "max_pages": max_pages if crawls else 1,
+        "first_page_only": not crawls,
+        "waiting": len(queue.waiting),
+        "sampled_out": queue.sampled_out,
+        "skipped_risky": queue.skipped_risky[:50],
+        "not_checked": not_checked[:50],
+    }
+
+    # --- 9.1 Safe Reflection & Open Redirect Probe, on the parameters of the address that the user gave ---
+    if crawls:
 
         # Safe Reflection & Open Redirect Probe on query parameters
         query_pairs = parse_qsl(final_parsed.query, keep_blank_values=True)
@@ -1589,84 +1837,7 @@ def scan_web_application(
             except Exception:
                 pass
 
-    # Sort findings by severity
-    # --- 10. Standard-Specific Deep Verification Modules ---
-    std_key = (standard or "").upper()
-
-    if "ASVS" in std_key:
-        # OWASP ASVS 4.0.3 (Level 2) Specific Checks
-        cc_val = headers_lower.get("cache-control", "")
-        if "no-store" not in cc_val.lower():
-            header_checks.append(
-                {
-                    "header": "Cache-Control (ASVS V8.3.4)",
-                    "status": "warn",
-                    "value": cc_val or "ไม่พบ Header นี้",
-                    "recommendation": "กำหนด Cache-Control: no-store, max-age=0 สำหรับหน้าเว็บหรือ API ที่มีข้อมูลผู้ใช้",
-                }
-            )
-            add_finding(
-                severity="Low",
-                category="ASVS V8 Data Protection",
-                owasp="ASVS V8.3.4 / V14.4.7",
-                cwe="CWE-525",
-                title="ไม่ได้กำหนด Cache-Control: no-store ตามเกณฑ์ OWASP ASVS 4.0.3",
-                description="การไม่ระบุ `Cache-Control: no-store` อาจทำให้เบราว์เซอร์หรือ Shared Proxy บันทึกหน้าเว็บที่มีข้อมูลสำคัญไว้ใน Local Cache",
-                remediation="ตั้งค่า Header `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`",
-                target=final_url,
-                evidence=f"Cache-Control: {cc_val or 'Missing'}",
-            )
-        else:
-            header_checks.append(
-                {
-                    "header": "Cache-Control (ASVS V8.3.4)",
-                    "status": "pass",
-                    "value": cc_val,
-                    "recommendation": "ป้องกันการแคชข้อมูลสำคัญตามเกณฑ์ ASVS แล้ว",
-                }
-            )
-
-        coop_val = headers_lower.get("cross-origin-opener-policy", "")
-        corp_val = headers_lower.get("cross-origin-resource-policy", "")
-        if not coop_val or not corp_val:
-            header_checks.append(
-                {
-                    "header": "COOP / CORP Isolation (ASVS V14.4)",
-                    "status": "warn",
-                    "value": f"COOP: {coop_val or 'Missing'}, CORP: {corp_val or 'Missing'}",
-                    "recommendation": "กำหนด Cross-Origin-Opener-Policy: same-origin และ Cross-Origin-Resource-Policy: same-origin",
-                }
-            )
-            add_finding(
-                severity="Low",
-                category="ASVS V14 Configuration",
-                owasp="ASVS V14.4.5 / V14.4.6",
-                cwe="CWE-693",
-                title="ขาด Cross-Origin Isolation Headers (COOP / CORP) ตามเกณฑ์เชิงลึก ASVS 4.0.3",
-                description="ไม่พบ `Cross-Origin-Opener-Policy` หรือ `Cross-Origin-Resource-Policy` ซึ่งช่วยป้องกันการโจมตีระดับโปรเซสของเบราว์เซอร์ (Spectre / Cross-Window Leaks)",
-                remediation="เพิ่ม Header `Cross-Origin-Opener-Policy: same-origin` และ `Cross-Origin-Resource-Policy: same-origin`",
-                target=final_url,
-                evidence=f"COOP={coop_val or 'none'}, CORP={corp_val or 'none'}",
-            )
-
-        unsafe_blank_links = []
-        for a_el in soup.find_all("a", target="_blank"):
-            rel_val = " ".join(a_el.get("rel") or []) if isinstance(a_el.get("rel"), list) else str(a_el.get("rel") or "")
-            if "noopener" not in rel_val.lower() and "noreferrer" not in rel_val.lower():
-                unsafe_blank_links.append(a_el.get("href") or "target=_blank")
-        if unsafe_blank_links:
-            add_finding(
-                severity="Low",
-                category="ASVS V14 Client Integrity",
-                owasp="ASVS V14.2.2",
-                cwe="CWE-1022",
-                title=f"พบลิงก์ `target=\"_blank\"` ({len(unsafe_blank_links)} จุด) ที่ไม่ระบุ `rel=\"noopener\"` (Reverse Tabnabbing)",
-                description="การเปิดแท็บใหม่ด้วย `target=\"_blank\"` โดยไม่มี `rel=\"noopener noreferrer\"` อาจทำให้หน้าเว็บปลายทางเข้าถึง `window.opener` ได้บนเบราว์เซอร์รุ่นเก่า",
-                remediation="เพิ่ม `rel=\"noopener noreferrer\"` ให้กับลิงก์ที่เปิดแท็บใหม่ทั้งหมด",
-                target=final_url,
-                evidence=str(unsafe_blank_links[0])[:160],
-            )
-
+    # --- 10. OWASP API Security Top 10 (2023) Specific Checks ---
     if "API" in std_key:
         # OWASP API Security Top 10 (2023) Specific Checks
         rl_headers = [k for k in headers_lower if "ratelimit" in k or k in ("retry-after", "x-rate-limit-limit")]
@@ -1713,7 +1884,7 @@ def scan_web_application(
 
         # BOLA / IDOR pattern detection in discovered API routes or URL
         bola_candidates = [
-            u for u in ([final_url] + discovered_apis)
+            u for u in ([p["url"] for p in crawled_pages] + discovered_apis)
             if re.search(r"/(?:users|accounts|orders|invoices|profiles|documents|items)/\d+\b|[?&](?:user_id|account_id|order_id|doc_id|id)=\d+", u, re.I)
         ]
         if bola_candidates:
@@ -1729,44 +1900,11 @@ def scan_web_application(
                 evidence=bola_candidates[0][:180],
             )
 
-    if "CWE" in std_key:
-        # CWE Top 25 Specific Web & DOM Checks
-        unrestricted_file_inputs = []
-        for f_inp in soup.find_all("input", {"type": "file"}):
-            if not (f_inp.get("accept") or "").strip():
-                unrestricted_file_inputs.append(f_inp.get("name") or f_inp.get("id") or "<input type='file'>")
-        if unrestricted_file_inputs:
-            add_finding(
-                severity="Medium",
-                category="File Upload Validation",
-                owasp="CWE Top 25 (#10 CWE-434)",
-                cwe="CWE-434",
-                title="พบช่องอัปโหลดไฟล์ `<input type=\"file\">` ที่ไม่จำกัดนามสกุลไฟล์ (`accept` attribute)",
-                description="ฟอร์มอัปโหลดไฟล์ไม่ได้กำหนดแอตทริบิวต์ `accept` เพื่อจำกัดประเภทไฟล์ฝั่ง Client และต้องตรวจสอบ Magic Bytes / Whitelist นามสกุลไฟล์ที่ฝั่ง Server เพื่อป้องกันการอัปโหลด Web Shell",
-                remediation="กำหนด `accept=\".pdf,.png,.jpg\"` ที่ฝั่ง Frontend และตรวจสอบ MIME Type + นามสกุลไฟล์ด้วย Whitelist ที่ฝั่ง Backend เสมอ",
-                target=final_url,
-                evidence=f"Unrestricted file input: {', '.join(unrestricted_file_inputs[:3])}",
-            )
-
-        ssrf_or_traversal_params = []
-        for qk, _ in parse_qsl(final_parsed.query, keep_blank_values=True):
-            if any(p in qk.lower() for p in ("file", "path", "doc", "template", "dir", "folder")):
-                ssrf_or_traversal_params.append(("CWE-22 Path Traversal", "CWE-22", qk))
-            elif any(p in qk.lower() for p in ("url", "uri", "webhook", "callback", "proxy", "fetch", "target")):
-                ssrf_or_traversal_params.append(("CWE-918 SSRF", "CWE-918", qk))
-        for cat_lbl, cwe_code, param_nm in ssrf_or_traversal_params:
-            add_finding(
-                severity="Medium",
-                category=cat_lbl,
-                owasp=f"CWE Top 25 ({cwe_code})",
-                cwe=cwe_code,
-                title=f"พบพารามิเตอร์ `{param_nm}` ที่เป็นจุดรับค่าไฟล์หรือ URL ({cat_lbl} Attack Surface)",
-                description=f"พารามิเตอร์ `{param_nm}` บน URL มีลักษณะใช้ระบุตำแหน่งไฟล์หรือ URL ปลายทาง ซึ่งติดอันดับ CWE Top 25 ที่ต้องมีการกรอง Path Traversal (`../`) และ SSRF Internal IP",
-                remediation="ห้ามนำค่าจากพารามิเตอร์ไปเปิดไฟล์หรือยิง HTTP Request โดยตรง ให้ใช้ ID อ้างอิงจากฐานข้อมูล หรือตรวจสอบด้วย Whitelist อย่างเข้มงวด",
-                target=final_url,
-                evidence=f"Query parameter: ?{param_nm}=...",
-            )
-
+    for f in findings:
+        places = f.pop("places")
+        if len(places) > 1:
+            f["affected_urls"] = places[:50]
+            f["description"] += f" (พบ {len(places)} ตำแหน่ง เช่น {', '.join(places[:3])})"
     findings.sort(key=lambda item: SEVERITY_ORDER.get(item.get("severity", "Info"), 99))
     score, grade, counts = _compute_score_and_grade(findings, standard)
 
@@ -1814,10 +1952,11 @@ def scan_web_application(
         "scan_meta": {
             "duration_sec": duration_sec,
             "profile": scan_profile,
-            "pages_scanned": len(crawled_pages),
+            "pages_scanned": max(1, pages_checked),
+            "coverage": coverage,
             "timestamp": datetime.now().isoformat(),
         },
-        "report": report_md,
+        "report": report_md + coverage_report(coverage),
     }, unchecked)
 
 
@@ -2402,140 +2541,6 @@ def _run_optional_ai_code_review(
         return None
 
 
-def _is_predominantly_thai(text: str) -> bool:
-    """Returns True when text already contains substantial Thai characters."""
-    if not text or not text.strip():
-        return True
-    thai_chars = sum(1 for ch in text if "\u0e00" <= ch <= "\u0e7f")
-    alpha_chars = sum(1 for ch in text if ch.isalpha())
-    if alpha_chars == 0:
-        return True
-    return (thai_chars / alpha_chars) >= 0.35
-
-
-def translate_security_findings_to_thai(findings: List[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
-    """
-    Translates finding `description` and `remediation` fields into clear, accurate Thai
-    while preserving security technical terms (e.g., CSP, CORS, HTTP Headers, XSS, SQLi).
-    Deduplicates identical (description, remediation) pairs before calling Gemini.
-    """
-    if not isinstance(findings, list) or not findings:
-        return {}
-
-    from ocr_engine import get_all_api_keys, _get_gemini_client
-    from google.genai import types
-
-    keys = get_all_api_keys()
-    if not keys:
-        raise RuntimeError("ไม่พบ GOOGLE_API_KEY สำหรับการแปลภาษาไทย กรุณาตั้งค่าในไฟล์ .env")
-
-    result_map: Dict[str, Dict[str, str]] = {}
-    unique_pairs: Dict[tuple, Dict[str, Any]] = {}
-    id_to_pair_key: Dict[str, tuple] = {}
-
-    for idx, item in enumerate(findings[:60]):
-        if not isinstance(item, dict):
-            continue
-        fid = str(item.get("id") or f"item_{idx}")
-        desc = str(item.get("description") or "").strip()
-        rem = str(item.get("remediation") or "").strip()
-
-        need_desc = bool(desc) and not _is_predominantly_thai(desc)
-        need_rem = bool(rem) and not _is_predominantly_thai(rem)
-
-        if not need_desc and not need_rem:
-            result_map[fid] = {"description": desc, "remediation": rem}
-            continue
-
-        pair_key = (desc if need_desc else "", rem if need_rem else "")
-        id_to_pair_key[fid] = pair_key
-        if pair_key not in unique_pairs:
-            unique_pairs[pair_key] = {
-                "k": f"p{len(unique_pairs)}",
-                "description": pair_key[0],
-                "remediation": pair_key[1],
-            }
-
-    if not unique_pairs:
-        return result_map
-
-    batch_items = list(unique_pairs.values())
-    key_to_pair = {v["k"]: pk for pk, v in unique_pairs.items()}
-    model_name = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
-
-    prompt = (
-        "คุณคือผู้เชี่ยวชาญด้าน Application Security (AppSec) แปลข้อความต่อไปนี้เป็นภาษาไทยที่กระชับ ชัดเจน "
-        "และเป็นมืออาชีพสำหรับทีม QA และ Developer\n"
-        "กฎสำคัญ:\n"
-        "1. คงศัพท์เทคนิคเฉพาะทางด้านความปลอดภัยไว้เป็นภาษาอังกฤษ (เช่น HTTP Header, Content-Security-Policy, CSP, "
-        "CORS, Access-Control-Allow-Origin, XSS, SQL Injection, Cookie, HttpOnly, Secure, SameSite, Server, TLS, OWASP, CWE)\n"
-        "2. แปลเฉพาะฟิลด์ที่มีข้อความ (ถ้าเป็นสตริงว่างให้คืนสตริงว่าง)\n"
-        "3. ตอบกลับเป็น JSON Object เดียวเท่านั้น รูปแบบ:\n"
-        '{"translations": {"p0": {"description": "...", "remediation": "..."}, ...}}\n\n'
-        f"ข้อมูลที่ต้องแปล:\n{json.dumps(batch_items, ensure_ascii=False)}"
-    )
-
-    last_err: Optional[Exception] = None
-    translated_by_k: Dict[str, Dict[str, str]] = {}
-
-    for key_idx in range(len(keys)):
-        try:
-            client = _get_gemini_client(key_idx)
-            resp = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.1,
-                    response_mime_type="application/json",
-                ),
-            )
-            raw_text = (resp.text or "").strip() if resp else ""
-            if raw_text.startswith("```"):
-                raw_text = re.sub(r"^```(?:json)?\s*", "", raw_text)
-                raw_text = re.sub(r"\s*```$", "", raw_text)
-            parsed = json.loads(raw_text)
-            if isinstance(parsed, dict) and isinstance(parsed.get("translations"), dict):
-                translated_by_k = parsed["translations"]
-            elif isinstance(parsed, dict):
-                translated_by_k = parsed
-            if translated_by_k:
-                break
-        except Exception as e:
-            last_err = e
-            logger.warning(f"Thai finding translation attempt (key {key_idx}) failed: {e}")
-
-    if not translated_by_k:
-        raise RuntimeError(f"ไม่สามารถแปลเป็นภาษาไทยได้ในขณะนี้: {last_err or 'Empty response'}")
-
-    pair_translated: Dict[tuple, Dict[str, str]] = {}
-    for k_id, pair_key in key_to_pair.items():
-        t_obj = translated_by_k.get(k_id) if isinstance(translated_by_k.get(k_id), dict) else {}
-        pair_translated[pair_key] = {
-            "description": str(t_obj.get("description") or pair_key[0]).strip(),
-            "remediation": str(t_obj.get("remediation") or pair_key[1]).strip(),
-        }
-
-    for idx, item in enumerate(findings[:60]):
-        if not isinstance(item, dict):
-            continue
-        fid = str(item.get("id") or f"item_{idx}")
-        if fid in result_map:
-            continue
-        pair_key = id_to_pair_key.get(fid)
-        orig_desc = str(item.get("description") or "").strip()
-        orig_rem = str(item.get("remediation") or "").strip()
-        if pair_key and pair_key in pair_translated:
-            tr = pair_translated[pair_key]
-            result_map[fid] = {
-                "description": tr["description"] if pair_key[0] else orig_desc,
-                "remediation": tr["remediation"] if pair_key[1] else orig_rem,
-            }
-        else:
-            result_map[fid] = {"description": orig_desc, "remediation": orig_rem}
-
-    return result_map
-
-
 # =========================================================================
 # 4. MULTI-SHEET EXECUTIVE EXCEL (.XLSX) REPORT GENERATOR
 # =========================================================================
@@ -2907,7 +2912,7 @@ def generate_security_excel_bytes(scan_data: Dict[str, Any]) -> bytes:
             str(pg.get("url") or ""),
             pg.get("status_code") or "-",
             pg.get("latency_ms") or 0,
-            str(pg.get("content_type") or pg.get("note") or pg.get("error") or ""),
+            str(pg.get("problem") and f"ยังไม่ได้ตรวจ: {pg['problem']}" or pg.get("content_type") or pg.get("note") or pg.get("error") or ""),
         ])
     for api_str in attack_surface.get("discovered_apis") or []:
         asset_idx += 1
@@ -3842,7 +3847,5 @@ def generate_security_html_report(scan_data: Dict[str, Any]) -> str:
   </div>
 </body>
 </html>"""
-
-
 
 

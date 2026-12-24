@@ -32,6 +32,7 @@ from urllib.parse import urlparse
 
 import requests
 
+from security_thai import use_fixed_thai
 from security_scanner_engine import (
     SEVERITY_ORDER,
     ZAP_RISK_READ,
@@ -862,7 +863,7 @@ def summarize_zap_alerts_for_llm(
         if key not in grouped:
             # Extract confidence if embedded in evidence
             ev_str = str(f.get("evidence") or "")
-            conf_m = re.search(r"Confidence:\s*([A-Za-z]+)", ev_str)
+            conf_m = re.search(r"(?:Confidence|ความมั่นใจ):\s*([A-Za-z\u0e00-\u0e7f]+)", ev_str)
             confidence = conf_m.group(1) if conf_m else "Medium"
             sol_clean = str(f.get("remediation") or "").strip()
             if len(sol_clean) > max_text_chars:
@@ -1286,6 +1287,7 @@ def convert_zap_alerts_to_findings(
     findings.sort(key=lambda item: SEVERITY_ORDER.get(item.get("severity", "Info"), 99))
     for i, f in enumerate(findings, 1):
         f["id"] = f"ZAP-{i:03d}"
+    use_fixed_thai(findings)
     return findings
 
 

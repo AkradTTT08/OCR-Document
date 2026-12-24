@@ -532,7 +532,7 @@ def api_qa_security_scan():
             if not target_url:
                 return jsonify({'error': 'กรุณาระบุ URL ของเว็บไซต์ที่ต้องการสแกน'}), 400
             scan_profile = (data.get('scan_profile') or 'full_web').strip()
-            max_pages = max(1, min(15, int(data.get('max_pages') or 5)))
+            max_pages = max(1, min(500, int(data.get('max_pages') or 300)))
             auth_config = data.get('auth_config') if isinstance(data.get('auth_config'), dict) else None
 
             result = scan_web_application(
@@ -922,16 +922,18 @@ def api_qa_security_export_sarif():
 
 @bp.route('/api/qa/security/translate-findings', methods=['POST'])
 def api_qa_security_translate_findings():
-    """Translates security finding descriptions & remediations into Thai using Gemini."""
+    """Puts finding titles, descriptions and remediations into Thai: fixed text for common ZAP alerts, Gemini for the rest."""
     try:
-        from security_scanner_engine import translate_security_findings_to_thai
+        from security_thai import FIELDS, use_thai
 
         data = request.get_json(silent=True) or {}
         findings = data.get('findings')
         if not isinstance(findings, list) or len(findings) == 0:
             return jsonify({'error': 'ไม่พบรายการช่องโหว่สำหรับแปลเป็นภาษาไทย'}), 400
 
-        translations = translate_security_findings_to_thai(findings)
+        findings = [{**f, 'id': str(f.get('id') or f'item_{i}')} for i, f in enumerate(findings) if isinstance(f, dict)]
+        use_thai(findings)
+        translations = {f['id']: {k: f.get(k) or '' for k in FIELDS} for f in findings}
         return jsonify({'success': True, 'translations': translations})
     except Exception as e:
         logger.error(f"Error translating security findings to Thai: {e}", exc_info=True)

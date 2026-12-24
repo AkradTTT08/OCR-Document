@@ -1081,7 +1081,7 @@ def persist_agent_scan_if_scoped(project_id: str, result: Dict[str, Any]) -> Dic
 
 def _finding_fingerprint(f: Dict[str, Any]) -> str:
     return "|".join([
-        str(f.get("title") or "").strip().lower(),
+        str(f.get("title_en") or f.get("title") or "").strip().lower(),
         str(f.get("cwe") or "").strip().lower(),
         str(f.get("owasp") or "").strip().lower(),
     ])

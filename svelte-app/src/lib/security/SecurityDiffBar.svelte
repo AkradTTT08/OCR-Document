@@ -5,16 +5,16 @@
 {#if diff && (diff.has_baseline || (diff.trend_points && diff.trend_points.length > 1))}
   <div class="diff-strip" aria-label="สรุปการเปลี่ยนแปลงเทียบกับรอบสแกนก่อนหน้า">
     <div class="diff-left">
-      <span class="diff-title">Security Diff &amp; Trend</span>
+      <span class="diff-title">เทียบกับรอบก่อนและแนวโน้ม</span>
       {#if diff.has_baseline}
-        <span class="diff-pill new">NEW: {diff.summary?.new ?? 0}</span>
-        <span class="diff-pill open">OPEN: {diff.summary?.open ?? 0}</span>
-        <span class="diff-pill fixed">FIXED: {diff.summary?.fixed ?? 0}</span>
+        <span class="diff-pill new">ใหม่: {diff.summary?.new ?? 0}</span>
+        <span class="diff-pill open">ยังไม่แก้: {diff.summary?.open ?? 0}</span>
+        <span class="diff-pill fixed">แก้แล้ว: {diff.summary?.fixed ?? 0}</span>
       {/if}
     </div>
 
     {#if diff.trend_points && diff.trend_points.length > 1}
-      <div class="trend-track" title="คะแนน Security Score ย้อนหลังของโครงการ">
+      <div class="trend-track" title="คะแนนความปลอดภัยย้อนหลังของโครงการ">
         {#each diff.trend_points as pt, i}
           <span class="trend-node" title={`${pt.timestamp}: ${pt.score}/100 (Grade ${pt.grade})`}>
             {pt.score}

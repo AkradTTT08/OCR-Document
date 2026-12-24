@@ -130,7 +130,7 @@ class WebAndApi(Base):
         self.complete(eng.scan_web_application(self.url, scan_profile="quick"))
 
     def test_browser_that_does_not_open(self):
-        with mock.patch.object(eng, "_try_headless_spa_capture", return_value={"rendered": False}):
+        with mock.patch.object(eng.PageBrowser, "open", return_value={"rendered": False}):
             self.incomplete(eng.scan_web_application(self.url, scan_profile="spa_headless", max_pages=1), "เบราว์เซอร์")
 
     def scan(self, base, *paths):

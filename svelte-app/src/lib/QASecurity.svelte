@@ -434,31 +434,126 @@
     }
   }
 
-  // Thai Translation State for Findings (Description & Remediation)
-  let translatedFindingsMap = {};
-  let showThaiFindingIds = new Set();
-  let translatingFindingIds = new Set();
-  let isTranslatingAll = false;
+  // Findings are shown in Thai. The server translates them; English that is left is translated when a result is opened.
+  let englishFindingIds = new Set(); // findings that show their English original
+  let isTranslating = false;
+  let lastTranslated = null;
 
-  function resetFindingTranslations() {
-    translatedFindingsMap = {};
-    showThaiFindingIds = new Set();
-    translatingFindingIds = new Set();
-    isTranslatingAll = false;
+  const FINDING_TEXTS = ["title", "description", "remediation"];
+  const isEnglish = (text) => !/[\u0E00-\u0E7F]/.test(text || "") && (String(text || "").match(/[A-Za-z]/g) || []).length >= 4;
+  const needsThai = (f) => FINDING_TEXTS.some((k) => isEnglish(f?.[k]));
+  const hasOriginal = (f) => FINDING_TEXTS.some((k) => f?.[`${k}_en`]);
+
+  $: untranslatedCount = (scanResult?.findings || []).filter(needsThai).length;
+  $: originals = (scanResult?.findings || []).filter(hasOriginal);
+  $: allEnglish = originals.length > 0 && originals.every((f) => englishFindingIds.has(f.id));
+  $: if (scanResult && scanResult !== lastTranslated) {
+    lastTranslated = scanResult;
+    if (scanResult.findings?.some(needsThai)) translateFindings();
   }
 
-  function needsThaiTranslation(text) {
-    if (!text || !String(text).trim()) return false;
-    const str = String(text);
-    const thaiCount = (str.match(/[\u0E00-\u0E7F]/g) || []).length;
-    const latinCount = (str.match(/[A-Za-z]/g) || []).length;
-    if (latinCount < 10) return false;
-    return thaiCount / Math.max(1, thaiCount + latinCount) < 0.35;
+  async function translateFindings() {
+    const scan = scanResult;
+    const targets = (scan?.findings || []).filter(needsThai);
+    if (targets.length === 0) return;
+    isTranslating = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/qa/security/translate-findings`, {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          findings: targets.map((f) => ({
+            id: f.id, title: f.title || "", description: f.description || "", remediation: f.remediation || "",
+            category: f.category || ""
+          }))
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "ลองใหม่อีกครั้ง");
+      if (scanResult !== scan) return; // another result was opened meanwhile
+      let report = scan.report;
+      const findings = scan.findings.map((f) => {
+        const thai = data.translations?.[f.id];
+        if (!thai || !needsThai(f)) return f;
+        const next = { ...f };
+        for (const k of FINDING_TEXTS) {
+          if (!isEnglish(f[k]) || !thai[k] || isEnglish(thai[k])) continue;
+          next[`${k}_en`] = f[k];
+          next[k] = thai[k];
+          if (report) report = report.split(f[k]).join(thai[k]);
+        }
+        return next;
+      });
+      lastTranslated = { ...scan, findings, report };
+      scanResult = lastTranslated;
+    } catch (err) {
+      if (scanResult === scan) toast(`แปลผลบางรายการเป็นภาษาไทยไม่สำเร็จ: ${err.message}`, "warning");
+    } finally {
+      isTranslating = false;
+    }
   }
 
-  function findingNeedsThai(f) {
-    return needsThaiTranslation(f?.description) || needsThaiTranslation(f?.remediation);
+  function toggleOriginal(ids, showEnglish) {
+    const next = new Set(englishFindingIds);
+    for (const id of ids) showEnglish ? next.add(id) : next.delete(id);
+    englishFindingIds = next;
   }
+
+  // Thai names shown for the values that the scanners return
+  const SEVERITY_TH = { Critical: "วิกฤต", High: "สูง", Medium: "ปานกลาง", Low: "ต่ำ", Info: "ข้อมูล" };
+  const GATE_TH = { FAIL_BLOCKER: "ไม่ผ่าน", WARNING: "ควรแก้ไข", PASS: "ผ่าน", INCOMPLETE: "ตรวจไม่ครบ" };
+  const MODE_TH = {
+    web_url: "สแกนเว็บไซต์", api_collection: "สแกน API", paste: "สแกนโค้ด", source_code: "สแกนโค้ด", github: "สแกน GitHub",
+    ai_agent: "AI Agent", nuclei: "Nuclei", trivy: "Trivy", gitleaks: "Gitleaks"
+  };
+  const CATEGORY_TH = {
+    "API & Data Exposure": "ข้อมูลหลุดผ่าน API",
+    "API Design & Sensitive Data in URL": "ข้อมูลสำคัญใน URL ของ API",
+    "API Error & Stack Trace Leakage": "ข้อความ Error ของ API เปิดเผยข้อมูล",
+    "API Resource Consumption": "การจำกัดการใช้งาน API",
+    "API Security Headers": "Header ความปลอดภัยของ API",
+    "ASVS V14 Client Integrity": "ความถูกต้องของไฟล์ฝั่งเบราว์เซอร์ (ASVS V14)",
+    "ASVS V14 Configuration": "การตั้งค่าระบบ (ASVS V14)",
+    "ASVS V8 Data Protection": "การปกป้องข้อมูล (ASVS V8)",
+    "Auth & Session": "การยืนยันตัวตนและ Session",
+    "Authorization (IDOR / Role Bypass)": "สิทธิ์การเข้าถึง (IDOR / Role Bypass)",
+    "Business Logic Flaws": "ช่องโหว่ของขั้นตอนธุรกิจ",
+    "CORS Misconfiguration": "ตั้งค่า CORS ผิด",
+    "CSRF Protection": "การป้องกัน CSRF",
+    "Code Injection": "การแทรกโค้ด (Code Injection)",
+    "Command Injection": "การแทรกคำสั่งระบบ (Command Injection)",
+    "Cookie & Session Security": "ความปลอดภัยของ Cookie และ Session",
+    "Cross-Site Scripting (XSS)": "การแทรกสคริปต์ (XSS)",
+    "Error Handling & Config": "การจัดการ Error และการตั้งค่า",
+    "Excessive Data Exposure": "เปิดเผยข้อมูลเกินจำเป็น",
+    "File Upload Validation": "การตรวจสอบไฟล์อัปโหลด",
+    "Form & Authentication Security": "ความปลอดภัยของฟอร์มและการเข้าสู่ระบบ",
+    "HTTP Verb Exposure": "เปิด HTTP Method ที่ไม่จำเป็น",
+    "Hardcoded Secret": "รหัสลับในโค้ด",
+    "Hardcoded Secrets": "รหัสลับในโค้ด",
+    "Hardcoded Secret (Gitleaks)": "รหัสลับในโค้ด (Gitleaks)",
+    "Hardcoded Secret (Gitleaks Fallback)": "รหัสลับในโค้ด (ตรวจพื้นฐาน)",
+    "IaC / Dockerfile Misconfiguration (Trivy)": "ตั้งค่า IaC / Dockerfile ผิด (Trivy)",
+    "Dockerfile Misconfiguration (Trivy Fallback)": "ตั้งค่า Dockerfile ผิด (ตรวจพื้นฐาน)",
+    "Improper Certificate Validation": "ตรวจสอบใบรับรองไม่ถูกต้อง",
+    "Information Disclosure": "การเปิดเผยข้อมูล",
+    "Input & File Upload": "ข้อมูลนำเข้าและไฟล์อัปโหลด",
+    "Insecure Deserialization": "การแปลงข้อมูลที่ไม่ปลอดภัย (Deserialization)",
+    "Object Level Authorization": "สิทธิ์การเข้าถึงรายข้อมูล",
+    "Open Redirect": "การเปลี่ยนเส้นทางไปเว็บอื่น (Open Redirect)",
+    "Path Traversal": "การอ่านไฟล์นอกโฟลเดอร์ (Path Traversal)",
+    "SQL Injection (SQLi)": "การแทรกคำสั่ง SQL (SQL Injection)",
+    "Secret & Credential Exposure": "รหัสลับหลุด",
+    "Security Headers": "Header ความปลอดภัย",
+    "Security Misconfiguration": "ตั้งค่าความปลอดภัยผิด",
+    "Sensitive File & Endpoint Exposure": "ไฟล์หรือ Endpoint สำคัญเปิดให้เข้าถึง",
+    "Server-Side Request Forgery (SSRF)": "Server ส่งคำขอแทนผู้โจมตี (SSRF)",
+    "Supply Chain & Client Integrity": "ความน่าเชื่อถือของไฟล์จากภายนอก",
+    "Transport Security": "ความปลอดภัยของการรับส่งข้อมูล",
+    "Unrestricted File Upload": "อัปโหลดไฟล์ได้ไม่จำกัดประเภท",
+    "Vulnerable Dependency (Trivy SCA)": "แพ็กเกจที่มีช่องโหว่ (Trivy)",
+    "Weak Cryptography": "การเข้ารหัสที่อ่อนแอ"
+  };
 
   // Live Scan Stage & Timer Telemetry
   let scanStageIndex = 0;
@@ -561,25 +656,25 @@
     if (crit > 0) {
       return {
         tone: "critical",
-        badge: "CRITICAL RISK • ไม่ผ่านเกณฑ์",
-        headline: "ไม่ผ่านเกณฑ์ความปลอดภัย — ตรวจพบช่องโหว่ระดับวิกฤต (Critical Action Required)",
-        detail: `พบช่องโหว่ระดับวิกฤต (Critical) ${crit} รายการ และระดับสูง (High) ${high} รายการ ต้องดำเนินการแก้ไขก่อนนำระบบขึ้นใช้งานจริง`,
+        badge: "ความเสี่ยงวิกฤต • ไม่ผ่านเกณฑ์",
+        headline: "ไม่ผ่านเกณฑ์ความปลอดภัย — ตรวจพบช่องโหว่ระดับวิกฤต",
+        detail: `พบช่องโหว่ระดับวิกฤต ${crit} รายการ และระดับสูง ${high} รายการ ต้องดำเนินการแก้ไขก่อนนำระบบขึ้นใช้งานจริง`,
         timestamp: scanResult.scan_meta?.timestamp || new Date().toISOString()
       };
     }
     if (high > 0) {
       return {
         tone: "high",
-        badge: "HIGH RISK • ต้องแก้ไขเร่งด่วน",
-        headline: "ไม่ผ่านเกณฑ์มาตรฐาน — ตรวจพบช่องโหว่ความเสี่ยงสูง (High Severity Found)",
-        detail: `พบช่องโหว่ระดับสูง (High) ${high} รายการ และระดับปานกลาง (Medium) ${med} รายการ แนะนำให้แก้ไขตามแนวทาง Remediation ด้านล่าง`,
+        badge: "ความเสี่ยงสูง • ต้องแก้ไขเร่งด่วน",
+        headline: "ไม่ผ่านเกณฑ์มาตรฐาน — ตรวจพบช่องโหว่ความเสี่ยงสูง",
+        detail: `พบช่องโหว่ระดับสูง ${high} รายการ และระดับปานกลาง ${med} รายการ แนะนำให้แก้ไขตามแนวทางด้านล่าง`,
         timestamp: scanResult.scan_meta?.timestamp || new Date().toISOString()
       };
     }
     if (incompleteReasons.length > 0) {
       return {
         tone: "warning",
-        badge: "INCOMPLETE • สแกนไม่ครบ",
+        badge: "สแกนไม่ครบ",
         headline: "สแกนไม่สำเร็จหรือไม่ครบ — ยังสรุปว่าผ่านไม่ได้",
         detail: "แก้สาเหตุด้านล่างแล้วสแกนใหม่ ผลนี้ไม่มีคะแนนและออกใบรับรองไม่ได้",
         timestamp: scanResult.scan_meta?.timestamp || new Date().toISOString()
@@ -588,17 +683,17 @@
     if (med > 0) {
       return {
         tone: "warning",
-        badge: "CONDITIONAL PASS • เฝ้าระวัง",
+        badge: "ผ่านแบบมีเงื่อนไข • เฝ้าระวัง",
         headline: "ผ่านเกณฑ์ขั้นต้นแบบมีเงื่อนไข — พบความเสี่ยงระดับปานกลางที่ควรปรับปรุง",
-        detail: `ไม่พบช่องโหว่ระดับวิกฤตหรือสูง แต่พบความเสี่ยงระดับปานกลาง (Medium) ${med} รายการ และระดับต่ำ (Low) ${low} รายการ`,
+        detail: `ไม่พบช่องโหว่ระดับวิกฤตหรือสูง แต่พบความเสี่ยงระดับปานกลาง ${med} รายการ และระดับต่ำ ${low} รายการ`,
         timestamp: scanResult.scan_meta?.timestamp || new Date().toISOString()
       };
     }
     return {
       tone: "pass",
-      badge: "VERIFIED PASS • ปลอดภัย",
-      headline: "ผ่านเกณฑ์ความปลอดภัยมาตรฐาน (Security Assessment Verified Pass)",
-      detail: `คะแนนความปลอดภัย ${score}/100 (Grade ${scanResult.grade || "A"}) ไม่พบช่องโหว่ระดับ Critical, High หรือ Medium${
+      badge: "ผ่าน • ปลอดภัย",
+      headline: "ผ่านเกณฑ์ความปลอดภัยมาตรฐาน",
+      detail: `คะแนนความปลอดภัย ${score}/100 (Grade ${scanResult.grade || "A"}) ไม่พบช่องโหว่ระดับวิกฤต สูง หรือปานกลาง${
         low > 0 ? ` (มีข้อเสนอแนะระดับต่ำ ${low} รายการ)` : ""
       }`,
       timestamp: scanResult.scan_meta?.timestamp || new Date().toISOString()
@@ -608,7 +703,7 @@
   // 1. Live Web / SPA / Authenticated Web State
   let targetUrl = "";
   let scanProfile = "full_web"; // 'quick' | 'full_web' | 'spa_headless'
-  let maxPages = 5;
+  let maxPages = 300;
   let showAuthConfig = false;
   let authType = "none"; // 'none' | 'bearer' | 'cookie' | 'basic' | 'apikey'
   let authBearerToken = "";
@@ -694,13 +789,13 @@
     {
       value: "full_web",
       label: "Full Web & Multi-Page Crawl (Native Engine — รวดเร็วครบมิติ)",
-      description: "ตรวจ TLS, Security Headers, CORS, Cookies, DOM/Forms, สแกน JS Bundles หา Secret, สำรวจไฟล์อ่อนไหว และ Crawl หน้าภายใน",
+      description: "ตรวจ TLS, Security Headers, CORS, Cookies, DOM/Forms, สแกน JS Bundles หา Secret, สำรวจไฟล์อ่อนไหว และตรวจทุกหน้าที่มีลิงก์ถึง (เปิดอ่านอย่างเดียว)",
       badge: "Fast Full"
     },
     {
       value: "spa_headless",
       label: "SPA Headless Browser (React / Vue / Svelte / Next.js)",
-      description: "จำลองเบราว์เซอร์จริงด้วย Headless Chromium เพื่อเรนเดอร์ SPA, ดักจับ XHR/Fetch API อัตโนมัติ และตรวจ DOM หลัง Hydration",
+      description: "จำลองเบราว์เซอร์จริงด้วย Headless Chromium เพื่อเรนเดอร์ SPA, ดักจับ XHR/Fetch API อัตโนมัติ และตรวจทุกหน้าที่มีลิงก์ถึงหลัง JavaScript ทำงานแล้ว",
       badge: "SPA / Dynamic"
     },
     {
@@ -841,7 +936,7 @@
     isViewingHistorySnapshot = false;
     activeHistoryTimestamp = "";
     collapsedFindingIds = new Set();
-    resetFindingTranslations();
+    englishFindingIds = new Set();
   }
 
   function buildAuthConfigPayload() {
@@ -1109,7 +1204,7 @@ def load_session_blob(raw_bytes):
     isViewingHistorySnapshot = false;
     activeHistoryTimestamp = "";
     collapsedFindingIds = new Set();
-    resetFindingTranslations();
+    englishFindingIds = new Set();
     severityFilter = "ALL";
     findingSearch = "";
     startScanTelemetry();
@@ -1287,7 +1382,7 @@ def load_session_blob(raw_bytes):
       if (scanMode === "web_url") {
         payload.target_url = targetUrl.trim();
         payload.scan_profile = scanProfile;
-        payload.max_pages = Number(maxPages) || 5;
+        payload.max_pages = Number(maxPages) || 300;
         payload.auth_config = buildAuthConfigPayload();
       } else if (scanMode === "api_collection") {
         payload.collection_id = selectedCollectionId;
@@ -1359,7 +1454,7 @@ def load_session_blob(raw_bytes):
       ? new Date(item.created_at).toLocaleString("th-TH")
       : "รายงานย้อนหลัง";
     collapsedFindingIds = new Set();
-    resetFindingTranslations();
+    englishFindingIds = new Set();
     hydrateFormFromHistory(item);
     activeOutputTab = "findings";
     toast(`เปิดดูรายงานย้อนหลังของ "${item.target_label}" แล้ว`, "info");
@@ -1409,145 +1504,16 @@ def load_session_blob(raw_bytes):
     }
   }
 
-  async function toggleTranslateFinding(f) {
-    if (!f || !f.id) return;
-    const fid = f.id;
-
-    // Already cached -> toggle between Thai & original English immediately
-    if (translatedFindingsMap[fid]) {
-      const next = new Set(showThaiFindingIds);
-      if (next.has(fid)) next.delete(fid);
-      else next.add(fid);
-      showThaiFindingIds = next;
-      return;
-    }
-
-    if (translatingFindingIds.has(fid)) return;
-
-    const nextLoading = new Set(translatingFindingIds);
-    nextLoading.add(fid);
-    translatingFindingIds = nextLoading;
-
-    try {
-      const res = await fetch(`${API_BASE}/api/qa/security/translate-findings`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          findings: [
-            {
-              id: fid,
-              title: f.title || "",
-              description: f.description || "",
-              remediation: f.remediation || ""
-            }
-          ]
-        })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "ไม่สามารถแปลเป็นภาษาไทยได้");
-      }
-      const tr = data.translations?.[fid];
-      if (tr) {
-        translatedFindingsMap = { ...translatedFindingsMap, [fid]: tr };
-        const nextShow = new Set(showThaiFindingIds);
-        nextShow.add(fid);
-        showThaiFindingIds = nextShow;
-        // Auto-expand card if it was collapsed so the user immediately sees the translation
-        if (collapsedFindingIds.has(fid)) {
-          const nextCol = new Set(collapsedFindingIds);
-          nextCol.delete(fid);
-          collapsedFindingIds = nextCol;
-        }
-      }
-    } catch (err) {
-      toast(`แปลภาษาไทยไม่สำเร็จ: ${err.message}`, "error");
-    } finally {
-      const doneLoading = new Set(translatingFindingIds);
-      doneLoading.delete(fid);
-      translatingFindingIds = doneLoading;
-    }
-  }
-
-  $: translatableFilteredFindings = filteredFindings.filter((f) => findingNeedsThai(f));
-  $: allVisibleShowingThai =
-    translatableFilteredFindings.length > 0 &&
-    translatableFilteredFindings.every((f) => translatedFindingsMap[f.id] && showThaiFindingIds.has(f.id));
-
-  async function toggleTranslateAllFindings() {
-    const targets = translatableFilteredFindings;
-    if (targets.length === 0) {
-      toast("รายการทั้งหมดแสดงเป็นภาษาไทยอยู่แล้ว", "info");
-      return;
-    }
-
-    // If all visible translatable findings are already showing Thai -> toggle back to EN
-    if (allVisibleShowingThai) {
-      const next = new Set(showThaiFindingIds);
-      for (const f of targets) next.delete(f.id);
-      showThaiFindingIds = next;
-      return;
-    }
-
-    const uncached = targets.filter((f) => !translatedFindingsMap[f.id]);
-    if (uncached.length === 0) {
-      const next = new Set(showThaiFindingIds);
-      for (const f of targets) next.add(f.id);
-      showThaiFindingIds = next;
-      return;
-    }
-
-    isTranslatingAll = true;
-    const nextLoading = new Set(translatingFindingIds);
-    for (const f of uncached) nextLoading.add(f.id);
-    translatingFindingIds = nextLoading;
-
-    try {
-      const res = await fetch(`${API_BASE}/api/qa/security/translate-findings`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          findings: uncached.map((f) => ({
-            id: f.id,
-            title: f.title || "",
-            description: f.description || "",
-            remediation: f.remediation || ""
-          }))
-        })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "ไม่สามารถแปลทั้งหมดเป็นภาษาไทยได้");
-      }
-      const trMap = data.translations || {};
-      translatedFindingsMap = { ...translatedFindingsMap, ...trMap };
-      const nextShow = new Set(showThaiFindingIds);
-      for (const f of targets) {
-        if (translatedFindingsMap[f.id]) nextShow.add(f.id);
-      }
-      showThaiFindingIds = nextShow;
-      toast(`แปลรายละเอียดและแนวทางแก้ไขเป็นภาษาไทยครบ ${targets.length} รายการแล้ว`, "success");
-    } catch (err) {
-      toast(`แปลภาษาไทยไม่สำเร็จ: ${err.message}`, "error");
-    } finally {
-      const doneLoading = new Set(translatingFindingIds);
-      for (const f of uncached) doneLoading.delete(f.id);
-      translatingFindingIds = doneLoading;
-      isTranslatingAll = false;
-    }
-  }
-
   async function pushFindingToTracker(f, provider = "github") {
-    const useThai = showThaiFindingIds.has(f.id) && translatedFindingsMap[f.id];
-    const descText = useThai ? translatedFindingsMap[f.id].description || f.description : f.description;
-    const remText = useThai ? translatedFindingsMap[f.id].remediation || f.remediation : f.remediation;
+    const english = englishFindingIds.has(f.id);
+    const [titleText, descText, remText] = FINDING_TEXTS.map((k) => (english && f[`${k}_en`]) || f[k]);
     try {
       const res = await fetch(`${API_BASE}/api/platform/issue-sync`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           provider,
-          title: `${f.title} (${f.id})`,
+          title: `${titleText} (${f.id})`,
           severity: f.severity || "Medium",
           target: f.target || "",
           description: descText || "",
@@ -1569,11 +1535,10 @@ def load_session_blob(raw_bytes):
   }
 
   async function copyFindingRemediation(f) {
-    const useThai = showThaiFindingIds.has(f.id) && translatedFindingsMap[f.id];
-    const descText = useThai ? translatedFindingsMap[f.id].description || f.description : f.description;
-    const remText = useThai ? translatedFindingsMap[f.id].remediation || f.remediation : f.remediation;
+    const english = englishFindingIds.has(f.id);
+    const [titleText, descText, remText] = FINDING_TEXTS.map((k) => (english && f[`${k}_en`]) || f[k]);
     const text = [
-      `[${f.severity}] ${f.title} (${f.id})`,
+      `[${f.severity}] ${titleText} (${f.id})`,
       `มาตรฐาน: ${f.owasp} | ${f.cwe} (${f.category})`,
       `ตำแหน่งที่พบ: ${f.target}`,
       `รายละเอียด: ${descText}`,
@@ -1910,7 +1875,7 @@ def load_session_blob(raw_bytes):
     const q = findingSearch.trim().toLowerCase();
     const matchQuery =
       !q ||
-      (f.title || "").toLowerCase().includes(q) ||
+      `${f.title || ""} ${f.title_en || ""} ${CATEGORY_TH[f.category] || ""}`.toLowerCase().includes(q) ||
       (f.category || "").toLowerCase().includes(q) ||
       (f.owasp || "").toLowerCase().includes(q) ||
       (f.cwe || "").toLowerCase().includes(q) ||
@@ -2039,7 +2004,7 @@ def load_session_blob(raw_bytes):
         </div>
         <div class="mode-copy">
           <span class="mode-name">สแกนเว็บไซต์จริง (Live Web & SPA)</span>
-          <span class="mode-desc">ตรวจ HTTPS/TLS, Headers, CORS, Cookies, JS Secrets, Forms & Crawl ทุกหน้า</span>
+          <span class="mode-desc">ตรวจ HTTPS/TLS, Headers, CORS, Cookies, JS Secrets, Forms ทุกหน้าที่มีลิงก์ถึง</span>
         </div>
       </button>
 
@@ -2350,12 +2315,12 @@ def load_session_blob(raw_bytes):
             </div>
 
             <div class="field-group small">
-              <label for="max-pages-input">หน้าสูงสุดที่ Crawl</label>
+              <label for="max-pages-input">จำนวนหน้าสูงสุดที่ตรวจ</label>
               <input
                 id="max-pages-input"
                 type="number"
                 min="1"
-                max="15"
+                max="500"
                 class="spectra-input"
                 bind:value={maxPages}
                 disabled={scanProfile === "quick" || scanProfile === "nuclei_safe"}
@@ -2817,7 +2782,7 @@ def load_session_blob(raw_bytes):
           <input type="checkbox" bind:checked={useAiEnrichment} />
           <div class="ai-toggle-copy">
             <strong>เปิดใช้ AI Security Architect วิเคราะห์เชิงลึกเพิ่มเติม (Optional)</strong>
-            <span>เอนจินหลักทำงานแบบ Deterministic 100% (รวดเร็วและไม่ต้องพึ่งโควตา AI) หากติ๊กเปิด ระบบจะเรียก Gemini ช่วยสรุปคำแนะนำเพิ่มเติม</span>
+            <span>เอนจินหลักทำงานแบบ Deterministic 100% (รวดเร็วและไม่ต้องพึ่งโควตา AI) หากติ๊กเปิด ระบบจะเรียก Gemini ช่วยสรุปคำแนะนำเพิ่มเติม ส่วนผลภาษาอังกฤษที่ไม่มีคำแปลในระบบจะใช้ Gemini แปลเป็นไทยให้เสมอ</span>
           </div>
         </label>
 
@@ -2985,7 +2950,7 @@ def load_session_blob(raw_bytes):
                       <div class="hist-main">
                         <div class="hist-target">{item.target_label}</div>
                         <div class="hist-meta">
-                          <span class="mode-tag">{item.scan_mode}</span>
+                          <span class="mode-tag">{MODE_TH[item.scan_mode] || item.scan_mode}</span>
                           <span>{item.standard}</span>
                           <span>พบ {item.vulnerabilities_found || 0} ความเสี่ยง</span>
                           {#if item.created_at}
@@ -3031,7 +2996,7 @@ def load_session_blob(raw_bytes):
                 <span>กำลังแสดงรายงานย้อนหลังเมื่อ <strong>{activeHistoryTimestamp}</strong></span>
               </div>
               <button type="button" class="btn-rescan-inline" on:click={runSecurityScan}>
-                สแกนเป้าหมายนี้ซ้ำอีกครั้ง (Re-scan Now)
+                สแกนเป้าหมายนี้ซ้ำอีกครั้ง
               </button>
             </div>
           {/if}
@@ -3140,18 +3105,18 @@ def load_session_blob(raw_bytes):
                 {:else}
                   <span class="score-num">{scanResult.security_score}<small>/100</small></span>
                 {/if}
-                <span class="score-caption">Security Posture Score</span>
+                <span class="score-caption">คะแนนความปลอดภัย</span>
               </div>
             </div>
 
             <div class="severity-counters" role="group" aria-label="กรองตามระดับความรุนแรง">
               {#each [
                 { id: "ALL", label: "ทั้งหมด", count: (scanResult.findings || []).length, cls: "all" },
-                { id: "Critical", label: "Critical", count: scanResult.severity_counts?.Critical || 0, cls: "critical" },
-                { id: "High", label: "High", count: scanResult.severity_counts?.High || 0, cls: "high" },
-                { id: "Medium", label: "Medium", count: scanResult.severity_counts?.Medium || 0, cls: "medium" },
-                { id: "Low", label: "Low", count: scanResult.severity_counts?.Low || 0, cls: "low" },
-                { id: "Info", label: "Info", count: scanResult.severity_counts?.Info || 0, cls: "info" }
+                { id: "Critical", label: "วิกฤต", count: scanResult.severity_counts?.Critical || 0, cls: "critical" },
+                { id: "High", label: "สูง", count: scanResult.severity_counts?.High || 0, cls: "high" },
+                { id: "Medium", label: "ปานกลาง", count: scanResult.severity_counts?.Medium || 0, cls: "medium" },
+                { id: "Low", label: "ต่ำ", count: scanResult.severity_counts?.Low || 0, cls: "low" },
+                { id: "Info", label: "ข้อมูล", count: scanResult.severity_counts?.Info || 0, cls: "info" }
               ] as pill}
                 <button
                   type="button"
@@ -3177,26 +3142,26 @@ def load_session_blob(raw_bytes):
             <div class="quality-gate-card tone-{scanResult.exit_criteria.tone || 'warning'}">
               <div class="qg-header">
                 <div class="qg-left">
-                  <span class="qg-badge">{scanResult.exit_criteria.gate_status}</span>
+                  <span class="qg-badge">{GATE_TH[scanResult.exit_criteria.gate_status] || scanResult.exit_criteria.gate_status}</span>
                   <strong class="qg-label">{scanResult.exit_criteria.gate_label}</strong>
                 </div>
                 <div class="qg-counts">
-                  <span>Blockers: <strong>{scanResult.exit_criteria.blocker_count}</strong></span>
-                  <span>Warnings: <strong>{scanResult.exit_criteria.warning_count}</strong></span>
+                  <span>ต้องแก้ก่อน: <strong>{scanResult.exit_criteria.blocker_count}</strong></span>
+                  <span>ควรแก้: <strong>{scanResult.exit_criteria.warning_count}</strong></span>
                 </div>
               </div>
 
               {#if scanResult.auth_matrix?.rows?.length}
                 <div class="auth-matrix-wrap">
                   <div class="am-title">
-                    Access Control Matrix ({scanResult.auth_matrix.requests_executed}/{scanResult.auth_matrix.max_requests} reqs{scanResult.auth_matrix.circuit_breaker_tripped ? " • Circuit Breaker Tripped" : ""})
+                    ตารางสิทธิ์การเข้าถึง ({scanResult.auth_matrix.requests_executed}/{scanResult.auth_matrix.max_requests} คำขอ{scanResult.auth_matrix.circuit_breaker_tripped ? " • หยุดกลางคันเพราะเซิร์ฟเวอร์ผิดปกติ" : ""})
                   </div>
                   <div class="am-table-scroll">
                     <table class="am-table">
                       <thead>
                         <tr>
                           <th>Endpoint</th>
-                          <th>Allowed</th>
+                          <th>สิทธิ์ที่อนุญาต</th>
                           {#each scanResult.auth_matrix.roles as r}
                             <th>{r}</th>
                           {/each}
@@ -3212,7 +3177,7 @@ def load_session_blob(raw_bytes):
                               <td>
                                 {#if cell}
                                   <span class="am-cell-pill {(cell.verdict || '').toLowerCase()}">
-                                    {cell.verdict} ({cell.status_code || "ERR"})
+                                    {({ PASS: "ผ่าน", FAIL: "ไม่ผ่าน", WARN: "ควรตรวจ", ERROR: "ผิดพลาด" })[cell.verdict] || cell.verdict} ({cell.status_code || "–"})
                                   </span>
                                 {:else}
                                   —
@@ -3229,7 +3194,7 @@ def load_session_blob(raw_bytes):
 
               {#if scanResult.spec_audit?.security_test_cases?.length}
                 <div class="hitl-checklist-box">
-                  <div class="hitl-title">Shift-Left Security Test Cases ที่สร้างให้ทีม QA ({scanResult.spec_audit.security_test_cases.length} เคส)</div>
+                  <div class="hitl-title">เคสทดสอบความปลอดภัยที่สร้างให้ทีม QA ({scanResult.spec_audit.security_test_cases.length} เคส)</div>
                   <ul class="hitl-list">
                     {#each scanResult.spec_audit.security_test_cases as tc}
                       <li><strong>[{tc.id}]</strong> <code>{tc.target}</code> — {tc.test_case}</li>
@@ -3240,7 +3205,7 @@ def load_session_blob(raw_bytes):
 
               {#if scanResult.exit_criteria.manual_hitl_checklist?.length}
                 <div class="hitl-checklist-box">
-                  <div class="hitl-title">Manual HITL Checklist (QA ตรวจสอบปิดท้ายก่อนขึ้น Production)</div>
+                  <div class="hitl-title">รายการที่ QA ต้องตรวจเองก่อนขึ้น Production</div>
                   <ul class="hitl-list">
                     {#each scanResult.exit_criteria.manual_hitl_checklist as item}
                       <li><strong>[{item.category}]</strong> {item.title}</li>
@@ -3272,7 +3237,7 @@ def load_session_blob(raw_bytes):
                   class:active={activeOutputTab === "headers"}
                   on:click={() => (activeOutputTab = "headers")}
                 >
-                  Security Headers & TLS ({scanResult.header_checks.length})
+                  Header ความปลอดภัยและ TLS ({scanResult.header_checks.length})
                 </button>
               {/if}
               <button
@@ -3283,7 +3248,7 @@ def load_session_blob(raw_bytes):
                 class:active={activeOutputTab === "surface"}
                 on:click={() => (activeOutputTab = "surface")}
               >
-                Attack Surface & หน้าเว็บที่สำรวจ
+                หน้าเว็บที่สำรวจ
               </button>
               <button
                 type="button"
@@ -3304,7 +3269,7 @@ def load_session_blob(raw_bytes):
                 on:click={exportHtmlReport}
                 title="ส่งออกรายงานแบบ Standalone HTML พร้อมพิมพ์เป็น PDF"
               >
-                HTML Report
+                รายงาน HTML
               </button>
               <div class="export-dropdown-anchor">
                 <button
@@ -3346,31 +3311,19 @@ def load_session_blob(raw_bytes):
                 placeholder="ค้นหาช่องโหว่ตามชื่อ, หมวดหมู่, OWASP, CWE หรือ URL..."
                 bind:value={findingSearch}
               />
-              {#if translatableFilteredFindings.length > 0}
+              {#if isTranslating || untranslatedCount > 0}
+                <button type="button" class="btn-translate-all" disabled={isTranslating} on:click={translateFindings}>
+                  {isTranslating ? "กำลังแปลเป็นภาษาไทย..." : `แปลไทยที่เหลือ (${untranslatedCount})`}
+                </button>
+              {/if}
+              {#if originals.length > 0}
                 <button
                   type="button"
                   class="btn-translate-all"
-                  class:active={allVisibleShowingThai}
-                  disabled={isTranslatingAll}
-                  on:click={toggleTranslateAllFindings}
+                  aria-pressed={allEnglish}
+                  on:click={() => toggleOriginal(originals.map((f) => f.id), !allEnglish)}
                 >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="m5 8 6 6"/>
-                    <path d="m4 14 6-6 2-3"/>
-                    <path d="M2 5h12"/>
-                    <path d="M7 2h1"/>
-                    <path d="m22 22-5-10-5 10"/>
-                    <path d="M14 18h6"/>
-                  </svg>
-                  <span>
-                    {#if isTranslatingAll}
-                      กำลังแปลภาษาไทย...
-                    {:else if allVisibleShowingThai}
-                      แสดงต้นฉบับ (EN)
-                    {:else}
-                      แปลไทยทั้งหมด ({translatableFilteredFindings.length})
-                    {/if}
-                  </span>
+                  {allEnglish ? "แสดงภาษาไทย" : "ดูต้นฉบับอังกฤษ"}
                 </button>
               {/if}
               {#if filteredFindings.length > 1}
@@ -3414,55 +3367,35 @@ def load_session_blob(raw_bytes):
               <div class="findings-list">
                 {#each filteredFindings as f, fIdx (f.id)}
                   {@const isCollapsed = collapsedFindingIds.has(f.id)}
-                  {@const isTranslating = translatingFindingIds.has(f.id)}
-                  {@const translatedObj = translatedFindingsMap[f.id]}
-                  {@const isShowingThai = showThaiFindingIds.has(f.id) && !!translatedObj}
-                  {@const canTranslate = findingNeedsThai(f)}
+                  {@const showEnglish = englishFindingIds.has(f.id)}
                   <article
                     class="finding-card sev-{(f.severity || 'Info').toLowerCase()}"
                     style="--stagger-idx: {Math.min(fIdx, 8)};"
                   >
                     <div class="finding-top">
                       <div class="finding-badges">
-                        <span class="sev-badge {(f.severity || 'Info').toLowerCase()}">{f.severity}</span>
+                        <span class="sev-badge {(f.severity || 'Info').toLowerCase()}">{SEVERITY_TH[f.severity] || f.severity}</span>
                         {#if scanDiff?.has_baseline}
                           {#if diffNewSet.has(f.id)}
-                            <span class="diff-card-badge new">NEW</span>
+                            <span class="diff-card-badge new">ใหม่</span>
                           {:else if diffOpenSet.has(f.id)}
-                            <span class="diff-card-badge open">OPEN</span>
+                            <span class="diff-card-badge open">ยังไม่แก้</span>
                           {/if}
                         {/if}
                         <span class="std-chip">{f.owasp}</span>
                         <span class="std-chip cyan">{f.cwe}</span>
-                        <span class="cat-label">{f.category}</span>
+                        <span class="cat-label">{CATEGORY_TH[f.category] || f.category}</span>
                       </div>
                       <div class="finding-card-tools">
                         <span class="finding-id">{f.id}</span>
-                        {#if canTranslate}
+                        {#if hasOriginal(f)}
                           <button
                             type="button"
                             class="btn-card-tool btn-card-translate"
-                            class:active={isShowingThai}
-                            disabled={isTranslating}
-                            on:click={() => toggleTranslateFinding(f)}
+                            aria-pressed={showEnglish}
+                            on:click={() => toggleOriginal([f.id], !showEnglish)}
                           >
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                              <path d="m5 8 6 6"/>
-                              <path d="m4 14 6-6 2-3"/>
-                              <path d="M2 5h12"/>
-                              <path d="M7 2h1"/>
-                              <path d="m22 22-5-10-5 10"/>
-                              <path d="M14 18h6"/>
-                            </svg>
-                            <span>
-                              {#if isTranslating}
-                                กำลังแปล...
-                              {:else if isShowingThai}
-                                ต้นฉบับ EN
-                              {:else}
-                                แปลไทย
-                              {/if}
-                            </span>
+                            {showEnglish ? "ภาษาไทย" : "ต้นฉบับ EN"}
                           </button>
                         {/if}
                         <button
@@ -3491,22 +3424,27 @@ def load_session_blob(raw_bytes):
                       </div>
                     </div>
 
-                    <h4 class="finding-title">{f.title}</h4>
+                    <h4 class="finding-title">{(showEnglish && f.title_en) || f.title}</h4>
                     <div class="finding-target">
                       <strong>ตำแหน่งที่ตรวจพบ:</strong> <code>{f.target}</code>
+                      {#if f.affected_urls?.length > 1}
+                        <details class="affected-urls">
+                          <summary>พบทั้งหมด {f.affected_urls.length} ตำแหน่ง</summary>
+                          {#each f.affected_urls as u}
+                            <code>{u}</code>
+                          {/each}
+                        </details>
+                      {/if}
                     </div>
 
                     {#if !isCollapsed}
                       <p class="finding-desc">
-                        {#if isShowingThai}
-                          <span class="th-translated-badge">TH</span>
-                        {/if}
-                        {isShowingThai ? (translatedObj.description || f.description) : f.description}
+                        {(showEnglish && f.description_en) || f.description}
                       </p>
 
                       {#if f.evidence}
                         <div class="evidence-box">
-                          <span class="box-tag">หลักฐานที่ตรวจพบ (Evidence)</span>
+                          <span class="box-tag">หลักฐานที่ตรวจพบ</span>
                           <code>{f.evidence}</code>
                         </div>
                       {/if}
@@ -3517,11 +3455,8 @@ def load_session_blob(raw_bytes):
 
                       {#if f.remediation}
                         <div class="remediation-box">
-                          <strong>แนวทางแก้ไข (Remediation):</strong>
-                          {#if isShowingThai}
-                            <span class="th-translated-badge emerald">TH</span>
-                          {/if}
-                          <span>{isShowingThai ? (translatedObj.remediation || f.remediation) : f.remediation}</span>
+                          <strong>แนวทางแก้ไข:</strong>
+                          <span>{(showEnglish && f.remediation_en) || f.remediation}</span>
                         </div>
                       {/if}
                     {/if}
@@ -3536,7 +3471,7 @@ def load_session_blob(raw_bytes):
               {#each scanResult.header_checks || [] as hc}
                 <div class="header-row status-{hc.status}">
                   <div class="h-status-pill {hc.status}">
-                    {hc.status === "pass" ? "PASS" : hc.status === "warn" ? "WARN" : "FAIL"}
+                    {hc.status === "pass" ? "ผ่าน" : hc.status === "warn" ? "ควรปรับ" : "ไม่ผ่าน"}
                   </div>
                   <div class="h-info">
                     <div class="h-name">{hc.header}</div>
@@ -3561,13 +3496,24 @@ def load_session_blob(raw_bytes):
                 </div>
                 <div class="surf-stat">
                   <span class="surf-num">{(scanResult.attack_surface?.discovered_apis || []).length}</span>
-                  <span class="surf-lbl">API Routes ที่ค้นพบในระบบ</span>
+                  <span class="surf-lbl">เส้นทาง API ที่ค้นพบ</span>
                 </div>
                 <div class="surf-stat">
                   <span class="surf-num">{scanResult.scan_meta?.duration_sec || 0}s</span>
                   <span class="surf-lbl">เวลาที่ใช้สแกนทั้งหมด</span>
                 </div>
               </div>
+
+              {#if scanResult.scan_meta?.coverage}
+                {@const cov = scanResult.scan_meta.coverage}
+                <div class="info-banner coverage-note">
+                  <strong>ตรวจแล้ว {cov.checked} หน้า{cov.first_page_only ? " (เฉพาะหน้าแรก)" : ""}</strong>
+                  {#if cov.waiting}<span>ยังไม่ได้ตรวจอย่างน้อย {cov.waiting} หน้า</span>{/if}
+                  {#if cov.not_checked?.length}<span>ตรวจไม่ได้ {cov.not_checked.length} หน้า ดูสาเหตุในรายการด้านล่าง</span>{/if}
+                  {#if cov.sampled_out}<span>ข้ามหน้ารูปแบบซ้ำ {cov.sampled_out} หน้า</span>{/if}
+                  {#if cov.skipped_risky?.length}<span title={cov.skipped_risky.join("\n")}>ไม่เปิด {cov.skipped_risky.length} ลิงก์ที่อาจออกจากระบบหรือเปลี่ยนข้อมูล</span>{/if}
+                </div>
+              {/if}
 
               {#if (scanResult.attack_surface?.crawled_pages || []).length > 0}
                 <h4 class="sub-heading">หน้าเว็บและ Endpoints ที่ตรวจสอบ ({scanResult.attack_surface.crawled_pages.length})</h4>
@@ -3578,6 +3524,9 @@ def load_session_blob(raw_bytes):
                         {pg.status_code || (pg.error ? "ERR" : pg.note ? "SPEC" : "–")}
                       </span>
                       <code class="surf-url">{pg.method ? `${pg.method} ` : ""}{pg.url}</code>
+                      {#if pg.problem}
+                        <span class="surf-problem">{pg.problem}</span>
+                      {/if}
                       {#if pg.latency_ms}
                         <span class="surf-lat">{pg.latency_ms} ms</span>
                       {/if}
@@ -3804,7 +3753,7 @@ def load_session_blob(raw_bytes):
                 <h4>การเลือก Scan Profile สำหรับเว็บแต่ละประเภท</h4>
                 <ul>
                   <li><strong>Quick Single-Page Audit:</strong> ตรวจหน้าเดียวแบบเร็ว (Headers, TLS, Cookies, JS Secrets) เหมาะสำหรับเช็คด่วน</li>
-                  <li><strong>Full Web &amp; Multi-Page Crawl:</strong> ไต่ลิงก์ภายในเว็บอัตโนมัติ (กำหนดจำนวนหน้าสูงสุดได้) พร้อม Sensitive Path Probe และ Active Safe Probes</li>
+                  <li><strong>Full Web &amp; Multi-Page Crawl:</strong> เปิดอ่านและตรวจทุกหน้าที่มีลิงก์ถึง (กำหนดจำนวนหน้าสูงสุดได้) ไม่กดปุ่ม ไม่ส่งฟอร์ม และไม่เปิดลิงก์ออกจากระบบหรือลบข้อมูล ถ้าตรวจไม่ครบจะไม่ให้คะแนน พร้อม Sensitive Path Probe และ Active Safe Probes</li>
                   <li><strong>SPA Headless Browser (Playwright):</strong> เปิด Chromium จริงเพื่อเรนเดอร์เว็บ React / Vue / Svelte / Angular ก่อนสแกน DOM, JS Bundles และฟอร์มที่สร้างด้วย JavaScript</li>
                 </ul>
               </div>
@@ -5453,28 +5402,7 @@ def load_session_blob(raw_bytes):
     cursor: wait;
   }
 
-  .th-translated-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 1px 6px;
-    margin-right: 6px;
-    border-radius: 8px;
-    font-size: 0.65rem;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    background: rgba(99, 102, 241, 0.2);
-    border: 1px solid rgba(129, 140, 248, 0.38);
-    color: var(--sec-accent-tint);
-    vertical-align: 1px;
-  }
 
-  .th-translated-badge.emerald {
-    background: rgba(16, 185, 129, 0.2);
-    border-color: rgba(52, 211, 153, 0.4);
-    color: var(--sec-emerald-tint);
-    margin-left: 4px;
-  }
 
   .sev-badge {
     font-family: 'Outfit', sans-serif;
@@ -5702,6 +5630,26 @@ def load_session_blob(raw_bytes):
     word-break: break-all;
   }
 
+  .coverage-note {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin-bottom: 14px;
+  }
+  .surf-problem {
+    color: #fbbf24;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .affected-urls summary {
+    cursor: pointer;
+    margin-top: 6px;
+  }
+  .affected-urls code {
+    display: block;
+    margin-top: 4px;
+    overflow-wrap: anywhere;
+  }
   .surf-lat {
     color: var(--text-muted, #94a3b8);
     font-family: var(--font-mono);
