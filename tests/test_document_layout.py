@@ -96,6 +96,26 @@ class Measurements(unittest.TestCase):
         for part in ('Error! Bookmark', 'บทที่ลบไปแล้ว', 'สารบัญ 5 จริง 9', 'ข้อความร่าง'):
             self.assertIn(part, text)
 
+    def test_blank_to_sign_is_not_a_contents_line(self):
+        history = page(1, [line(100, 'ประวัติการแก้ไขเอกสาร'), line(200, '86 การ์ด; ปิด OI-A02 และเพิ่ม OI-A25 ถึง OI-A33'),
+                           line(220, 'ผู้มีส่วนเกี่ยวข้องกับเอกสาร'), line(380, 'Key User (ลูกค้า) _____________________ ทบทวนและอนุมัติ')])
+        result = dl.check_pages([history, *[chapter(i + 1, i) for i in range(1, 5)]])
+        self.assertNotIn('toc', result['checks'])
+        self.assertEqual(keys(result), set())
+
+    def test_contents_page_without_entries(self):
+        note = line(140, 'หมายเหตุ: คลิกขวาที่สารบัญแล้วเลือก Update Field เพื่อแสดงเลขหน้า')
+        for below in ([note], []):
+            result = dl.check_pages([page(1, [line(66, 'สารบัญ'), *below]), *[chapter(i + 1, i) for i in range(1, 5)]])
+            self.assertEqual([(f['layout_check'], f['page_number']) for f in result['findings']], [('toc', 1)])
+            for question in ('จะต้องมีสารบัญหรือ Table of contents', 'สารบัญต้องตรงกับเนื้อหา'):
+                verdict = dl.criterion_verdict(question, result)
+                self.assertEqual((verdict['status'], verdict['page_numbers']), ('FAIL', [1]))
+            self.assertIsNone(dl.criterion_verdict('เอกสารต้องมีสารบัญตาราง', result))
+        # Entries without dots are entries; a title at the foot of a page may have them overleaf
+        for lines in ([line(66, 'สารบัญ'), line(120, '1. บททดสอบ 2')], [line(100, 'คำนำของเอกสาร'), line(700, 'สารบัญ')]):
+            self.assertNotIn('toc', dl.check_pages([page(1, lines), *[chapter(i + 1, i) for i in range(1, 5)]])['checks'])
+
     def test_codes_repeated_and_never_defined(self):
         pages = clean()
         pages[0]['tables'] = [{**table(300, ['รหัส', 'FR-USR-01', 'FR-USR-02', 'VAL-AB-01']), 'page': 1}]

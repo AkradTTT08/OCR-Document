@@ -69,6 +69,26 @@ def _stem(filename):
     return re.sub(r'\s*\(\d+\)$', '', name).strip().lower()
 
 
+_NOT_A_SUBJECT = {'srs', 'doc', 'document', 'version', 'ver', 'rev', 'sprint', 'internal', 'external', 'signed', 'sign', 'final', 'draft',
+                  'copy', 'approved', 'ฉบับ', 'เวอร์ชัน', 'ฉบับร่าง'}
+
+
+def _subject(filename):
+    """What an SRS is about, from its name: "SRS_e-Manifest_AirManifest_v2.0.pdf" -> {e, manifest, air}."""
+    name = re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', re.sub(r'\.\w{2,4}$', '', str(filename or '').strip()))
+    words = re.findall(r'[^\W_]+', name.lower())
+    return frozenset(w for w in words if w not in _NOT_A_SUBJECT and not re.match(r'v?\d', w))
+
+
+def _other_modules(names, srs_names, filename):
+    """SRS of other modules among the sources. Known only when an earlier SRS of the same module is there too;
+    otherwise nothing is left out. What is not an SRS (TOR, meeting notes) can be about every module."""
+    subject = _subject(filename)
+    if not subject or not any(_subject(n) == subject for n in names if n in srs_names):
+        return set()
+    return {n for n in names if n in srs_names and _subject(n) != subject}
+
+
 def _short(value, size):
     if isinstance(value, (list, tuple)):
         value = '; '.join(str(v) for v in value)
@@ -76,10 +96,12 @@ def _short(value, size):
     return text if len(text) <= size else text[:size - 1] + '…'
 
 
-def load_requirements(project_id, filename=None):
-    """{'items': [...oldest source first], 'sources': [...], 'unread': [names], 'older_srs': [names]}.
-    The checked document itself is left out: it always agrees with itself."""
-    empty = {'items': [], 'sources': [], 'unread': [], 'older_srs': []}
+def load_requirements(project_id, filename=None, chosen=None):
+    """{'items': [...oldest source first], 'sources': [...], 'unread': [names], 'older_srs': [names],
+    'left_out': [names], 'choices': [every source, with 'used']}.
+    The checked document itself is left out: it always agrees with itself.
+    chosen: names of the sources a person picked; without it the SRS of other modules are left out."""
+    empty = {'items': [], 'sources': [], 'unread': [], 'older_srs': [], 'left_out': [], 'choices': []}
     if not project_id:
         return empty
     from db_ingestion import get_db_connection
@@ -117,6 +139,10 @@ def load_requirements(project_id, filename=None):
             'source': doc['name'], 'date': source_date(doc['name']),
         })
         counts[doc['name']] = counts.get(doc['name'], 0) + 1
+    picked = set(chosen or ()) & set(counts)
+    srs_names = {d['name'] for d in docs.values() if d['category'].lower() == 'srs' or d['name'].lower().startswith('srs')}
+    left_out = set(counts) - picked if picked else _other_modules(counts, srs_names, filename)
+    items = [r for r in items if r['source'] not in left_out]
     items.sort(key=lambda r: (r['date'] or date.min, r['source'], r['code']))
     for n, item in enumerate(items, 1):
         item['id'] = f'R{n}'
@@ -132,7 +158,8 @@ def load_requirements(project_id, filename=None):
             older.append(doc['name'])
     sources = [{'name': n, 'count': c, 'date': str(source_date(n) or '')} for n, c in counts.items()]
     sources.sort(key=lambda s: (s['date'], s['name']))
-    return {'items': items, 'sources': sources, 'unread': sorted(unread), 'older_srs': sorted(older)}
+    return {'items': items, 'sources': [s for s in sources if s['name'] not in left_out], 'unread': sorted(unread), 'older_srs': sorted(older),
+            'left_out': sorted(left_out), 'choices': [{**s, 'used': s['name'] not in left_out} for s in sources]}
 
 
 def baseline_context(reference, max_chars=45000):
@@ -462,11 +489,11 @@ def _pages_of(doc_text):
     return every, body or every
 
 
-def check_requirements(doc_text, project_id, filename=None, reference=None, progress=None):
+def check_requirements(doc_text, project_id, filename=None, reference=None, progress=None, chosen=None):
     """Compare the document with every stored requirement of the project. Never raises: a check that could not
     run is FAILED, which counts as not checked."""
     try:
-        reference = reference or load_requirements(project_id, filename)
+        reference = reference or load_requirements(project_id, filename, chosen)
         return _check(doc_text, reference, progress or (lambda message: None))
     except Exception as e:
         logger.error(f'Requirement check failed: {e}', exc_info=True)
@@ -499,7 +526,7 @@ def _check(doc_text, reference, progress):
     _, pages = _pages_of(doc_text)
     quotes = _Quotes(pages)
     base = {'items': [], 'counts': {}, 'sources': reference['sources'], 'total': len(reference['items']),
-            'unsourced': [], 'questions': [], 'older_srs': reference['older_srs'], 'gaps': _unread_gaps(reference)}
+            'unsourced': [], 'questions': [], 'older_srs': reference['older_srs'], 'left_out': reference.get('left_out') or [], 'gaps': _unread_gaps(reference)}
     if not reference['items']:
         progress('ไม่มี Requirement ในระบบให้เทียบ กำลังเตรียมคำถามให้ PO ยืนยัน...')
         base['gaps'].insert(0, no_reference_gap())
@@ -608,7 +635,7 @@ def check_client_answers(doc_text, reference, answers):
     of our own AI, and what it did not answer or cannot prove is left to a person. Never raises."""
     try:
         base = {'items': [], 'counts': {}, 'sources': reference['sources'], 'total': len(reference['items']), 'unsourced': [],
-                'questions': [], 'older_srs': reference['older_srs'], 'gaps': _unread_gaps(reference), 'checked_by': 'mcp_client'}
+                'questions': [], 'older_srs': reference['older_srs'], 'left_out': reference.get('left_out') or [], 'gaps': _unread_gaps(reference), 'checked_by': 'mcp_client'}
         if not reference['items']:
             return {**base, 'status': NO_REFERENCE, 'gaps': [no_reference_gap(), *base['gaps']]}
         _, pages = _pages_of(doc_text)
@@ -680,6 +707,8 @@ def requirement_verdict(question, check):
     counts = check['counts']
     summary = f"เทียบกับ Requirement ในระบบ {check['total']} รายการ จากเอกสาร {len(check['sources'])} ฉบับ: " + \
         ', '.join(f'{LABELS[s]} {counts[s]}' for s in LABELS if counts.get(s))
+    if check.get('left_out'):
+        summary += f" (ไม่ได้เทียบกับอีก {len(check['left_out'])} ฉบับที่ไม่ได้เลือกหรือเป็นของโมดูลอื่น)"
     bad = sorted((r for r in check['items'] if r['status'] in PROBLEMS), key=lambda r: PROBLEMS.index(r['status']))
     if bad:
         evidence = ' | '.join(f"[{r['code']} · {r['source']}] {r['title']}: {LABELS[r['status']]}" for r in bad[:8])
@@ -696,7 +725,7 @@ def stored_part(check):
     if not check:
         return None
     keep = [r for r in check['items'] if r['status'] in (*PROBLEMS, UNVERIFIED, OUT_OF_SCOPE)]
-    return {**{k: check[k] for k in ('status', 'counts', 'sources', 'total', 'unsourced', 'questions', 'older_srs', 'gaps')}, 'items': keep}
+    return {**{k: check[k] for k in ('status', 'counts', 'sources', 'total', 'unsourced', 'questions', 'older_srs', 'gaps')}, 'left_out': check.get('left_out') or [], 'items': keep}
 
 
 def requirement_findings(check):
@@ -763,6 +792,8 @@ def requirement_report(check):
             out.append(f"\n### ข้อกำหนดใน SRS ที่ไม่พบที่มา ให้ PO ยืนยัน ({len(check['unsourced'])})\n\n| รหัส | ข้อความใน SRS |\n|---|---|")
             out.extend(f"| {u['code']} | {_cell(u['text'])} |" for u in check['unsourced'])
     notes = [g[len(GAP):] for g in check['gaps']]
+    if check.get('left_out'):
+        notes.append(f"เอกสารที่ไม่ได้เลือกหรือเป็นของโมดูลอื่น: {', '.join(check['left_out'])}")
     if check['older_srs']:
         notes.append(f"มี SRS ฉบับอื่นในระบบที่ไม่ได้นำมาเทียบ: {', '.join(check['older_srs'])}")
     if notes:

@@ -31,6 +31,7 @@ from core.project_access import (
 from core.qa_helpers import (
     _attach_finding_pages,
     _build_page_issue_summary,
+    _check_findings_against_document,
     _filter_false_future_be_date_findings,
     _filter_irrelevant_frontmatter_findings,
     _filter_ocr_artifact_typo_findings,
@@ -423,6 +424,20 @@ def cancel_qa_consult_scan():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@bp.route('/api/qa_consult/requirement_sources', methods=['GET'])
+def requirement_sources():
+    """The documents of a project an SRS can be compared with; 'used' marks those compared when nobody chooses."""
+    project_id, err = authorize_project(request.args.get('project_id', ''))
+    if err:
+        return err
+    try:
+        found = requirement_check.load_requirements(project_id, request.args.get('filename', ''))
+        return jsonify({'success': True, 'sources': found['choices']})
+    except Exception as e:
+        logger.error(f'Could not list the requirement sources: {e}', exc_info=True)
+        return jsonify({'success': False, 'error': 'โหลดรายการเอกสารอ้างอิงไม่สำเร็จ'}), 500
+
+
 @bp.route('/api/qa_consult', methods=['POST', 'OPTIONS'])
 def qa_consult_api():
     if request.method == 'OPTIONS':
@@ -447,6 +462,12 @@ def qa_consult_api():
             doc_type = json.loads(doc_type_raw)
         except Exception:
             doc_type = [doc_type_raw] if doc_type_raw else []
+
+        try:
+            chosen_sources = json.loads(request.form.get('requirement_sources') or '[]')
+            chosen_sources = [str(s) for s in chosen_sources] if isinstance(chosen_sources, list) else []
+        except ValueError:
+            chosen_sources = []
 
         # parse skill_id array safely (handles JSON array, comma-separated IDs/names, or single string)
         skill_ids = []
@@ -668,7 +689,7 @@ def qa_consult_api():
                     except Exception as e:
                         logger.error(f"Failed to fetch available project MD docs: {e}")
                     try:
-                        reference = requirement_check.load_requirements(project_id, raw_original_filename)
+                        reference = requirement_check.load_requirements(project_id, raw_original_filename, chosen_sources)
                         structured_reqs_context = requirement_check.baseline_context(reference)
                     except Exception as req_err:
                         logger.warning(f"Failed to load structured_requirements for QA Consult: {req_err}")
@@ -849,6 +870,7 @@ def qa_consult_api():
                         coverage_gaps.append('แปลงรายงานเป็นรายการประเด็นด้วย AI ไม่สำเร็จ รายการประเด็นอาจไม่ครบ ให้อ่านรายงานฉบับเต็มประกอบ')
                     qa_findings = _filter_false_future_be_date_findings(qa_findings, doc_text=extracted_text)
                     qa_findings = _attach_finding_pages(qa_findings, pages_list)
+                    qa_findings = _check_findings_against_document(qa_findings, pages_list)
                     qa_findings = _filter_ocr_artifact_typo_findings(qa_findings, pages_list)
                     qa_findings = _filter_irrelevant_frontmatter_findings(qa_findings, pages_list)
                 except Exception as pf_err:
@@ -867,7 +889,7 @@ def qa_consult_api():
                     msg_queue.put({'type': 'progress', 'pct': 78, 'message': 'กำลังเทียบกับ Requirement ในระบบ...'})
                     compared = requirement_check.check_requirements(
                         extracted_text, project_id, original_filename, reference,
-                        lambda message: msg_queue.put({'type': 'progress', 'pct': 80, 'message': message}))
+                        lambda message: msg_queue.put({'type': 'progress', 'pct': 80, 'message': message}), chosen_sources)
                     qa_findings = [*(qa_findings or []), *requirement_check.requirement_findings(compared)]
                     report = f"{report}\n\n{requirement_check.requirement_report(compared)}"
 

@@ -854,6 +854,30 @@
   /** @type {any} */
   let file = null;
 
+  // Documents of the project whose requirements an SRS is compared with
+  /** @type {{name: string, count: number, used: boolean}[]} */
+  let requirementSources = [];
+  let requirementSourcesKey = '';
+  $: usedSources = requirementSources.filter(s => s.used);
+  $: loadRequirementSources(file?.name || '', selectedProjectObj?.id || selectedProjectObj?.project_id || '');
+
+  /** @param {string} filename @param {string} projectId */
+  async function loadRequirementSources(filename, projectId) {
+    const key = filename && projectId ? `${projectId}|${filename}` : '';
+    if (key === requirementSourcesKey) return;
+    requirementSourcesKey = key;
+    requirementSources = [];
+    if (!key) return;
+    try {
+      const res = await fetch(`/api/qa_consult/requirement_sources?${new URLSearchParams({ project_id: projectId, filename })}`);
+      const data = await res.json();
+      // Another file or project may have been picked meanwhile
+      if (key === requirementSourcesKey && data.success) requirementSources = data.sources || [];
+    } catch (e) {
+      console.warn('Could not load the requirement sources', e);
+    }
+  }
+
   const EMAIL_HISTORY_KEY = 'qa_consult_email_history';
   const EMAIL_DISMISSED_KEY = 'qa_consult_email_dismissed';
   const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1542,6 +1566,9 @@
     formData.append("doc_type", JSON.stringify(selectedDocTypes));
     formData.append("email", finalEmail);
     formData.append("skill_id", JSON.stringify(selectedSkills));
+    if (usedSources.length > 0) {
+      formData.append("requirement_sources", JSON.stringify(usedSources.map(s => s.name)));
+    }
     if (selectedProjectObj) {
       formData.append("project_id", pId);
       formData.append("project_name", `${selectedProjectObj.project_code || ''} ${selectedProjectObj.name || ''}`.trim() || 'Unknown Project');
@@ -2710,6 +2737,27 @@
               {/if}
             </div>
           </div>
+
+          {#if requirementSources.length > 1}
+            <fieldset class="req-sources">
+              <legend>เทียบกับ Requirement จากเอกสาร <span>(ใช้เมื่อตรวจ SRS)</span></legend>
+              {#each requirementSources as source (source.name)}
+                <label class="req-source">
+                  <input
+                    type="checkbox"
+                    bind:checked={source.used}
+                    disabled={source.used && usedSources.length === 1}
+                  />
+                  <span class="req-source-name">{source.name}</span>
+                  <span class="req-source-count">{source.count} ข้อ</span>
+                </label>
+              {/each}
+              <p class="req-sources-note">
+                เลือก {usedSources.reduce((sum, s) => sum + s.count, 0)} จาก {requirementSources.reduce((sum, s) => sum + s.count, 0)} ข้อ
+                • เลือกเฉพาะฉบับที่เกี่ยวข้อง จะประหยัดค่า AI และไม่แจ้งว่าขาดเรื่องของโมดูลอื่น
+              </p>
+            </fieldset>
+          {/if}
 
           <div class="setting-group relative">
             <label>ทักษะ AI (AI Skill)</label>
@@ -3951,6 +3999,54 @@
     flex-direction: column;
     gap: 8px;
     min-width: 0;
+  }
+  .req-sources {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 10px;
+  }
+  .req-sources legend {
+    padding: 0 6px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-main, #f8fafc);
+  }
+  .req-sources legend span {
+    font-size: 11px;
+    font-weight: normal;
+    color: #94a3b8;
+  }
+  .req-source {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-main, #f8fafc);
+    cursor: pointer;
+  }
+  .req-source input {
+    flex-shrink: 0;
+    margin-top: 3px;
+  }
+  .req-source-name {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .req-source-count {
+    flex-shrink: 0;
+    color: #94a3b8;
+  }
+  .req-sources-note {
+    margin: 2px 0 0;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #94a3b8;
   }
   .setting-group label {
     font-size: 13.5px;

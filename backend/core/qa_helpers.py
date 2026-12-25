@@ -586,6 +586,64 @@ def _attach_finding_pages(qa_findings: list[dict], pages_list: list[dict]) -> li
     return enriched
 
 
+_DOC_CODE_RE = re.compile(r'\b[A-Z]{2,6}(?:-[A-Z]{2,6}){0,2}-[A-Z]?\d{2,3}\b')
+
+
+def _check_findings_against_document(qa_findings: list[dict], pages_list: list[dict]) -> list[dict]:
+    """
+    What the document itself can say about the AI's findings, by the codes they name (SCR-A18, BR-AM-10):
+    - "the picture is missing" is dropped when a picture has its caption under the heading of that code
+    - a page without the code the finding is located at becomes the page where that code has its heading
+    - a code that is nowhere in the document came from somewhere else: a person is told so
+    """
+    pages = sorted((int(p['page_number']), p.get('text') or '') for p in (pages_list or []) if p.get('page_number') and p.get('page_role') != 'toc')
+    whole = '\n'.join(text for _, text in pages)
+    known = set(_DOC_CODE_RE.findall(re.sub(r'-\s+', '-', whole))) | set(_DOC_CODE_RE.findall(whole))
+    if not known:
+        return qa_findings
+    headings = [(number, m.start(), m.group(1)) for number, text in pages
+                for m in re.finditer(rf'(?m)^[#*\s]*({_DOC_CODE_RE.pattern})[ \t*]+\S', text)]
+
+    def section(code):
+        """The text from the only heading of the code to the next heading of the same kind."""
+        own = [i for i, h in enumerate(headings) if h[2] == code]
+        if len(own) != 1:
+            return ''
+        kind = code.split('-')[0]
+        number, at, _ = headings[own[0]]
+        end = next((h for h in headings[own[0] + 1:] if h[2].split('-')[0] == kind), (pages[-1][0], len(pages[-1][1]), ''))
+        return '\n'.join(text[at if n == number else 0:end[1] if n == end[0] else None] for n, text in pages if number <= n <= end[0])
+
+    kept = []
+    for f in qa_findings or []:
+        said = ' '.join(str(f.get(k) or '') for k in ('issue', 'location', 'document_page', 'correct_value', 'recommendation'))
+        said = re.sub(r'\S+\.(?:pdf|docx?|md|txt|xlsx?)\b', ' ', said, flags=re.I)
+        codes = list(dict.fromkeys(_DOC_CODE_RE.findall(said)))
+        if re.search(r'(?:ขาด|ไม่มี|ไม่พบ)\s*(?:ภาพ|รูป|mockup|wireframe)', str(f.get('issue') or ''), re.I):
+            screens = [c for c in codes if c.startswith(('SCR', 'UI'))]
+            if screens and all(re.search(r'(?m)^\W*(?:รูป|ภาพ|Figure)\S*\s*(?:\(|\d)', section(c)) for c in screens):
+                logger.info(f"Dropped a finding about a missing picture that is there: {screens}")
+                continue
+        place = str(f.get('location') or '') + ' ' + str(f.get('document_page') or '')
+        at = [c for c in codes if c in place]
+        text_of = dict(pages)
+        page = f.get('page_number')
+        homes = {h[0] for h in headings if at and h[2] == at[0]}
+        if page in text_of and len(at) == 1 and len(homes) == 1 and page not in homes and at[0] not in text_of[page] and at[0] not in str(f.get('found_incorrect') or ''):
+            home = homes.pop()
+            if abs(home - page) <= 2 and not (page > home and section(at[0]) and str(f.get('found_incorrect') or '-') in section(at[0]) and str(f.get('found_incorrect') or '-') in text_of[page]):
+                for key in ('location', 'document_page', 'page_label'):
+                    if f.get(key):
+                        f[key] = re.sub(rf'(หน้า\s*){page}\b', rf'\g<1>{home}', str(f[key]))
+                f['page_number'] = home
+        strange = [c for c in codes if c not in known]
+        if strange:
+            f['recommendation'] = f"{f.get('recommendation') or ''} (รหัส {', '.join(strange)} ไม่มีในเอกสารนี้ AI อาจจำมาจากเอกสารอื่น ให้คนตรวจก่อนแก้)".strip()
+            f['needs_review'] = True
+        kept.append(f)
+    return kept
+
+
 def attach_page_highlight_boxes(pages_list: list[dict], qa_findings: list[dict], page_boxes_map: dict | None = None) -> list[dict]:
     """
     Compute normalized [0..1] highlight overlay rectangles (`highlight_boxes`) on every page image

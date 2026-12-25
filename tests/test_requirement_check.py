@@ -184,11 +184,11 @@ class Sources(unittest.TestCase):
         self.assertEqual(rc.source_date('69-02-13_69A_MOM.pdf'), date(2026, 2, 13))
         self.assertIsNone(rc.source_date('69D_PP_KOF.pdf'))
 
-    def load(self, docs, rows, filename=None):
+    def load(self, docs, rows, filename=None, chosen=None):
         cur = mock.Mock()
         cur.fetchall.side_effect = [docs, rows]
         with mock.patch('db_ingestion.get_db_connection', return_value=mock.Mock(cursor=lambda: cur)):
-            return rc.load_requirements('p', filename)
+            return rc.load_requirements('p', filename, chosen)
 
     def test_what_counts_as_a_source(self):
         docs = [('a', '2569-08-05_B.pdf', 'Requirements', None), ('b', '2569-07-09_A.pdf', 'Requirements', None),
@@ -197,6 +197,36 @@ class Sources(unittest.TestCase):
         ref = self.load(docs, rows, 'My SRS (2).pdf')
         self.assertEqual([r['title'] for r in ref['items']], ['from b', 'from a'])  # oldest first, not itself, no test cases
         self.assertEqual((ref['unread'], ref['older_srs']), (['New TOR.pdf'], ['Old SRS.pdf']))
+
+    def test_srs_of_other_modules_are_left_out(self):
+        names = ['SRS_e-Manifest_AirManifest_v1.0_Internal_Signed.pdf', 'SRS_e-Manifest_CarManifest_v2_Internal_Signed.pdf',
+                 'SRS_e-Manifest_Sea-Manifest_Sprint69-39-45_v2.0.pdf', '69-02-13_MOM.pdf']
+        docs = [(str(i), n, 'Requirements' if 'MOM' in n else 'SRS', None) for i, n in enumerate(names)]
+        rows = [(1, str(i), 'REQ-001', n, '', '', [], [], '') for i, n in enumerate(names)]
+
+        def used(filename, chosen=None, docs=docs, rows=rows):
+            ref = self.load(docs, rows, filename, chosen)
+            kept = {r['source'] for r in ref['items']}
+            self.assertEqual(kept, {s['name'] for s in ref['sources']})
+            self.assertEqual(kept, {s['name'] for s in ref['choices'] if s['used']})
+            self.assertEqual(kept | set(ref['left_out']), {n for n in names if any(d[1] == n for d in docs)})
+            return sorted(names.index(n) for n in kept)
+
+        self.assertEqual(used('SRS_e-Manifest_AirManifest_v2.0.pdf'), [0, 3])  # notes are about every module
+        self.assertEqual(used('SRS_e-Manifest_Sea-Manifest_Sprint69-39-49_v3.0.pdf'), [2, 3])
+        # No earlier SRS of the module, or a name that says nothing: everything is compared
+        for filename in ('SRS_e-Manifest_Warehouse_v1.pdf', '69D-REQ-SRS_69-12-15_V1.0.0.pdf', 'SRS_v2.pdf', None):
+            self.assertEqual(used(filename), [0, 1, 2, 3], filename)
+        self.assertEqual(used('SRS_e-Manifest_AirManifest_v2.0.pdf', docs=docs[1:], rows=rows[1:]), [1, 2, 3])
+        # A person's choice wins; names that are not there choose nothing
+        self.assertEqual(used('SRS_e-Manifest_AirManifest_v2.0.pdf', [names[1]]), [1])
+        self.assertEqual(used('SRS_e-Manifest_AirManifest_v2.0.pdf', ['x.pdf']), [0, 3])
+
+    def test_what_was_left_out_is_said(self):
+        res = check({**reference(req(1, 'x')), 'left_out': ['Car.pdf']}, {'R1': MATCH})
+        self.assertEqual((rc.requirement_verdict(Q, res)['status'], res['gaps']), ('PASS', []))
+        self.assertIn('อีก 1 ฉบับ', rc.requirement_verdict(Q, rc.stored_part(res))['remarks'])
+        self.assertIn('Car.pdf', rc.requirement_report(res))
 
     def test_context_has_all_with_source(self):
         items = [req(n, f'เรื่องที่ {n}', f'2569-07-{n % 9 + 1}_P.pdf') for n in range(1, 180)]

@@ -113,6 +113,14 @@ class SavedScans(Base):
                 for who, tx in ((USER_A, "1"), (USER_CODE, "1"), (USER_ALL, "2"), (USER_ALL, "3"), (ADMIN, "2")):
                     self.assertNotIn(self.status(who, method, url.format(tx)), (401, 403), (who, tx))
 
+    def test_requirement_sources(self):
+        url = "/api/qa_consult/requirement_sources?filename=SRS.pdf&project_id="
+        with mock.patch("requirement_check.load_requirements", return_value={"choices": [{"name": "a.pdf", "count": 1, "used": True}]}) as load:
+            for who, project, code in ((None, A, 401), (USER_A, B, 403), (USER_NONE, A, 403)):
+                self.assertEqual(self.status(who, "GET", url + project), code)
+            load.assert_not_called()
+            self.assertEqual(self.call(USER_A, "GET", url + A).get_json()["sources"][0]["name"], "a.pdf")
+
     def test_denied_delete_deletes_nothing(self):
         self.call(USER_A, "DELETE", "/api/qa_transactions/2")
         self.calls["delete_qa_transaction"].assert_not_called()

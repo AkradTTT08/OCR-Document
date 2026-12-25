@@ -15,6 +15,9 @@ MM = 72 / 25.4  # points per millimetre
 _HEADING_RE = re.compile(r'^(\d{1,2}(?:\.\d{1,2}){0,3})(\.?)\s+(?=[^\d\s])')
 _CAPTION_RE = re.compile(r'^(ตาราง(?:ที่)?|รูป(?:ภาพ)?(?:ที่)?|ภาพ(?:ที่)?|Table|Figure)\s*(\d{1,3})\b[.:]?\s*(.*)$', re.I)
 _LEADER_RE = re.compile(r'(?:\.{4,}|…{2,}|_{4,})\s*(.*)$')
+_CONTENTS_TITLE_RE = re.compile(r'^(?:\d{1,2}\.?\s+)?(?:สารบัญ|table\s+of\s+contents|contents)\s*(?:\(.*\))?$', re.I)
+# What Word leaves in a table of contents that was never filled in
+_CONTENTS_NOTE_RE = re.compile(r'update\s*field|อัปเดตฟิลด์|no table of contents entries|ไม่พบรายการสารบัญ', re.I)
 _CODE_RE = re.compile(r'\b([A-Z]{2,6}(?:-[A-Z]{2,6}){0,2})-(\d{2,3}[A-Z]?)(?![\dA-Z])')
 _DRAFT_RES = (
     re.compile(r'(?:จะ\s*)?(?:update|อัปเดต|อัพเดต|แก้(?:ไข)?|เพิ่ม(?:เติม)?|ใส่)\s*(?:ที\s*หลัง|ภายหลัง)', re.I),
@@ -50,6 +53,67 @@ def _squash(text):
 
 def _family(font):
     return re.sub(r'[-,]?(?:SemiBold|Semibold|Black|Light|Medium|Bold|Italic|Oblique|Regular|MT)+$', '', font.split('+')[-1]) or font
+
+
+def _is_mark(char):
+    """A Thai vowel or tone mark that stands above or below a consonant."""
+    return char == '\u0e31' or '\u0e34' <= char <= '\u0e3a' or '\u0e47' <= char <= '\u0e4e'
+
+
+def _marks_in_place(chars):
+    """Some PDFs give a mark before the line it belongs to: "ั 1.3 นิยาม" for "1.3 นิยาม...ศัพท์". The number of the
+    heading is then not at the start. Such marks go back behind the consonant they were drawn on."""
+    n = 0
+    while n < len(chars) and (_is_mark(chars[n][2]) or not chars[n][2].strip()):
+        n += 1
+    marks, rest = [c for c in chars[:n] if c[2].strip()], list(chars[n:])
+    if not marks or not rest:
+        return chars
+    for mark in marks:
+        spot = max((i for i, c in enumerate(rest) if '\u0e01' <= c[2] <= '\u0e2e' and c[1] <= mark[0] + 0.5),
+                   key=lambda i: rest[i][1], default=None)
+        if spot is None:
+            continue
+        while spot + 1 < len(rest) and _is_mark(rest[spot + 1][2]):
+            spot += 1
+        rest.insert(spot + 1, mark)
+    return rest
+
+
+def _column(line, char):
+    """Which table cell of its line a character is in; None outside tables."""
+    if not line['table']:
+        return None
+    return id(line['table']), sum(edge <= char[0] + 1 for edge in line['table']['cols'])
+
+
+def _text_with_whole_codes(page):
+    """The text of a page with codes that wrapped after a hyphen put together, but never over two table cells:
+    "BR-" at the end of one column and "43)" at the start of another are not BR-43."""
+    out, last = '', None
+    for line in page['lines']:
+        seen = [c for c in line['chars'] if c[2].strip()]
+        if not seen:
+            continue
+        same_cell = iter([_column(line, a) == _column(line, b) for a, b in zip(seen, seen[1:]) if a[2] in '-\ufffe' and b[2].isdigit()])
+        text = re.sub(r'-(\s*)(?=\d)', lambda m: '-' if next(same_cell, False) else m.group(0), line['text'])
+        wrapped = out.endswith('-') and re.match(r'\d{2,3}\b', text) and last == _column(line, seen[0])
+        out += ('' if wrapped or not out else '\n') + text
+        last = _column(line, seen[-1])
+    return out
+
+
+def _column_texts(page):
+    """The text of each table column from top to bottom, so that a code wrapped inside a cell is whole."""
+    columns = defaultdict(list)
+    for line in page['lines']:
+        if line['table']:
+            cells = defaultdict(list)
+            for char in line['chars']:
+                cells[_column(line, char)].append(char)
+            for key, chars in cells.items():
+                columns[key].append(_line_text(chars).strip())
+    return [re.sub(r'-\n(?=[A-Z\d])', '-', '\n'.join(t for t in texts if t)) for texts in columns.values()]
 
 
 def _line_text(chars):
@@ -98,6 +162,7 @@ def _read_page(page, number, normalize):
     for y, chars in sorted(rows.items()):
         if lines and y - lines[-1]['y'] <= 1:  # the same line, rounded to two values
             chars = lines.pop()['chars'] + chars
+        chars = _marks_in_place(chars)
         seen = [c for c in chars if c[2].strip()]
         if not seen:
             continue
@@ -198,7 +263,8 @@ def _toc(pages):
         if page['number'] > max(15, len(pages) * 0.2):
             break
         leaders = [l for l in page['lines'] if _LEADER_RE.search(l['text'])]
-        if not leaders:
+        # A blank to sign or fill in ("ผู้อนุมัติ ______") looks like a leader but leads to no page number
+        if not any('Error!' in l['text'] or re.match(r'\d{1,3}$', _LEADER_RE.search(l['text']).group(1).strip()) for l in leaders):
             continue
         if len(leaders) >= 4:
             toc_pages.append(page['number'])
@@ -224,6 +290,32 @@ def _toc(pages):
     return entries, broken, toc_pages
 
 
+def _empty_toc(pages):
+    """Pages with the title of the contents and no entries below it, only the note to update the field."""
+    empty = []
+    for page in pages:
+        if page['number'] > max(15, len(pages) * 0.2):
+            break
+        lines = [l for l in page['lines'] if page['height'] * 0.06 < l['y'] < page['height'] * 0.94]
+        title = next((l for l in lines if _CONTENTS_TITLE_RE.match(l['text'].strip())), None)
+        if not title:
+            continue
+        below = [l for l in lines if l['y'] > title['y'] + 1]
+        # A title low on the page may have its entries on the next one
+        if all(_CONTENTS_NOTE_RE.search(l['text']) for l in below) and (below or title['y'] < page['height'] * 0.5):
+            empty.append(page['number'])
+    return empty
+
+
+def _same_heading(one, other):
+    """The same number and the same letters: vowels and tone marks of one of them may have come out in another order."""
+    a, b = _HEADING_RE.match(one), _HEADING_RE.match(other)
+    if not a or not b or a.group(1) != b.group(1):
+        return False
+    a, b = Counter(_squash(one)), Counter(_squash(other))
+    return sum(((a - b) + (b - a)).values()) <= 1
+
+
 def _majority(values, share=0.6, least=4):
     """The usual value, or None when the document has no clear habit."""
     if len(values) < least:
@@ -242,6 +334,10 @@ def _check_traceability(body_pages, headings, defined, add, checks, before):
     else:
         return
     wanted = {k for k in defined if re.match(r'(?:FR|REQ|UR|SR|UC)-', k)}
+    by_heading = not wanted
+    if by_heading:  # each requirement under its own heading, "FR-VS-01 ...", instead of in one table
+        starts = [_CODE_RE.match(l['text']) for p in body_pages if p['number'] < start for l in p['lines'] if not l['table'] and l['bold'] > 0.5]
+        wanted = {m.group() for m in starts if m and re.match(r'(?:FR|REQ|UR|SR|UC)-', m.group())}
     covered, beyond, nums = set(), {}, []
     last = defaultdict(int)
     for k in wanted:
@@ -250,7 +346,13 @@ def _check_traceability(body_pages, headings, defined, add, checks, before):
     for page in body_pages:
         if not start <= page['number'] <= end:
             continue
-        text = '\n'.join([l['text'] for l in page['lines']] + [c for t in page['tables'] for c in t['first_column']])
+        text = '\n'.join([l['text'] for l in page['lines']] + [c for t in page['tables'] for c in t['first_column']] + _column_texts(page))
+        # "FR-AM-01, 02, 13 ถึง 15": the numbers after the first belong to the same group
+        for hit in re.finditer(r'\b((?:FR|REQ|UR|SR|UC)(?:-[A-Z]{2,6}){0,2})-(\d{2,3})((?:\s*(?:,|/|และ|ถึง)\s*\d{2,3}(?![\d-]))+)', text):
+            before_it = int(hit.group(2))
+            for sign, number in re.findall(r'(,|/|และ|ถึง)\s*(\d{2,3})', hit.group(3)):
+                covered |= {(hit.group(1), n) for n in range(before_it if sign == 'ถึง' else int(number), int(number) + 1)}
+                before_it = int(number)
         for hit in re.finditer(r'\b((?:FR|REQ|UR|SR|UC)(?:-[A-Z]{2,6}){0,2})-(\d{2,3})(?:\s*[–—-]\s*(\d{2,3})(?!\d))?', text):
             group, first, final = hit.group(1), int(hit.group(2)), int(hit.group(3) or hit.group(2))
             nums.append(page['number'])
@@ -264,6 +366,8 @@ def _check_traceability(body_pages, headings, defined, add, checks, before):
         group, number = k.rsplit('-', 1)
         if (group, int(re.sub(r'\D', '', number))) not in covered:
             missing[group].append(number)
+    if missing and by_heading:
+        return  # the matrix may write these codes in a short form ("CL-17" for FR-CL-17), so this proves nothing
     if missing:
         add('trace', 'High', f'Traceability Matrix ไม่ครอบคลุม {sum(map(len, missing.values()))} จาก {len(wanted)} ข้อกำหนด',
             ', '.join(f'{g}-{v[0]}' + (f' ถึง {v[-1]}' if len(v) > 1 else '') for g, v in missing.items()), 'เพิ่มข้อกำหนดที่ขาดลงใน Traceability Matrix และแก้ช่วงรหัสให้ตรง', nums)
@@ -289,14 +393,19 @@ def check_pages(pages):
         })
 
     entries, broken, toc_pages = _toc(pages)
+    empty_toc = [] if entries else _empty_toc(pages)
     # Numbered body text starts after the contents; a last contents line may share a page with chapter 1
     toc_end = toc_pages[-1] if toc_pages else 0
     body = []
+    tops = Counter(l['text'] for p in pages for l in p['lines'] if l['y'] < p['height'] * 0.08)
     for page in pages:
         if page['number'] <= toc_end:
             continue
         for line in page['lines']:
             in_margin = line['y'] < page['height'] * 0.08 or line['y'] > page['height'] * 0.94
+            # A chapter that starts a page can stand as high as a page header, but a header is on many pages
+            if line['y'] < page['height'] * 0.08 and line['bold'] > 0.5 and tops[line['text']] == 1 and _HEADING_RE.match(line['text']):
+                in_margin = False
             line['body'] = not in_margin and not line['table'] and not _LEADER_RE.search(line['text'])
             if line['body']:
                 body.append(line)
@@ -505,7 +614,8 @@ def check_pages(pages):
             if not head:
                 continue
             key = _squash(e['title'])
-            hit = real.get(key) or next((h for k, h in real.items() if len(k) > 12 and (key.startswith(k) or k.startswith(key))), None)
+            hit = (real.get(key) or next((h for k, h in real.items() if len(k) > 12 and (key.startswith(k) or k.startswith(key))), None)
+                   or next((h for h in chapter_head if _same_heading(e['title'], h['text'])), None))
             if hit:
                 listed.add((hit['page'], hit['y']))
                 if e['target'] and e['target'] != hit['page']:
@@ -529,6 +639,10 @@ def check_pages(pages):
             add('toc', 'Medium', f'บทในเนื้อหาที่ไม่มีในสารบัญ {len(unlisted)} บท', ' / '.join(h['text'][:70] for h in unlisted[:8]),
                 'Update Field สารบัญ และตรวจว่าหัวข้อใช้ Style Heading', [h['page'] for h in unlisted])
         checks['toc'] = before
+    elif empty_toc:
+        add('toc', 'Medium', 'หน้าสารบัญว่าง มีแต่ชื่อหัวข้อ ไม่มีรายการหัวข้อและเลขหน้า', 'สารบัญ',
+            'เปิดไฟล์ใน Word คลิกขวาที่สารบัญแล้วเลือก Update Field > Update entire table จากนั้น Export เป็น PDF ใหม่', empty_toc)
+        checks['toc'] = len(findings) - 1
 
     # ── Numbering ──
     before = len(findings)
@@ -588,7 +702,7 @@ def check_pages(pages):
                 hit = _CODE_RE.fullmatch(cell.replace(' ', ''))
                 if hit and not hit.group().endswith('-00') and (not defined[hit.group()] or defined[hit.group()][-1] != page['number']):
                     defined[hit.group()].append(page['number'])
-        joined = re.sub(r'-\s+(?=\d{2,3}\b)', '-', '\n'.join(l['text'] for l in page['lines']))
+        joined = _text_with_whole_codes(page)
         for hit in _CODE_RE.finditer(joined):
             if not hit.group().endswith('-00'):
                 mentions[hit.group()].add(page['number'])
@@ -630,6 +744,8 @@ def check_pages(pages):
             'evidence': ' | '.join(f['issue'] for f in own) or f'วัดจากไฟล์ PDF แล้วไม่พบปัญหาเรื่อง{CHECKS[key][0]}',
             'pages': sorted({n for f in own for n in f['layout_pages']}),
         }
+    if empty_toc and 'toc' in result:
+        result['toc']['empty'] = True
     return {'checks': result, 'findings': findings}
 
 
@@ -650,9 +766,13 @@ def criterion_verdict(question, layout):
     if re.search(r'markdown', text, re.I):
         return None
     asked = [k for k, (_, words) in CHECKS.items() if re.search(words, text, re.I | re.S)]
+    measured = (layout or {}).get('checks') or {}
+    # "There must be a table of contents": a title without entries is not one
+    if (measured.get('toc') or {}).get('empty') and 'toc' not in asked and re.search(
+            r'(?:มี|have|has|include|contain).*(?:สารบัญ(?!\s*(?:ตาราง|ภาพ|รูป))|table\s+of\s+contents)', text, re.I | re.S):
+        asked.append('toc')
     if not asked:
         return None
-    measured = (layout or {}).get('checks') or {}
     bad = [k for k in asked if k in measured and not measured[k]['ok']]
     if bad:
         pages = sorted({n for k in bad for n in measured[k]['pages']})
@@ -663,7 +783,7 @@ def criterion_verdict(question, layout):
     if unseen:
         return {'status': 'UNKNOWN', 'remarks': f'ตรวจเรื่อง{", ".join(CHECKS[k][0] for k in unseen)}ไม่ได้ เพราะต้องวัดจากไฟล์ PDF ที่มีข้อความจริง ให้อัปโหลดเป็น PDF ที่ Export จาก Word',
                 'evidence_text': '', 'page_numbers': [], 'location': 'ภาพรวมทั้งเอกสาร'}
-    if all(k in LAYOUT_ONLY for k in asked):
+    if all(k in LAYOUT_ONLY or (k == 'trace' and k in measured) for k in asked):
         return {'status': 'PASS', 'remarks': 'วัดจากไฟล์ PDF โดยตรง ไม่พบปัญหา', 'evidence_text': '\n'.join(measured[k]['evidence'] for k in asked),
                 'page_numbers': [], 'location': 'ภาพรวมทั้งเอกสาร'}
     return None
