@@ -1348,9 +1348,11 @@
                       <div class="brief-identity">
                         <img class="brief-mark" src={qaAgent.portraitUrl} alt="" aria-hidden="true" />
                         <span class="brief-author">{qaAgent.doctorName}</span>
-                        <span class="brief-mode-tag">{getModeLabel(msg.mode)}</span>
+                        {#if !msg.sources?.casual}
+                          <span class="brief-mode-tag">{getModeLabel(msg.mode)}</span>
+                        {/if}
                         {#if msg.isStreaming}
-                          <span class="streaming-badge">กำลังสืบค้น...</span>
+                          <span class="streaming-badge">{msg.sources?.casual ? "กำลังพิมพ์..." : "กำลังสืบค้น..."}</span>
                         {/if}
                       </div>
                       {#if msg.timestamp}
@@ -1466,6 +1468,7 @@
                           {/if}
                         </button>
 
+                        {#if !msg.sources?.casual}
                         <button
                           type="button"
                           class="brief-action-btn"
@@ -1483,6 +1486,7 @@
                           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>
                           <span>ส่งต่อไปวางแผน Automate</span>
                         </button>
+                        {/if}
                       </div>
                     {/if}
                   </article>
@@ -1500,7 +1504,7 @@
                   </div>
                   <div class="loading-row">
                     <span class="status-pulse" aria-hidden="true"></span>
-                    <span class="loading-copy">กำลังสืบค้นคลังเอกสารและประมวลผลคำตอบ...</span>
+                    <span class="loading-copy">กำลังคิดคำตอบ...</span>
                     <button type="button" class="btn-abort-text" on:click={cancelMessage}>ยกเลิก</button>
                   </div>
                 </article>
@@ -1531,7 +1535,7 @@
             aria-label="พิมพ์คำถามวิจัยหรือคำสั่ง QA"
             placeholder={isListening
               ? `กำลังรับเสียง (${speechLang === "th-TH" ? "ไทย" : "EN"})...`
-              : `พิมพ์คำถามเพื่อค้นคว้าในโหมด ${activeModeObj.label}...`}
+              : `ถามเรื่องโครงการ (${activeModeObj.label}) หรือคุยกับ ดร.เมธาวี ได้ทุกเรื่อง...`}
             rows="1"
           ></textarea>
 

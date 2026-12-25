@@ -380,7 +380,9 @@ def research_chat():
             original_text=history_text
         )
 
-        sources_payload = {
+        # Everyday conversation is answered without the project's documents, so it lists no sources
+        casual, reply = QAResearchAgent.reply_stream(qa_state)
+        sources_payload = {"mode": research_mode, "casual": True, "sources": []} if casual else {
             "mode": research_mode,
             "docs_count": ctx_data.get("docs_count", 0),
             "reqs_count": ctx_data.get("reqs_count", 0),
@@ -400,7 +402,7 @@ def research_chat():
         from flask import Response, stream_with_context
         def generate():
             yield ""
-            for chunk in QAResearchAgent.generate_stream(qa_state):
+            for chunk in reply:
                 yield chunk
                 
         resp = Response(stream_with_context(generate()), mimetype='text/plain; charset=utf-8')
