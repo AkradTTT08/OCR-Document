@@ -125,6 +125,19 @@
     };
   }
 
+  // Why a profile cannot run on this server now ("" = it can, or its status is not known yet)
+  function profileIssueOf(profile, zap, tools) {
+    if (profile === "zap_baseline" || profile === "zap_active") {
+      return zap.online || zap.checking ? "" : "เชื่อมต่อโปรแกรม OWASP ZAP ไม่ได้ ต้องให้ผู้ดูแลระบบเปิดก่อน";
+    }
+    if (profile === "nuclei_safe") {
+      return tools?.nuclei && !tools.nuclei.ready ? "Server นี้ยังไม่ได้ติดตั้งโปรแกรม Nuclei ต้องให้ผู้ดูแลระบบติดตั้งก่อน" : "";
+    }
+    return "";
+  }
+
+  $: profileIssue = profileIssueOf(scanProfile, zapStatus, stackTools);
+
   function stopZapPolling() {
     if (zapPollTimerId) {
       clearTimeout(zapPollTimerId);
@@ -811,6 +824,11 @@
     }
   ];
 
+  $: shownProfileOptions = profileOptions.map((o) => {
+    const issue = profileIssueOf(o.value, zapStatus, stackTools);
+    return issue ? { ...o, badge: "ยังไม่พร้อม", color: "#94a3b8", description: `${issue} — ${o.description}` } : o;
+  });
+
   const authTypeOptions = [
     {
       value: "none",
@@ -1168,6 +1186,16 @@ def load_session_blob(raw_bytes):
       }
       if (agentSubMode === "zap_traffic" && !agentZapUrl.trim()) {
         toast("กรุณาระบุ Staging URL สำหรับตรวจ ZAP Traffic", "warning");
+        return;
+      }
+    }
+
+    // The tool may have started since the last check, so look again before refusing
+    if (scanMode === "web_url" && profileIssue) {
+      await fetchZapStatus();
+      const issue = profileIssueOf(scanProfile, zapStatus, stackTools);
+      if (issue) {
+        toast(`Scan Profile นี้ยังไม่พร้อม: ${issue}`, "warning");
         return;
       }
     }
@@ -2316,7 +2344,7 @@ def load_session_blob(raw_bytes):
                   {/if}
                 </button>
               </div>
-              <CustomSelect id="scan-profile-select" options={profileOptions} bind:value={scanProfile} />
+              <CustomSelect id="scan-profile-select" options={shownProfileOptions} bind:value={scanProfile} />
             </div>
 
             <div class="field-group small">
@@ -2332,6 +2360,16 @@ def load_session_blob(raw_bytes):
               />
             </div>
           </div>
+
+          {#if profileIssue}
+            <div class="profile-issue" role="status">
+              <p><strong>Scan Profile นี้ยังไม่พร้อมใช้งาน</strong> {profileIssue}</p>
+              <div class="profile-issue-actions">
+                <button type="button" class="preset-chip" on:click={() => (scanProfile = "full_web")}>ใช้ Full Web แทน</button>
+                <button type="button" class="preset-chip" on:click={fetchZapStatus}>เช็กอีกครั้ง</button>
+              </div>
+            </div>
+          {/if}
 
           {#if stackTools}
             <div class="starter-stack-bar" aria-label="สถานะชุดเครื่องมือ Free Starter DevSecOps Stack">
@@ -7243,6 +7281,28 @@ def load_session_blob(raw_bytes):
   /* =========================================================
      OWASP ZAP STATUS PILL, LIVE PROGRESS & PRD GUARDRAIL UI
      ========================================================= */
+  .profile-issue {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    border-radius: 10px;
+    background: rgba(245, 158, 11, 0.08);
+  }
+
+  .profile-issue p {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.6;
+    color: #fde68a;
+  }
+
+  .profile-issue-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
   .zap-status-pill {
     display: inline-flex;
     align-items: center;

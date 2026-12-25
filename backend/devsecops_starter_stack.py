@@ -575,7 +575,9 @@ def run_nuclei_scan(
         unchecked.append(f"เว็บตอบ HTTP {status}")
     raw_lines: List[str] = []
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, check=False)
+        # With an open stdin inherited from the server, Nuclei waits minutes for targets on it
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout_sec, check=False)
         raw_lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
         if proc.returncode != 0:
             if not raw_lines:

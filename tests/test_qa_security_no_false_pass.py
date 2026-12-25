@@ -211,6 +211,12 @@ class Tools(Base):
         with self.assertRaisesRegex(RuntimeError, "เชื่อมต่อ"):
             self.run_tool(lambda: scan(DOWN))
 
+    def test_nuclei_does_not_wait_for_input(self):
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(stack.shutil, "which", return_value="tool"), mock.patch.object(stack.subprocess, "run", return_value=done) as run:
+            stack.run_nuclei_scan(self.url)
+        self.assertEqual(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
+
     def test_trivy(self):
         def scan():
             return stack.run_trivy_scan("python:3.11-slim", scan_type="image")
