@@ -30,6 +30,15 @@ class Site(BaseHTTPRequestHandler):
     """/<code>/... answers that code. /rbac lets only the admin in."""
     def do_GET(self):
         code = int((re.match(r"/(\d{3})", self.path) or [0, 200])[1])
+        self.server.calls = getattr(self.server, "calls", []) + [(self.command, self.path)]
+        if self.path.startswith("/json"):  # /json/open answers everyone, /json/closed only those with a token
+            code = 401 if "closed" in self.path and not self.headers.get("Authorization") else 200
+            self.send_response(code)
+            for k, v in {**GOOD, "Content-Type": "application/json"}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(b'{"orders": 1}' if code == 200 else b'{"error": "login"}')
+            return
         if self.path == "/rbac":
             code = 200 if self.headers.get("Authorization") == "Bearer admin" else 403
         self.send_response(code)
@@ -37,6 +46,8 @@ class Site(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(b"<html><title>t</title><body>hello</body></html>")
+
+    do_POST = do_DELETE = do_GET
 
     def log_message(self, *a):
         pass
@@ -170,7 +181,80 @@ class WebAndApi(Base):
         self.complete(self.scan(self.url, "/a"))
 
 
+    def collection(self, *eps, **kw):
+        self.server.calls = []
+        with mock.patch.object(apis, "get_project_all_endpoints", return_value=(True, [{"method": m, "url": u, "base_url": self.url} for m, u in eps])):
+            return eng.scan_project_api_collection("p", **kw)
+
+    def test_api_that_changes_data_is_called_only_when_asked(self):
+        eps = (("DELETE", "/a/1"), ("post", "/a"), ("GET", "/a"))
+        self.incomplete(self.collection(*eps), "2 Endpoint ที่แก้หรือลบ")
+        self.assertEqual(self.server.calls, [("GET", "/a")])
+        self.complete(self.collection(*eps, allow_write=True))
+        self.assertEqual([m for m, _ in self.server.calls], ["GET", "DELETE", "POST"])
+        with mock.patch.object(zap, "detect_production_target", return_value={"is_likely_production": True}):
+            self.incomplete(self.collection(*eps, allow_write=True), "Production")
+        self.assertEqual(self.server.calls, [("GET", "/a")])
+
+    def test_api_login(self):
+        token = {"type": "bearer", "token": "t"}
+        r = self.collection(("GET", "/json/open"), ("GET", "/json/closed"), auth_config=token)
+        self.assertEqual([(f["cwe"], "/json/open" in f["target"]) for f in r["findings"]], [("CWE-306", True)])
+        self.complete(r)
+        r = self.collection(("GET", "/json/open"))
+        self.assertEqual([f["severity"] for f in r["findings"]], ["Info"])
+        self.complete(r)
+        self.incomplete(self.collection(("GET", "/json/closed")), "401/403")
+
+
+class SourceCode(Base):
+    def scan(self, code):
+        return eng.scan_source_code_sast(code, use_ai=False)
+
+    def test_line_numbers_are_those_of_the_file(self):
+        code = "import x\n\nx = 1\ny = eval(x)\n"
+        r = self.scan(f"--- FILE: a.py ---\n{code}\n\n--- FILE: b.py ---\n{code}")
+        self.assertEqual([f["target"] for f in r["findings"]], ["a.py (บรรทัดที่ 4)", "b.py (บรรทัดที่ 4)"])
+        self.assertTrue(all("4: y = eval(x)" in f["code_snippet"] and "FILE" not in f["code_snippet"] for f in r["findings"]))
+        self.assertIn("บรรทัดที่ 4", self.scan(code)["findings"][0]["target"])
+
+    def test_rules(self):
+        for code, cwes in ((r"""q = f"SELECT * FROM users WHERE name = '{name}'" """, ["CWE-89"]), ("const q = `DELETE FROM t WHERE id=${id}`", ["CWE-89"]),
+                           ("""q = "SELECT * FROM t WHERE id=" + uid""", ["CWE-89"]), ("""cur.execute(f"SELECT * FROM {t}")""", ["CWE-89"]),
+                           ("""cur.execute("SELECT * FROM t WHERE id = %s", (uid,))""", []), ("""msg = f"select one from {names}" """, []),
+                           ("yaml.load(f.read(), Loader=yaml.SafeLoader)", []), ("yaml.load(f)", ["CWE-502"]), ("shell_exec($cmd);", ["CWE-78"])):
+            self.assertEqual([f["cwe"] for f in self.scan(code)["findings"]], cwes, code)
+
+    def test_every_rule_can_be_reached(self):
+        for r in eng.SAST_RULES:
+            self.assertTrue(r["needles"] and all(n == n.lower() for n in r["needles"]), r["title"])
+
+    def test_text_that_is_not_code(self):
+        self.incomplete(self.scan("สวัสดีครับ วันนี้อากาศดี"), "ไม่เหมือน Source Code")
+        for code in ("def add(a, b):\n    return a + b", "<p>hi</p>", "key: value", "SELECT 1"):
+            self.complete(self.scan(code))
+
+    def test_a_secret_is_masked(self):
+        key = "AKIA" + "Q" * 16
+        self.assertNotIn(key, json.dumps(self.scan(f"k = {key}")))
+
+
 class Agent(Base):
+    def test_auth_matrix_without_a_user(self):
+        self.incomplete(agent.run_auth_matrix_test([{"path": "/rbac"}], {"guest": ""}, base_url=self.url), "Token")
+
+    def test_zap_in_docker_reaches_this_machine(self):
+        def only_inside(p, q, **kw):
+            if "host.docker.internal" not in q["url"]:
+                raise OSError("refused")
+        with mock.patch.object(zap, "_zap_request", side_effect=only_inside):
+            self.assertEqual(zap.zap_reachable_url("http://localhost:5000/a?b=1"), "http://host.docker.internal:5000/a?b=1")
+            self.assertEqual(zap.zap_reachable_url("https://uat.example.com/"), "https://uat.example.com/")
+        with mock.patch.object(zap, "_zap_request", return_value={}):
+            self.assertEqual(zap.zap_reachable_url("http://localhost:5000/"), "http://localhost:5000/")
+        self.assertEqual(zap.with_original_host([{"url": "http://host.docker.internal:5000/a"}], "http://host.docker.internal:5000/", "http://localhost:5000/"),
+                         [{"url": "http://localhost:5000/a"}])
+
     def matrix(self, base, path="/rbac", admin="admin", **kw):
         return agent.run_auth_matrix_test([{"method": "GET", "path": path, "allowed_roles": ["admin"]}], {"admin": admin, "guest": ""}, base_url=base, **kw)
 
@@ -193,7 +277,7 @@ class Agent(Base):
             if error:
                 raise error
             return {"alerts": []} if "alerts" in p else {"messages": list(messages)}
-        with mock.patch.object(agent, "get_zap_status", return_value={"online": online}), mock.patch.object(agent, "_zap_request", side_effect=api):
+        with mock.patch.object(agent, "zap_reachable_url", side_effect=lambda u: u), mock.patch.object(agent, "get_zap_status", return_value={"online": online}), mock.patch.object(agent, "_zap_request", side_effect=api):
             return agent.inspect_zap_traffic(self.url + path)
 
     def test_zap_traffic(self):
@@ -288,9 +372,11 @@ class Github(Base):
         for part in ("SECRET=abc", "k: v", "<p/>"):
             self.assertIn(part, code)
         self.assertNotIn("LOCK", code)
-        code, why = self.fetch({"a.py": "small", "b.py": "y" * 3_000_001, "c.py": b"\xff\xfe\xff"})
-        self.assertIn("small", code)
-        self.assertEqual(len(why), 2)
+        with mock.patch.object(routes, "GITHUB_MAX_CHARS", 100):
+            code, why = self.fetch({"a.json": "z" * 90, "b.py": "y" * 101, "c.py": b"\xff\xfe\xff", "d.py": "small" * 4, "e.py": "small" * 4})
+        self.assertEqual(code.count("small" * 4), 1)  # code first, and a copy only once
+        self.assertNotIn("zz", code)
+        self.assertEqual(why, ["Repository ใหญ่เกินไป ยังไม่ได้ตรวจ 2 ไฟล์", "อ่านไม่ได้ 1 ไฟล์"])
 
 
 class Outputs(Base):

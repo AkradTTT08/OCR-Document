@@ -436,17 +436,19 @@ def extract_requirements():
         return jsonify({'error': str(e)}), 500
 
 
+GITHUB_MAX_CHARS = 20_000_000
+
+
 def _fetch_github_code(repo_url: str) -> tuple:
     """The code of a repository, and why it is not all of it (empty = everything was read)."""
     import tempfile
     import subprocess
     import os
     if not repo_url.startswith("https://github.com/"):
-        raise ValueError("Invalid GitHub URL. Must start with https://github.com/")
+        raise ValueError("ลิงก์ไม่ถูกต้อง ต้องขึ้นต้นด้วย https://github.com/")
         
     combined_code = []
     total_chars = 0
-    max_chars = 3_000_000
     unread = left_out = 0
     allowed_extensions = {'.py', '.js', '.ts', '.jsx', '.tsx', '.java', '.go', '.php', '.c', '.cpp', '.cs', '.rb', '.html', '.css',
                           '.mjs', '.cjs', '.svelte', '.vue', '.yml', '.yaml', '.json', '.sh', '.properties'}
@@ -454,10 +456,21 @@ def _fetch_github_code(repo_url: str) -> tuple:
     generated = ('.min.js', '.min.css', '-lock.json', '-lock.yaml')
     
     with tempfile.TemporaryDirectory() as tmpdir:
-        result = subprocess.run(['git', 'clone', '--depth', '1', repo_url, tmpdir], capture_output=True, text=True)
+        # Never wait for a password: nobody can type one here
+        env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'never'}
+        try:
+            result = subprocess.run(['git', 'clone', '--depth', '1', repo_url, tmpdir], capture_output=True, text=True,
+                                    encoding='utf-8', errors='replace', stdin=subprocess.DEVNULL, env=env, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise ValueError("ดาวน์โหลด Repository ไม่เสร็จใน 120 วินาที กรุณาลองใหม่")
         if result.returncode != 0:
-            raise Exception(f"Failed to clone repository: {result.stderr}")
-            
+            logger.warning(f"git clone failed: {result.stderr}")
+            if 'not found' in result.stderr or 'could not read Username' in result.stderr or 'Authentication failed' in result.stderr:
+                raise ValueError("ไม่พบ Repository นี้ หรือเป็นแบบ Private กรุณาตรวจลิงก์")
+            raise ValueError("ดาวน์โหลด Repository ไม่สำเร็จ กรุณาตรวจลิงก์และการเชื่อมต่ออินเทอร์เน็ต")
+
+        seen = set()
+        found = []
         for root, dirs, files in os.walk(tmpdir):
             dirs[:] = [d for d in dirs if d not in ('.git', 'node_modules')]
                 
@@ -468,22 +481,27 @@ def _fetch_github_code(repo_url: str) -> tuple:
                 if (ext in allowed_extensions or is_env) and not name.endswith(generated):
                     filepath = os.path.join(root, file)
                     relpath = os.path.relpath(filepath, tmpdir)
-                    try:
-                        with open(filepath, 'r', encoding='utf-8') as f:
-                            content = f.read()
-                            
-                        if total_chars + len(content) > max_chars:
-                            left_out += 1
-                            continue
+                    # Code before data and pages, small before large, so that a limit leaves out the least
+                    found.append((ext in ('.json', '.html', '.css'), os.path.getsize(filepath), relpath, filepath))
 
-                        file_header = f"\n\n--- FILE: {relpath} ---\n"
-                        combined_code.append(file_header + content)
-                        total_chars += len(content)
-                    except Exception:
-                        unread += 1
-                        
+        for _, _, relpath, filepath in sorted(found):
+            try:
+                with open(filepath, 'r', encoding='utf-8') as f:
+                    content = f.read()
+            except Exception:
+                unread += 1
+                continue
+            if content in seen:
+                continue  # the same file again, as in copied tool folders
+            if total_chars + len(content) > GITHUB_MAX_CHARS:
+                left_out += 1
+                continue
+            seen.add(content)
+            combined_code.append(f"\n\n--- FILE: {relpath.replace(os.sep, '/')} ---\n{content}")
+            total_chars += len(content)
+
     if not combined_code:
-        raise ValueError("No valid source code files found in the repository.")
+        raise ValueError("ไม่พบไฟล์ Source Code ที่ตรวจได้ใน Repository นี้")
         
     unchecked = []
     if left_out:
@@ -563,6 +581,7 @@ def api_qa_security_scan():
                 auth_config=auth_config,
                 standard=standard,
                 use_ai=use_ai,
+                allow_write=data.get('allow_write') is True,
             )
             scan_id = save_security_scan_record(project_id, 'api_collection', result.get('target', 'Project APIs'), standard, result)
             result['scan_id'] = scan_id

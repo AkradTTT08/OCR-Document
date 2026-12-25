@@ -858,6 +858,7 @@ def get_project_all_endpoints(project_id: str):
                         "url": ep.get("url") or path,
                         "name": name,
                         "source": f"Collection: {col_name}",
+                        "base_url": str(content_data.get("base_url") or ""),
                         "collection_id": str(col_id),
                         "body": ep.get("body") or "",
                         "page_title": ep.get("page_title") or "",

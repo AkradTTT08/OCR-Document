@@ -2015,6 +2015,18 @@ def _scan_web_pages(
 # 2. PROJECT API COLLECTION SECURITY AUDITOR
 # =========================================================================
 
+def _json_shape(res: requests.Response) -> Optional[str]:
+    """The fields of a JSON answer that holds data, to compare two answers. None = no JSON or nothing in it."""
+    try:
+        data = res.json()
+    except ValueError:
+        return None
+    if isinstance(data, list) and data:
+        data = data[0]
+        return f"list {sorted(data)}" if isinstance(data, dict) else "list"
+    return str(sorted(data)) if isinstance(data, dict) and data else None
+
+
 def scan_project_api_collection(
     project_id: str,
     collection_id: Optional[str] = None,
@@ -2022,14 +2034,15 @@ def scan_project_api_collection(
     auth_config: Optional[Dict[str, Any]] = None,
     standard: str = "OWASP API Security Top 10 (2023)",
     use_ai: bool = False,
+    allow_write: bool = False,
 ) -> Dict[str, Any]:
     """
     Audits saved API endpoints from the project's API Collections for:
-    - Broken Authentication / Unauthenticated access
+    - Broken Authentication: data that is also sent without the credentials
     - Missing API Security Headers (nosniff,Cache-Control, CORS wildcard)
     - Verbose Stack Traces / SQL error leakage
     - Sensitive PII/credential keys exposed in JSON response payloads
-    - Unsafe HTTP methods / cleartext transport
+    Endpoints that can change data (POST, PUT, PATCH, DELETE) are called only with allow_write, and never on Production.
     """
     t0 = time.time()
     from api_collections_manager import get_api_collection_by_id, get_project_all_endpoints
@@ -2055,8 +2068,14 @@ def scan_project_api_collection(
     if not endpoints:
         raise ValueError("ไม่พบรายการ API Endpoint ในชุดข้อมูลที่เลือก กรุณาเพิ่ม API ในเมนู API Collection ก่อน")
 
+    from zap_scanner_engine import detect_production_target
+
     session, extra_headers = _build_auth_session(auth_config)
+    secret_headers = {k.lower() for k in extra_headers} - {"user-agent", "accept", "accept-language"}
     findings: List[Dict[str, Any]] = []
+    not_called: List[str] = []  # methods of the endpoints left out because they can change data
+    on_production = False
+    open_endpoints: List[str] = []  # gave data although no credentials were sent
     probed_endpoints: List[Dict[str, Any]] = []
 
     def add_finding(severity, category, owasp, cwe, title, description, remediation, target, evidence=""):
@@ -2078,16 +2097,25 @@ def scan_project_api_collection(
 
     sensitive_json_keys = {"password", "passwd", "pwd", "secret", "private_key", "credit_card", "cvv", "ssn", "api_key"}
 
-    for ep in endpoints[:30]:
-        method = str(ep.get("method") or "GET").upper()
+    def is_write(ep):
+        return str(ep.get("method") or "GET").strip().upper() not in ("GET", "HEAD", "OPTIONS")
+
+    if not allow_write:
+        not_called = [str(ep.get("method")).strip().upper() for ep in endpoints if is_write(ep)]
+        callable_endpoints = [ep for ep in endpoints if not is_write(ep)]
+    else:
+        callable_endpoints = sorted(endpoints, key=is_write)  # read first, then change
+
+    for ep in callable_endpoints[:30]:
+        method = str(ep.get("method") or "GET").strip().upper()
         raw_path = str(ep.get("url") or ep.get("path") or "").strip()
         if not raw_path:
             continue
 
         if re.match(r"^https?://", raw_path, re.I):
             full_url = raw_path
-        elif col_base_url:
-            full_url = f"{col_base_url}/{raw_path.lstrip('/')}"
+        elif col_base_url or ep.get("base_url"):
+            full_url = f"{col_base_url or str(ep['base_url']).strip().rstrip('/')}/{raw_path.lstrip('/')}"
         else:
             # Static specification check when no base_url is configured
             probed_endpoints.append(
@@ -2114,6 +2142,10 @@ def scan_project_api_collection(
             continue
 
         if _is_blocked_metadata_target(full_url):
+            continue
+        if is_write(ep) and detect_production_target(full_url).get("is_likely_production"):
+            not_called.append(method)
+            on_production = True
             continue
 
         # Live probe of the API endpoint (safe read or configured payload)
@@ -2162,7 +2194,28 @@ def scan_project_api_collection(
                     evidence=body_txt[:220],
                 )
 
-            # Check 2: Sensitive fields in JSON response
+            # Check 2: Is the login really needed?
+            if method == "GET" and res.status_code < 300 and _json_shape(res) is not None:
+                secrets = {k for k in ep_headers if k.lower() in secret_headers
+                           or re.search(r"auth|token|cookie|session|api[-_]?key", k, re.I)}
+                if not secrets and not session.auth:
+                    open_endpoints.append(f"{method} {raw_path}")
+                else:
+                    anonymous = requests.get(full_url, headers={k: v for k, v in ep_headers.items() if k not in secrets}, timeout=7, verify=False)
+                    if anonymous.status_code < 300 and _json_shape(anonymous) == _json_shape(res):
+                        add_finding(
+                            severity="Medium",
+                            category="Broken Authentication",
+                            owasp="API2:2023 Broken Authentication",
+                            cwe="CWE-306",
+                            title=f"API `{method} {raw_path}` ให้ข้อมูลแม้ไม่ได้ล็อกอิน",
+                            description="เรียกโดยไม่แนบ Token หรือ Cookie แล้วยังได้ข้อมูลรูปแบบเดียวกับตอนที่ล็อกอิน ถ้า API นี้ตั้งใจเปิดสาธารณะถือว่าปกติ",
+                            remediation="ตรวจ Token หรือ Session ฝั่งเซิร์ฟเวอร์ก่อนส่งข้อมูล และตอบ HTTP 401 เมื่อไม่ได้ล็อกอิน",
+                            target=f"{method} {full_url}",
+                            evidence=f"ไม่แนบ Token: HTTP {anonymous.status_code}",
+                        )
+
+            # Check 3: Sensitive fields in JSON response
             if "json" in (res.headers.get("Content-Type") or "").lower():
                 try:
                     j_data = res.json()
@@ -2183,7 +2236,7 @@ def scan_project_api_collection(
                 except Exception:
                     pass
 
-            # Check 3: Missing X-Content-Type-Options on API response
+            # Check 4: Missing X-Content-Type-Options on API response
             if (res.headers.get("X-Content-Type-Options") or "").lower() != "nosniff":
                 add_finding(
                     severity="Low",
@@ -2207,6 +2260,19 @@ def scan_project_api_collection(
                 }
             )
 
+    if open_endpoints:
+        add_finding(
+            severity="Info",
+            category="Broken Authentication",
+            owasp="API2:2023 Broken Authentication",
+            cwe="CWE-306",
+            title=f"มี {len(open_endpoints)} API ที่ให้ข้อมูลโดยไม่ต้องล็อกอิน กรุณายืนยันว่าตั้งใจเปิด",
+            description="การสแกนครั้งนี้ไม่ได้แนบ Token แต่ API เหล่านี้ส่งข้อมูลกลับมา ระบบบอกไม่ได้ว่าข้อมูลนั้นควรเป็นสาธารณะหรือไม่",
+            remediation="ให้เจ้าของระบบตรวจรายการนี้ ถ้าไม่ควรเปิดสาธารณะ ให้ตรวจ Token ฝั่งเซิร์ฟเวอร์และตอบ HTTP 401 เมื่อไม่ได้ล็อกอิน",
+            target=target_label,
+            evidence=", ".join(open_endpoints),
+        )
+
     findings.sort(key=lambda item: SEVERITY_ORDER.get(item.get("severity", "Info"), 99))
     score, grade, counts = _compute_score_and_grade(findings, standard)
     duration_sec = round(time.time() - t0, 2)
@@ -2229,7 +2295,14 @@ def scan_project_api_collection(
         unchecked.append(f"{static} จาก {total} Endpoint ไม่มี Base URL จึงยังไม่ได้เรียก API จริง")
     if failed:
         unchecked.append(f"เชื่อมต่อไม่ได้ {failed} จาก {total} Endpoint")
-    if total > len(probed_endpoints):
+    if not_called:
+        why = ("เพราะปลายทางน่าจะเป็น Production" if on_production
+               else 'ถ้าเป็นระบบทดสอบ ให้ติ๊ก "ทดสอบ API ที่แก้หรือลบข้อมูลด้วย"')
+        unchecked.append(f"ไม่ได้เรียก {len(not_called)} Endpoint ที่แก้หรือลบข้อมูลได้ ({', '.join(sorted(set(not_called)))}) {why}")
+    refused = sum(1 for s in statuses if s in (401, 403))
+    if refused:
+        unchecked.append(f"{refused} Endpoint ตอบ 401/403 จึงยังไม่ได้ตรวจข้อมูลข้างใน กรุณาใส่ Token ที่มีสิทธิ์")
+    if total - len(not_called) > len(probed_endpoints):
         unchecked.append(f"ตรวจได้ {len(probed_endpoints)} จาก {total} Endpoint")
     if statuses and all(s == 404 for s in statuses):
         unchecked.append("ทุก Endpoint ตอบ HTTP 404 กรุณาตรวจ Base URL")
@@ -2275,9 +2348,25 @@ SAST_RULES = [
         "category": "SQL Injection (SQLi)",
         "owasp": "A03:2021 Injection",
         "cwe": "CWE-89",
+        "needles": ("execute", "query", "raw"),
         "pattern": r"""(?i)(?:execute|query|raw|cursor\.execute)\s*\(\s*(?:f['"]|['"][^'"]*(?:SELECT|INSERT|UPDATE|DELETE)[^'"]*['"]\s*(?:\+|%|\.format\())""",
         "description": "พบการสร้างคำสั่ง SQL ด้วยการต่อสตริง (`+`, `%`, `.format()`, หรือ `f-string`) โดยนำตัวแปรไปแทรกใน Query โดยตรง ทำให้ผู้โจมตีสามารถแทรกคำสั่ง SQL เพื่อดึงหรือแก้ไขฐานข้อมูลได้",
         "remediation": "เปลี่ยนไปใช้ Parameterized Queries / Prepared Statements เสมอ เช่น `cursor.execute('SELECT * FROM users WHERE id = %s', (user_id,))`",
+    },
+    {
+        "title": "คำสั่ง SQL ที่สร้างจากการแทรกตัวแปรลงในข้อความ",
+        "severity": "High",
+        "category": "SQL Injection (SQLi)",
+        "owasp": "A03:2021 Injection",
+        "cwe": "CWE-89",
+        "needles": ("select", "insert", "update", "delete"),
+        # Upper case only: "select ... from" is also plain English
+        "pattern": (
+            r"""(?:\bf["'].*?%(sql)s.*\{|`[^`]*?%(sql)s[^`]*\$\{|["'][^"']*?%(sql)s[^"]*["']\s*(?:\+|\.format\(|%%\s*[\w(])|["'][^"']*?%(sql)s[^"]*\$\w)"""
+            % {"sql": r"\b(?:SELECT\b.+?\bFROM|INSERT\s+INTO|UPDATE\b.+?\bSET|DELETE\s+FROM)\b"}
+        ),
+        "description": "พบการแทรกตัวแปรลงในข้อความ SQL ก่อนนำไปรัน ถ้าตัวแปรนั้นมาจากผู้ใช้ ผู้โจมตีจะแทรกคำสั่ง SQL เพื่อดึงหรือแก้ฐานข้อมูลได้",
+        "remediation": "ส่งค่าด้วย Parameterized Query เช่น `cursor.execute('SELECT * FROM users WHERE id = %s', (user_id,))` ถ้าเป็นชื่อตารางหรือคอลัมน์ ให้เลือกจากรายการที่กำหนดไว้เท่านั้น",
     },
     {
         "title": "ความเสี่ยง OS Command Injection จากการรันคำสั่งระบบด้วย shell=True หรือ os.system",
@@ -2285,7 +2374,8 @@ SAST_RULES = [
         "category": "Command Injection",
         "owasp": "A03:2021 Injection",
         "cwe": "CWE-78",
-        "pattern": r"""(?i)(?:os\.system|os\.popen|child_process\.exec)\s*\(|subprocess\.(?:Popen|run|call|check_output)\s*\([^)]*shell\s*=\s*True""",
+        "needles": ("system", "popen", "child_process", "subprocess", "shell_exec", "passthru", "proc_open"),
+        "pattern": r"""(?i)(?:os\.system|os\.popen|child_process\.exec)\s*\(|subprocess\.(?:Popen|run|call|check_output)\s*\([^)]*shell\s*=\s*True|\b(?:shell_exec|passthru|proc_open|system)\s*\([^)]*\$""",
         "description": "การเรียกใช้คำสั่ง Shell (`os.system`, `child_process.exec`, หรือ `subprocess` พร้อม `shell=True`) เสี่ยงต่อการถูกแทรกคำสั่งระบบ (`; rm -rf`, `&& whoami`) หากมีข้อมูลจากผู้ใช้ปะปน",
         "remediation": "ใช้ `subprocess.run(['cmd', 'arg1'], shell=False)` โดยส่งอาร์กิวเมนต์เป็น List และตรวจสอบค่า Input ด้วย Whitelist",
     },
@@ -2295,6 +2385,7 @@ SAST_RULES = [
         "category": "Code Injection",
         "owasp": "A03:2021 Injection",
         "cwe": "CWE-95",
+        "needles": ("eval", "exec", "function"),
         "pattern": r"""\b(?:eval|exec)\s*\(|new\s+Function\s*\(""",
         "description": "การใช้ `eval()` หรือ `exec()` เปิดช่องให้รันโค้ดใดๆ ก็ได้ (Remote Code Execution / DOM XSS) หากข้อมูลที่ส่งเข้าไปสามารถถูกควบคุมโดยผู้ใช้งาน",
         "remediation": "หลีกเลี่ยงการใช้ `eval()`/`exec()` โดยสิ้นเชิง หากต้องการแปลงข้อมูล JSON ให้ใช้ `json.loads()` หรือ `JSON.parse()` แทน",
@@ -2305,6 +2396,7 @@ SAST_RULES = [
         "category": "Cross-Site Scripting (XSS)",
         "owasp": "A03:2021 Injection",
         "cwe": "CWE-79",
+        "needles": ("@html", "dangerouslysetinnerhtml", "v-html", "innerhtml", "document.write"),
         "pattern": r"""(?:\{\s*@html\s+|dangerouslySetInnerHTML|v-html\s*=|\.innerHTML\s*=|document\.write\s*\()""",
         "description": "พบการนำข้อความไปเรนเดอร์เป็น HTML ดิบ (`{@html}`, `dangerouslySetInnerHTML`, `v-html`, `innerHTML`) ซึ่งหากข้อมูลมาจากผู้ใช้หรือ AI โดยไม่ผ่านการกรอง `<script>` หรือ `onerror=` จะเกิด XSS ทันที",
         "remediation": "ใช้ DOMPurify หรือ HTML Sanitizer กรองแท็กและแอตทริบิวต์อันตรายออกก่อนเรนเดอร์ หรือใช้ Text Binding ปกติแทน",
@@ -2315,6 +2407,7 @@ SAST_RULES = [
         "category": "Hardcoded Secrets",
         "owasp": "A07:2021 Identification and Authentication Failures",
         "cwe": "CWE-798",
+        "needles": ("passw", "secret_key", "api_key", "jwt_secret", "private_key", "access_token"),
         "pattern": r"""(?i)\b(?:password|passwd|secret_key|api_key|jwt_secret|private_key|access_token)\s*[:=]\s*['"][A-Za-z0-9_\-\.!@#$%^&*]{8,}['"]""",
         "description": "ตรวจพบการกำหนดรหัสผ่านหรือกุญแจความลับแบบตายตัว (Hardcoded) ใน Source Code ซึ่งเสี่ยงต่อการรั่วไหลผ่าน Git Repository",
         "remediation": "ย้ายค่าความลับทั้งหมดไปอ่านจาก Environment Variables (`os.environ.get(...)` หรือ `process.env...`) หรือระบบ Secret Manager",
@@ -2325,7 +2418,8 @@ SAST_RULES = [
         "category": "Insecure Deserialization",
         "owasp": "A08:2021 Software and Data Integrity Failures",
         "cwe": "CWE-502",
-        "pattern": r"""\bpickle\.loads?\s*\(|yaml\.load\s*\([^)]*(?!SafeLoader)""",
+        "needles": ("pickle", "yaml"),
+        "pattern": r"""\bpickle\.loads?\s*\(|yaml\.load\s*\((?!.*Safe)""",
         "description": "การใช้ `pickle.loads()` หรือ `yaml.load()` กับข้อมูลภายนอกทำให้ผู้โจมตีสามารถสร้าง Payload เพื่อสั่งรันคำสั่งบนเซิร์ฟเวอร์ (Remote Code Execution) ได้ทันที",
         "remediation": "ใช้ `json.loads()` หรือ `yaml.safe_load()` แทนการใช้ `pickle` หรือ `yaml.load()`",
     },
@@ -2335,6 +2429,7 @@ SAST_RULES = [
         "category": "Weak Cryptography",
         "owasp": "A02:2021 Cryptographic Failures",
         "cwe": "CWE-328",
+        "needles": ("md5", "sha1"),
         "pattern": r"""(?i)\b(?:hashlib\.md5|hashlib\.sha1|md5\s*\(|sha1\s*\(|CryptoJS\.MD5|CryptoJS\.SHA1)""",
         "description": "อัลกอริทึม MD5 และ SHA1 มีความเสี่ยงต่อการเกิด Collision และสามารถถูกถอดรหัสด้วย Rainbow Tables ได้อย่างรวดเร็ว ไม่เหมาะสำหรับเก็บรหัสผ่านหรือตรวจสอบความถูกต้องสำคัญ",
         "remediation": "ใช้ `bcrypt`, `Argon2` หรือ `PBKDF2` สำหรับรหัสผ่าน และใช้ `SHA-256` / `SHA-512` สำหรับตรวจสอบความสมบูรณ์ของข้อมูล",
@@ -2345,6 +2440,7 @@ SAST_RULES = [
         "category": "Improper Certificate Validation",
         "owasp": "A02:2021 Cryptographic Failures",
         "cwe": "CWE-295",
+        "needles": ("verify", "rejectunauthorized", "node_tls"),
         "pattern": r"""(?:\bverify\s*=\s*False\b|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0)""",
         "description": "การตั้งค่าข้ามการตรวจสอบใบรับรอง SSL (`verify=False` หรือ `rejectUnauthorized: false`) ทำให้การเชื่อมต่อเสี่ยงต่อการถูกดักฟังแบบ Man-in-the-Middle (MitM)",
         "remediation": "เปิดใช้งานการตรวจสอบใบรับรอง SSL (`verify=True`) บน Production และระบุ CA Bundle ที่ถูกต้องหากใช้ Internal CA",
@@ -2355,6 +2451,7 @@ SAST_RULES = [
         "category": "Security Misconfiguration",
         "owasp": "A05:2021 Security Misconfiguration",
         "cwe": "CWE-489",
+        "needles": ("debug",),
         "pattern": r"""\bapp\.run\s*\([^)]*debug\s*=\s*True|^\s*DEBUG\s*=\s*True\b""",
         "description": "การเปิด `debug=True` บนเซิร์ฟเวอร์จริงจะแสดงหน้า Interactive Debugger และ Stack Trace เชิงลึกเมื่อเกิดข้อผิดพลาด ซึ่งอาจนำไปสู่การรันโค้ดจากระยะไกล",
         "remediation": "ตั้งค่า `debug=False` เป็นค่าเริ่มต้น และควบคุมผ่าน Environment Variable เฉพาะในเครื่องพัฒนา",
@@ -2365,6 +2462,7 @@ SAST_RULES = [
         "category": "Path Traversal",
         "owasp": "A01:2021 Broken Access Control",
         "cwe": "CWE-22",
+        "needles": ("request.", "req."),
         "pattern": r"""(?i)(?:open|send_file|os\.path\.join|Path)\s*\([^)]*(?:request\.(?:args|form|json|values)|req\.(?:query|body|params))""",
         "description": "พบการนำพารามิเตอร์จาก Request ของผู้ใช้ไปประกอบเป็น Path เพื่อเปิดหรือส่งไฟล์โดยตรง ทำให้ผู้โจมตีสามารถใช้ `../../` เพื่ออ่านไฟล์สำคัญของระบบได้",
         "remediation": "ใช้ `werkzeug.utils.secure_filename()` และตรวจสอบ `os.path.realpath(target).startswith(BASE_DIR)` ก่อนเปิดไฟล์เสมอ",
@@ -2375,6 +2473,7 @@ SAST_RULES = [
         "category": "Server-Side Request Forgery (SSRF)",
         "owasp": "A10:2021 Server-Side Request Forgery",
         "cwe": "CWE-918",
+        "needles": ("request.", "req."),
         "pattern": r"""(?i)(?:requests\.(?:get|post|request|put|delete)|urllib\.request\.urlopen|axios\.(?:get|post)|fetch)\s*\([^)]*(?:request\.(?:args|form|json)|req\.(?:query|body|params))""",
         "description": "การนำ URL ที่รับจากผู้ใช้ไปสั่งให้เซิร์ฟเวอร์ยิง HTTP Request ออกไปโดยตรง ทำให้ผู้โจมตีสามารถสั่งสแกนเครือข่ายภายใน (`127.0.0.1`) หรือดึง Cloud Metadata (`169.254.169.254`) ได้",
         "remediation": "ตรวจสอบ Hostname กับ Whitelist และแปลง DNS เพื่อบล็อก Private/Loopback/Link-Local IP ทั้งหมดก่อนทำการเชื่อมต่อ",
@@ -2385,6 +2484,7 @@ SAST_RULES = [
         "category": "Unrestricted File Upload",
         "owasp": "A04:2021 Insecure Design",
         "cwe": "CWE-434",
+        "needles": (".filename",),
         "pattern": r"""(?i)\.save\s*\([^)]*\.filename\b""",
         "description": "พบการบันทึกไฟล์ที่อัปโหลดโดยใช้ `.filename` ดิบจากผู้ใช้โดยตรงโดยไม่ผ่านการทำความสะอาดชื่อไฟล์และตรวจสอบนามสกุล เสี่ยงต่อการอัปโหลดสคริปต์อันตรายหรือเขียนทับไฟล์ระบบ",
         "remediation": "ตรวจสอบนามสกุลไฟล์กับ `ALLOWED_EXTENSIONS`, ใช้ `secure_filename(file.filename)` หรือตั้งชื่อไฟล์ใหม่ด้วย `uuid.uuid4()`",
@@ -2395,11 +2495,19 @@ SAST_RULES = [
         "category": "Open Redirect",
         "owasp": "A01:2021 Broken Access Control",
         "cwe": "CWE-601",
+        "needles": ("redirect",),
         "pattern": r"""(?i)\b(?:redirect|res\.redirect)\s*\([^)]*(?:request\.(?:args|form|values)|req\.(?:query|body|params))""",
         "description": "การนำค่า URL จากพารามิเตอร์ของผู้ใช้ไปใส่ในฟังก์ชัน `redirect()` โดยตรง ทำให้ผู้โจมตีสร้างลิงก์หลอกส่งผู้ใช้ไปยังเว็บปลอม (Phishing) ได้",
         "remediation": "ตรวจสอบว่า URL ปลายทางเป็น Relative Path ภายในระบบ (`urlparse(target).netloc == ''`) ก่อนทำการ Redirect",
     },
 ]
+
+
+# A cheap test before the slow patterns: a secret can only be in a line that has one of these texts (lower case).
+_SECRET_NEEDLES = ("aiza", "akia", "sk-", "xox", "-----begin", "sk_live_", "ghp_", "eyj")
+_CODE_LINE = re.compile(
+    r"""[;{}]\s*$|^\s*(?:import|from|def|class|function|const|let|var|if|for|while|return|package|using|public|private|func|
+    SELECT|INSERT|UPDATE|CREATE)\b|^\s*[\w.\-\[\]'"]+\s*(?:[:+\-*/]?=|:)\s*\S|[\w\])]\(.*\)|^\s*<[/!?]?\w+|=>""", re.X)
 
 
 def scan_source_code_sast(
@@ -2420,22 +2528,33 @@ def scan_source_code_sast(
     findings: List[Dict[str, Any]] = []
     lines = source_code.splitlines()
     current_file = target_label
+    file_start = 0  # lines before the current file; findings give the line in the file
+    has_code = False
+
+    def shown(i, limit):
+        return lines[i].rstrip()[:limit]
 
     for line_no, line in enumerate(lines, 1):
         file_marker = re.match(r"^---\s*FILE:\s*(.+?)\s*---$", line.strip())
         if file_marker:
             current_file = file_marker.group(1).strip()
+            file_start = line_no
             continue
 
         stripped = line.strip()
         if not stripped or stripped.startswith(("//", "#", "/*", "*")):
             continue
 
+        has_code = has_code or bool(_CODE_LINE.search(line[:2000]))
+        file_line = line_no - file_start
+        low = line.lower()
+        found_here = set()
         for rule in SAST_RULES:
-            if re.search(rule["pattern"], line):
-                start_l = max(0, line_no - 2)
+            if rule["cwe"] not in found_here and any(n in low for n in rule["needles"]) and re.search(rule["pattern"], line):
+                found_here.add(rule["cwe"])
+                start_l = max(file_start, line_no - 2)
                 end_l = min(len(lines), line_no + 1)
-                snippet = "\n".join(f"{i + 1}: {lines[i]}" for i in range(start_l, end_l))
+                snippet = "\n".join(f"{i + 1 - file_start}: {shown(i, 300)}" for i in range(start_l, end_l))
                 findings.append(
                     {
                         "id": f"SAST-{len(findings) + 1:03d}",
@@ -2444,7 +2563,7 @@ def scan_source_code_sast(
                         "owasp": rule["owasp"],
                         "cwe": rule["cwe"],
                         "title": rule["title"],
-                        "target": f"{current_file} (บรรทัดที่ {line_no})",
+                        "target": f"{current_file} (บรรทัดที่ {file_line})",
                         "description": rule["description"],
                         "evidence": stripped[:220],
                         "remediation": rule["remediation"],
@@ -2452,7 +2571,7 @@ def scan_source_code_sast(
                     }
                 )
 
-        for sec_name, pattern, cwe_id, sev in SECRET_PATTERNS:
+        for sec_name, pattern, cwe_id, sev in SECRET_PATTERNS if any(n in low for n in _SECRET_NEEDLES) else ():
             m = re.search(pattern, line)
             if m:
                 matched_val = m.group(0)
@@ -2465,11 +2584,11 @@ def scan_source_code_sast(
                         "owasp": "A02:2021 Cryptographic Failures",
                         "cwe": cwe_id,
                         "title": f"ตรวจพบ {sec_name} ฝังอยู่ใน Source Code",
-                        "target": f"{current_file} (บรรทัดที่ {line_no})",
+                        "target": f"{current_file} (บรรทัดที่ {file_line})",
                         "description": f"พบกุญแจความลับ ({sec_name}) อยู่ในโค้ดโดยตรง ซึ่งเสี่ยงต่อการรั่วไหลในระบบควบคุมเวอร์ชัน (Git)",
                         "evidence": masked,
                         "remediation": "ทำการเพิกถอน (Revoke) กุญแจนี้ทันที และเปลี่ยนไปใช้ Environment Variable แทน",
-                        "code_snippet": f"{line_no}: {stripped[:180]}",
+                        "code_snippet": f"{file_line}: {stripped.replace(matched_val, masked)[:180]}",
                     }
                 )
 
@@ -2492,7 +2611,8 @@ def scan_source_code_sast(
         ai_summary=ai_summary,
     )
 
-    return {
+    unchecked = [] if findings or has_code else ["ข้อความนี้ไม่เหมือน Source Code จึงยังไม่มีอะไรให้ตรวจ"]
+    return finish_scan({
         "success": True,
         "scan_mode": "source_code",
         "target": target_label,
@@ -2520,7 +2640,7 @@ def scan_source_code_sast(
             "timestamp": datetime.now().isoformat(),
         },
         "report": report_md,
-    }
+    }, unchecked)
 
 
 def _run_optional_ai_web_summary(

@@ -333,6 +333,29 @@ def _normalize_target_url(raw_url: str) -> str:
     return url
 
 
+def zap_reachable_url(url: str) -> str:
+    """The address at which ZAP finds the site. ZAP in Docker has its own localhost: this machine is host.docker.internal there."""
+    parts = urlparse(url)
+    if (parts.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
+        return url
+    inside = parts._replace(netloc="host.docker.internal" + (f":{parts.port}" if parts.port else "")).geturl()
+    for candidate in (url, inside):
+        try:
+            _zap_request("/JSON/core/action/accessUrl/", {"url": candidate, "followRedirects": "false"}, timeout=8,
+                         bypass_circuit=True, record_failure_on_error=False)
+            return candidate
+        except Exception:
+            continue
+    return url
+
+
+def with_original_host(data: Any, zap_url: str, url: str) -> Any:
+    """Puts the address the user typed back into what ZAP reported about zap_url."""
+    if zap_url == url:
+        return data
+    return json.loads(json.dumps(data).replace(urlparse(zap_url).netloc, urlparse(url).netloc))
+
+
 def detect_production_target(target_url: str) -> Dict[str, Any]:
     """
     Heuristic classifier to warn QA engineers before scanning a Production URL.
@@ -1345,6 +1368,7 @@ def _execute_zap_job_worker(
         installed_rules = _install_zap_auth_rules(job_id, auth_config)
 
         # Seed the target URL into ZAP's sites tree
+        shown_url, target_url = target_url, zap_reachable_url(target_url)
         unchecked: List[str] = []
         try:
             seed = _zap_request("/JSON/core/action/accessUrl/", {"url": target_url, "followRedirects": "true"}, timeout=15)
@@ -1508,10 +1532,13 @@ def _execute_zap_job_worker(
 
         alerts_res = _zap_request("/JSON/core/view/alerts/", {"baseurl": baseurl, "start": "0", "count": "500"}, timeout=15)
         raw_alerts = alerts_res.get("alerts") if isinstance(alerts_res, dict) else []
-        findings = convert_zap_alerts_to_findings(raw_alerts, target_url)
+        raw_alerts = with_original_host(raw_alerts, target_url, shown_url)
+        findings = convert_zap_alerts_to_findings(raw_alerts, shown_url)
 
         urls_res = _zap_request("/JSON/core/view/urls/", {"baseurl": baseurl}, timeout=12)
         raw_urls = urls_res.get("urls") if isinstance(urls_res, dict) else []
+        raw_urls = with_original_host(raw_urls, target_url, shown_url)
+        target_url = shown_url
         crawled_pages = [
             {
                 "url": str(u),

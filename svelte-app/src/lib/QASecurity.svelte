@@ -232,6 +232,7 @@
   let agentEndpointsText = "GET /api/admin/usage | admin\nGET /api/projects | admin,user_a";
   let agentZapUrl = "http://localhost:5000";
   let agentUsePlaywrightProxy = true;
+  let apiAllowWrite = false; // also call the endpoints that change data; asked again for every scan
   let agentRulesData = null;
 
   // Phase 1-3 UI State: CI/CD Modal, Export Menu, Security Diff & Trend
@@ -294,14 +295,21 @@
       toast("ยังไม่มี Endpoint ใน API Collection ของโครงการนี้", "warning");
       return;
     }
-    const lines = col.endpoints.slice(0, 15).map((ep) => {
+    // The matrix really calls each endpoint, so those that change data are left for the user to type
+    const readable = col.endpoints.filter((ep) => ["GET", "HEAD", "OPTIONS"].includes((ep.method || "GET").toUpperCase()));
+    const skipped = col.endpoints.length - readable.length;
+    if (readable.length === 0) {
+      toast("ชุดนี้มีแต่ Endpoint ที่แก้หรือลบข้อมูล จึงไม่นำเข้าให้ ถ้าต้องการทดสอบกับระบบทดสอบ ให้พิมพ์เอง", "warning");
+      return;
+    }
+    const lines = readable.slice(0, 15).map((ep) => {
       const m = (ep.method || "GET").toUpperCase();
       const rawUrl = String(ep.url || ep.path || "").trim();
       const isAdmin = /\/(admin|internal|system|billing)/i.test(rawUrl);
       return `${m} ${rawUrl} | ${isAdmin ? "admin" : "admin,user_a"}`;
     });
     agentEndpointsText = lines.join("\n");
-    toast(`นำเข้า ${lines.length} Endpoints จาก "${col.name}" เข้า Auth Matrix แล้ว`, "success");
+    toast(`นำเข้า ${lines.length} Endpoints จาก "${col.name}" เข้า Auth Matrix แล้ว${skipped ? ` (ข้าม ${skipped} รายการที่แก้หรือลบข้อมูล)` : ""}`, "success");
   }
 
   async function fetchSecurityDiff(resObj) {
@@ -1420,6 +1428,8 @@ def load_session_blob(raw_bytes):
       } else if (scanMode === "api_collection") {
         payload.collection_id = selectedCollectionId;
         payload.base_url = apiBaseUrlOverride.trim();
+        payload.allow_write = apiAllowWrite;
+        apiAllowWrite = false;
         payload.auth_config = buildAuthConfigPayload();
       } else if (scanMode === "paste") {
         payload.source_code = sourceCode;
@@ -2449,8 +2459,13 @@ def load_session_blob(raw_bytes):
             />
           </div>
 
+          <label class="agent-proxy-check">
+            <input type="checkbox" bind:checked={apiAllowWrite} />
+            <span>ทดสอบ API ที่แก้หรือลบข้อมูลด้วย (POST / PUT / PATCH / DELETE) <strong>ใช้กับระบบทดสอบเท่านั้น ข้อมูลอาจถูกแก้หรือลบจริง</strong></span>
+          </label>
+
           <div class="info-banner">
-            ระบบจะทดสอบทุก Endpoint ในชุดที่เลือกเพื่อตรวจหา Stack Trace Leakage (HTTP 500), ข้อมูลความลับรั่วไหลใน JSON Response (รหัสผ่าน/Token), การตั้งค่า Security Headers และพารามิเตอร์อ่อนไหวใน URL
+            ปกติระบบเรียกเฉพาะ API ที่อ่านข้อมูล (GET) เพื่อตรวจข้อความ Error ภายใน ข้อมูลลับใน JSON, Security Headers และ API ที่ให้ข้อมูลโดยไม่ต้องล็อกอิน ถ้าใส่ Token ด้านล่าง ระบบจะลองเรียกซ้ำแบบไม่มี Token ให้ด้วย
           </div>
 
         {:else if scanMode === "paste"}
@@ -2662,7 +2677,7 @@ def load_session_blob(raw_bytes):
 
           {:else}
             <div class="field-group">
-              <label for="agent-zap-url">Target URL ใน OWASP ZAP Proxy (Staging / Localhost)</label>
+              <label for="agent-zap-url">Target URL ใน OWASP ZAP Proxy (Staging / Localhost ใช้ได้แม้ ZAP อยู่ใน Docker)</label>
               <input
                 id="agent-zap-url"
                 type="url"

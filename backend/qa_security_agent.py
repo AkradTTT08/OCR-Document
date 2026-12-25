@@ -44,6 +44,8 @@ from zap_scanner_engine import (
     get_zap_config,
     get_zap_status,
     validate_zap_target_allowlist,
+    with_original_host,
+    zap_reachable_url,
     _zap_request,
 )
 
@@ -748,6 +750,8 @@ def run_auth_matrix_test(
 
     planned = len(endpoints) * len(roles_list)
     unchecked = []
+    if not any(str(t or "").strip() for t in tokens.values()):
+        unchecked.append("ไม่ได้ใส่ Token ของผู้ใช้ จึงทดสอบได้เฉพาะคนที่ไม่ได้ล็อกอิน ยังไม่รู้ว่าผู้ใช้ทั่วไปเข้าส่วนของ Admin ได้หรือไม่")
     if no_answer:
         unchecked.append(f"เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ {no_answer} จาก {planned} ครั้งที่ต้องทดสอบ")
     if unclear:
@@ -822,10 +826,23 @@ def inspect_zap_traffic(
     site_answered = False
 
     if zap_status.get("online"):
+        zap_url = zap_reachable_url(url)
+        # ZAP checks a page a moment after it was opened: alerts read too early would look like a clean site
+        try:
+            deadline = time.time() + 20
+            while left := int(_zap_request("/JSON/pscan/view/recordsToScan/", timeout=8).get("recordsToScan") or 0):
+                if time.time() > deadline:
+                    unchecked.append(f"ZAP ยังวิเคราะห์ Traffic ไม่เสร็จ เหลือ {left} รายการ กรุณาสแกนอีกครั้ง")
+                    break
+                time.sleep(0.5)
+        except Exception as e:
+            logger.warning(f"ZAP passive queue warning: {e}")
+            unchecked.append("ไม่รู้ว่า ZAP วิเคราะห์ Traffic เสร็จหรือยัง")
         # 1. Fetch passive alerts from ZAP for this target
         try:
-            alerts_res = _zap_request("/JSON/alert/view/alerts/", {"baseurl": url, "start": 0, "count": 120}, timeout=12)
+            alerts_res = _zap_request("/JSON/alert/view/alerts/", {"baseurl": zap_url, "start": 0, "count": 120}, timeout=12)
             raw_alerts = alerts_res.get("alerts") if isinstance(alerts_res, dict) else []
+            raw_alerts = with_original_host(raw_alerts, zap_url, url)
             if isinstance(raw_alerts, list) and raw_alerts:
                 findings.extend(convert_zap_alerts_to_findings(raw_alerts, url))
         except Exception as e:
@@ -834,8 +851,9 @@ def inspect_zap_traffic(
 
         # 2. Fetch recent captured HTTP messages from ZAP history for Rule 1/3/4 deep audit
         try:
-            msgs_res = _zap_request("/JSON/core/view/messages/", {"baseurl": url, "start": 0, "count": 30}, timeout=12)
+            msgs_res = _zap_request("/JSON/core/view/messages/", {"baseurl": zap_url, "start": 0, "count": 30}, timeout=12)
             msgs = msgs_res.get("messages") if isinstance(msgs_res, dict) else []
+            msgs = with_original_host(msgs, zap_url, url)
             seq = 1
             for msg in msgs if isinstance(msgs, list) else []:
                 messages_inspected += 1
@@ -1314,7 +1332,7 @@ def run_playwright_zap_passive_audit(
                 )
                 context = browser.new_context(ignore_https_errors=True)
                 page = context.new_page()
-                page.goto(url, wait_until="networkidle", timeout=15000)
+                page.goto(zap_reachable_url(url), wait_until="networkidle", timeout=15000)
                 page.wait_for_timeout(1200)
                 browser.close()
                 playwright_captured = True
