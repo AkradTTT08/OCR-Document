@@ -2859,6 +2859,8 @@ def load_session_blob(raw_bytes):
                 ? "API Security"
                 : scanMode === "github"
                 ? "GitHub SAST"
+                : scanMode === "ai_agent"
+                ? "AI Agent"
                 : "Code SAST"})...
             </span>
           {:else}
@@ -2872,6 +2874,8 @@ def load_session_blob(raw_bytes):
                 ? "เริ่มสแกนความปลอดภัยคลัง API"
                 : scanMode === "github"
                 ? "เริ่มสแกน GitHub Repository"
+                : scanMode === "ai_agent"
+                ? { spec_audit: "เริ่มวิเคราะห์ Spec", auth_matrix: "เริ่มทดสอบ Auth Matrix", zap_traffic: "เริ่มตรวจ ZAP Traffic" }[agentSubMode]
                 : "เริ่มสแกนช่องโหว่ Source Code"}
             </span>
           {/if}
