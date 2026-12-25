@@ -75,8 +75,9 @@ def _probe_cli_version(binary: str, version_args: List[str]) -> Dict[str, Any]:
             check=False,
         )
         out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
-        first_line = next((ln.strip() for ln in out.splitlines() if ln.strip()), "installed")
-        return {"installed": True, "binary": binary, "path": path, "version": first_line[:80]}
+        # Nuclei may print warnings before its version
+        found = re.search(r"\bv?\d+\.\d+\.\d+\b", out)
+        return {"installed": True, "binary": binary, "path": path, "version": found.group(0) if found else "installed"}
     except Exception as e:
         return {"installed": True, "binary": binary, "path": path, "version": f"unknown ({type(e).__name__})"}
 

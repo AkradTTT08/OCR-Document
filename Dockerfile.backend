@@ -33,13 +33,30 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
-# Free Starter DevSecOps CLI Stack: Gitleaks, Trivy, Nuclei (single static Go binaries)
-RUN ARCH="$(uname -m)" && \
-    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then GO_ARCH="arm64"; TRIVY_ARCH="ARM64"; else GO_ARCH="amd64"; TRIVY_ARCH="64bit"; fi && \
-    (curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_${GO_ARCH}.tar.gz" | tar -xz -C /usr/local/bin gitleaks && chmod +x /usr/local/bin/gitleaks || true) && \
-    (curl -sSL "https://github.com/aquasecurity/trivy/releases/download/v0.58.1/trivy_0.58.1_Linux-${TRIVY_ARCH}.tar.gz" | tar -xz -C /usr/local/bin trivy && chmod +x /usr/local/bin/trivy || true) && \
-    (curl -sSL -o /tmp/nuclei.zip "https://github.com/projectdiscovery/nuclei/releases/download/v3.3.7/nuclei_3.3.7_linux_${GO_ARCH}.zip" && unzip -q -o /tmp/nuclei.zip nuclei -d /usr/local/bin && chmod +x /usr/local/bin/nuclei && rm -f /tmp/nuclei.zip || true) && \
-    (nuclei -update-templates -silent || true)
+# Free Starter DevSecOps CLI Stack: Gitleaks, Trivy, Nuclei (single static Go binaries).
+# Each file must match its official SHA-256. A tool that cannot be installed only prints a WARNING here,
+# and the QA Security page then shows it as not installed.
+RUN case "$(uname -m)" in \
+        aarch64|arm64) \
+            GL=arm64; GL_SHA=654c935542c89f565aabe7bf7c6c500830f116c114f0aeb509d2460c1ac2e6da; \
+            TV=ARM64; TV_SHA=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595; \
+            NU=arm64; NU_SHA=a07744736613c73fa2c3aef63e176941e3de95fa76feb4870551a1c444ce7704 ;; \
+        *) \
+            GL=x64; GL_SHA=5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba; \
+            TV=64bit; TV_SHA=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6; \
+            NU=amd64; NU_SHA=725ef892fcffd1b03ad4f0874942fc4b623c0419b6b6c6c91fe4a5a65671f77c ;; \
+    esac \
+    && fetch() { curl -fsSL --retry 3 -o "$1" "https://github.com/$2" && echo "$3  $1" | sha256sum -c -; } \
+    && (fetch /tmp/gitleaks.tgz "gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_${GL}.tar.gz" "$GL_SHA" \
+        && tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks && gitleaks version \
+        || echo "WARNING: Gitleaks not installed") \
+    && (fetch /tmp/trivy.tgz "aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-${TV}.tar.gz" "$TV_SHA" \
+        && tar -xzf /tmp/trivy.tgz -C /usr/local/bin trivy && trivy --version \
+        || echo "WARNING: Trivy not installed") \
+    && (fetch /tmp/nuclei.zip "projectdiscovery/nuclei/releases/download/v3.3.7/nuclei_3.3.7_linux_${NU}.zip" "$NU_SHA" \
+        && unzip -q -o /tmp/nuclei.zip nuclei -d /usr/local/bin && nuclei -update-templates -silent \
+        || echo "WARNING: Nuclei or its templates not installed") \
+    && rm -f /tmp/gitleaks.tgz /tmp/trivy.tgz /tmp/nuclei.zip
 
 WORKDIR /app
 

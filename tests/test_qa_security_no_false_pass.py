@@ -238,6 +238,12 @@ class Tools(Base):
                 self.run_tool(scan, **kw)
         self.incomplete(self.run_tool(scan, installed=False), "Gitleaks")
 
+    def test_version_is_read_past_a_warning(self):
+        out = "[\x1b[31mERR\x1b[0m] GOOGLE_API_KEY env variable exists\n[INF] Nuclei Engine Version: v3.3.7\n"
+        done = subprocess.CompletedProcess([], 0, "", out)
+        with mock.patch.object(stack.shutil, "which", return_value="tool"), mock.patch.object(stack.subprocess, "run", return_value=done):
+            self.assertEqual(stack._probe_cli_version("nuclei", ["-version"])["version"], "v3.3.7")
+
     def test_status_does_not_call_a_missing_tool_ready(self):
         with mock.patch.object(stack.shutil, "which", return_value=None), mock.patch.object(stack, "get_zap_status", return_value={}):
             self.assertEqual({t["ready"] for t in stack.get_starter_stack_status()["tools"].values()}, {False})

@@ -30,7 +30,7 @@
 - **Auth & Governance DB (`spectra_auth_db`):** Image `postgres:16` (Host Port `8124` → `5432`, DB Name ค่าเริ่มต้น `postgres`) เก็บตาราง `users`, `user_api_tokens`, `revoked_jwt_tokens`, `user_audit_logs`, `permission_templates`
 - **Headless Security Tools:**
   - `owasp_zap` (`ghcr.io/zaproxy/zaproxy:stable`, Internal Docker Port `8090` เท่านั้น ไม่เปิดออก Host)
-  - CLI Binaries ใน Backend Container: **Gitleaks** `v8.21.2`, **Trivy** `v0.58.1`, **Nuclei** `v3.3.7`
+  - CLI Binaries ใน Backend Container: **Gitleaks** `v8.21.2`, **Trivy** `v0.77.0`, **Nuclei** `v3.3.7`
 
 ---
 
