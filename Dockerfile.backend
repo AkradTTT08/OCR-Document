@@ -98,6 +98,8 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
 # Copy source code
 COPY backend/ ./backend/
 COPY data/ ./data/
+# The menu agent of QA Performance opens Chromium with this extension
+COPY chrome-extension/ ./chrome-extension/
 COPY fonts/ ./fonts/
 
 # playwright_tests/ is a volume in docker-compose (scripts made on the server must survive a rebuild).

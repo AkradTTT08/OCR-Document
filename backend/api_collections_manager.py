@@ -128,7 +128,9 @@ def _normalize_endpoint_entry(ep: dict, idx: int = 1) -> dict:
         "body": norm_body,
         "curl": str(ep.get("curl") or ""),
         "responseBody": str(ep.get("responseBody") or ep.get("expected_response") or ""),
-        "responses": ep.get("responses") if isinstance(ep.get("responses"), list) else []
+        "responses": ep.get("responses") if isinstance(ep.get("responses"), list) else [],
+        # the page that called the API (Chrome Extension / menu agent): tells which menu uses it
+        **{k: str(ep[k])[:2000] for k in ("page_title", "page_url", "query") if ep.get(k)}
     }
 
 
@@ -856,13 +858,14 @@ def get_project_all_endpoints(project_id: str):
                         "method": method,
                         "path": path,
                         "url": ep.get("url") or path,
+                        "base_url": str(content_data.get("base_url") or ""),
                         "name": name,
                         "source": f"Collection: {col_name}",
-                        "base_url": str(content_data.get("base_url") or ""),
                         "collection_id": str(col_id),
                         "body": ep.get("body") or "",
                         "page_title": ep.get("page_title") or "",
-                        "page_url": ep.get("page_url") or ""
+                        "page_url": ep.get("page_url") or "",
+                        "query": ep.get("query") or ""
                     })
 
         # 2. Fetch from structured_requirements

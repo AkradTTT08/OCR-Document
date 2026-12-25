@@ -3,6 +3,49 @@ let isRecording = false;
 let capturedApis = [];
 let targetBackend = "http://localhost:5000";
 
+// Used only when Spectra's menu agent opens its own browser with this extension: every request is
+// tagged with the menu that was open when the request STARTED, so a slow one is not given to the next menu.
+let agentMenu = null;
+let agentKeepsBody = false;
+const startedRequests = new Map();
+
+/** Called by the agent: returns what was captured so far, then records under the next menu. */
+function agentNextMenu(menu, keepBody) {
+  const captured = capturedApis.map(({ method, url, statusCode, type, menu, pageUrl, startedAt, durationMs, body }) =>
+    ({ method, url, statusCode, type, menu, pageUrl, startedAt, durationMs, body }));
+  capturedApis = [];
+  agentMenu = menu;
+  agentKeepsBody = !!keepBody;
+  isRecording = menu !== null;
+  return captured.reverse();
+}
+
+function jsonBodyOf(details) {
+  try {
+    const raw = details.requestBody && details.requestBody.raw;
+    if (!raw || raw.length !== 1 || !raw[0].bytes || raw[0].bytes.byteLength > 20000) return "";
+    const text = new TextDecoder().decode(raw[0].bytes);
+    JSON.parse(text);
+    return text;
+  } catch (e) {
+    return "";
+  }
+}
+
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (!isRecording) return;
+    if (startedRequests.size > 1000) startedRequests.clear();
+    // What a person types is never recorded: bodies are kept for the agent only, and not while it signs in
+    startedRequests.set(details.requestId, {
+      at: details.timeStamp, menu: agentMenu, body: agentMenu !== null && agentKeepsBody ? jsonBodyOf(details) : ""
+    });
+  },
+  { urls: ["<all_urls>"] },
+  ["requestBody"]
+);
+chrome.webRequest.onErrorOccurred.addListener((details) => startedRequests.delete(details.requestId), { urls: ["<all_urls>"] });
+
 // Listen to Chrome storage for backend URL or recording state
 chrome.storage.local.get(["targetBackend", "isRecording"], (result) => {
   if (result.targetBackend) targetBackend = result.targetBackend;
@@ -71,8 +114,11 @@ function getResponseBodySample(method, url, statusCode) {
 // Intercept network requests & scope to tabId
 chrome.webRequest.onCompleted.addListener(
   (details) => {
+    const started = startedRequests.get(details.requestId);
+    startedRequests.delete(details.requestId);
     if (!isRecording) return;
-    
+    if (agentMenu !== null && !["xmlhttprequest", "main_frame", "sub_frame"].includes(details.type)) return;
+
     // Ignore static assets (.js, .css, .png, .jpg, .svg, .woff)
     const url = details.url;
     if (url.match(/\.(js|css|png|jpg|jpeg|svg|woff|ttf|ico|map)$/i)) return;
@@ -94,6 +140,10 @@ chrome.webRequest.onCompleted.addListener(
       curl: curlCommand,
       responseBody: responseBody
     };
+    if (started) {
+      apiItem.durationMs = Math.round(details.timeStamp - started.at);
+      if (started.menu !== null) Object.assign(apiItem, { menu: started.menu, body: started.body, startedAt: started.at });
+    }
 
     // The page that made the call shows which menu uses the API
     if (details.tabId >= 0) {

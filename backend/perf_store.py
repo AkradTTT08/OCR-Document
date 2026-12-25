@@ -44,6 +44,7 @@ def ensure_tables() -> None:
                 CREATE TABLE IF NOT EXISTS qa_performance_maps (
                     project_id UUID PRIMARY KEY, entries JSONB DEFAULT '[]'::jsonb, analysis JSONB DEFAULT '{}'::jsonb,
                     updated_at TIMESTAMPTZ DEFAULT now());
+                ALTER TABLE qa_performance_maps ADD COLUMN IF NOT EXISTS explored JSONB DEFAULT '{}'::jsonb;
                 CREATE TABLE IF NOT EXISTS qa_performance_runs (
                     run_id UUID PRIMARY KEY, project_id UUID NOT NULL, test_id UUID, menu TEXT NOT NULL, name TEXT NOT NULL,
                     status TEXT NOT NULL, verdict TEXT, note TEXT, config JSONB NOT NULL, data_rows INTEGER DEFAULT 0,
@@ -120,17 +121,33 @@ def delete_test(project_id: str, test_id: str) -> bool:
 
 
 def save_analysis(project_id: str, tests: List[dict], entries: List[dict], analysis: dict, user: str) -> dict:
-    """Replace the previous AI plan. Tests a person edited, made or already ran are kept."""
+    """Replace the previous AI plan and the map."""
     ensure_tables()
     with _cursor() as cur:
-        cur.execute("""DELETE FROM qa_performance_tests t WHERE project_id = %s::uuid AND source = 'ai' AND NOT edited
-                       AND NOT EXISTS (SELECT 1 FROM qa_performance_runs r WHERE r.test_id = t.test_id)""", (project_id,))
-        cur.execute("SELECT menu, name FROM qa_performance_tests WHERE project_id = %s::uuid", (project_id,))
-        kept = {(r[0], r[1]) for r in cur.fetchall()}
-        new = [t for t in tests if (t["menu"], t["name"]) not in kept]
-        for t in new:
-            _insert(cur, project_id, t, "ai", user)
+        result = _replace_tests(cur, project_id, tests, "ai", user)
         _save_map(cur, project_id, entries, analysis)
+    return result
+
+
+def save_exploration(project_id: str, tests: List[dict], entries: List[dict], explored: dict, user: str) -> dict:
+    """Replace the menu agent's previous suggestions, the map, and what the agent found."""
+    ensure_tables()
+    with _cursor() as cur:
+        result = _replace_tests(cur, project_id, tests, "agent", user)
+        _save_map(cur, project_id, entries, None)
+        cur.execute("UPDATE qa_performance_maps SET explored = %s::jsonb WHERE project_id = %s::uuid", (_j({**explored, "tests": result}), project_id))
+    return result
+
+
+def _replace_tests(cur, project_id: str, tests: List[dict], source: str, user: str) -> dict:
+    """Tests a person edited, made or already ran are kept, and so are those of the other source."""
+    cur.execute("""DELETE FROM qa_performance_tests t WHERE project_id = %s::uuid AND source = %s AND NOT edited
+                   AND NOT EXISTS (SELECT 1 FROM qa_performance_runs r WHERE r.test_id = t.test_id)""", (project_id, source))
+    cur.execute("SELECT menu, name FROM qa_performance_tests WHERE project_id = %s::uuid", (project_id,))
+    kept = {(r[0], r[1]) for r in cur.fetchall()}
+    new = [t for t in tests if (t["menu"], t["name"]) not in kept]
+    for t in new:
+        _insert(cur, project_id, t, source, user)
     return {"added": len(new), "kept": len(kept)}
 
 
@@ -146,9 +163,9 @@ def _save_map(cur, project_id: str, entries: List[dict], analysis: Optional[dict
 def get_map(project_id: str) -> Dict[str, Any]:
     ensure_tables()
     with _cursor() as cur:
-        cur.execute("SELECT entries, analysis FROM qa_performance_maps WHERE project_id = %s::uuid", (project_id,))
+        cur.execute("SELECT entries, analysis, explored FROM qa_performance_maps WHERE project_id = %s::uuid", (project_id,))
         r = cur.fetchone()
-    return {"entries": (r[0] if r else None) or [], "analysis": (r[1] if r else None) or {}}
+    return {"entries": (r[0] if r else None) or [], "analysis": (r[1] if r else None) or {}, "explored": (r[2] if r else None) or {}}
 
 
 def save_map(project_id: str, entries: List[dict]) -> None:

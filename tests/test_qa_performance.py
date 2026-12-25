@@ -158,7 +158,8 @@ SITES = [{"name": "TEST", "url": "http://127.0.0.1:9", "is_default": True, "prod
 class Routes(unittest.TestCase):
     CALLS = [("GET", ""), ("POST", "/analyze"), ("GET", f"/analyze/{T}"), ("PUT", "/menus"), ("POST", "/tests"), ("PUT", f"/tests/{T}"), ("DELETE", f"/tests/{T}"),
              ("POST", "/script"), ("POST", "/data/fields"), ("POST", "/data/generate"), ("POST", f"/tests/{T}/run"), ("GET", "/runs"), ("GET", f"/runs/{T}"),
-             ("POST", f"/runs/{T}/stop"), ("DELETE", f"/runs/{T}")]
+             ("POST", f"/runs/{T}/stop"), ("DELETE", f"/runs/{T}"), ("POST", "/explore"), ("GET", "/explore/account"), ("GET", f"/explore/{T}"),
+             ("POST", f"/explore/{T}/stop"), ("POST", f"/explore/{T}/logged-in")]
 
     def setUp(self):
         import routes.qa_performance as routes
@@ -177,7 +178,7 @@ class Routes(unittest.TestCase):
 
     def test_every_route_checks_login_project_and_menu(self):
         self.assertEqual({(m, r.rule) for r in self.client.application.url_map.iter_rules() if "/performance" in r.rule for m in r.methods - {"HEAD", "OPTIONS"}},
-                         {(m, "/api/projects/<project_id>/performance" + p.replace(f"tests/{T}", "tests/<test_id>").replace(f"runs/{T}", "runs/<run_id>").replace(f"analyze/{T}", "analyze/<job_id>"))
+                         {(m, "/api/projects/<project_id>/performance" + p.replace(f"tests/{T}", "tests/<test_id>").replace(f"runs/{T}", "runs/<run_id>").replace(f"analyze/{T}", "analyze/<job_id>").replace(f"explore/{T}", "explore/<job_id>"))
                           for m, p in self.CALLS})
         for headers, want in (({}, 401), (login([A]), 403), (login([B], menus=["qa_consult"]), 403)):
             for method, path in self.CALLS:

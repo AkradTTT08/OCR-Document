@@ -25,13 +25,13 @@
   const TABS = [["load", "1. โหลดและเกณฑ์"], ["apis", "2. API"], ["data", "3. ข้อมูลทดสอบ"], ["script", "4. สคริปต์"]];
   $: menus = [...new Set(overview.menus.map((m) => m.menu))];
   $: siteKnown = overview.sites.some((s) => s.url === t.config.base_url);
-  $: chosen = new Set(t.config.steps.map((s) => `${s.method} ${s.path}`));
+  $: chosen = new Set(t.config.steps.flatMap((s) => [`${s.method} ${s.path}`, `${s.method} ${s.path.split("?")[0]}`]));
   $: found = overview.apis
     .filter((a) => `${a.key} ${a.name} ${a.menus.join(" ")}`.toLowerCase().includes(search.trim().toLowerCase()))
     .sort((a, b) => Number(b.menus.includes(t.menu)) - Number(a.menus.includes(t.menu)));
   $: if (tab === "script") preview(t);
 
-  const addStep = (a) => (t.config.steps = [...t.config.steps, { method: a.method, path: a.path, name: a.name, body: a.body || "", headers: {}, expected_status: [] }]);
+  const addStep = (a) => (t.config.steps = [...t.config.steps, { method: a.method, path: a.query && !a.path.includes("?") ? `${a.path}?${a.query}` : a.path, name: a.name, body: a.body || "", headers: {}, expected_status: [] }]);
   const dropStep = (i) => (t.config.steps = t.config.steps.filter((_, n) => n !== i));
 
   async function preview(value) {

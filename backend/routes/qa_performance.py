@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from flask import Blueprint, jsonify, request
 
 import perf_data
+import perf_explorer as explorer
 import perf_planner as planner
 import perf_runner as runner
 import perf_store as store
@@ -36,7 +37,7 @@ def guarded(f):
             return _fail('ไม่พบข้อมูลที่ต้องการ', 404)
         try:
             return f(pid, **ids)
-        except (ConfigError, runner.RunError) as e:
+        except (ConfigError, runner.RunError, explorer.ExploreError) as e:
             return _fail(str(e))
         except Exception as e:
             logger.error('QA Performance %s failed: %s', request.path, e, exc_info=True)
@@ -116,10 +117,13 @@ def overview(project_id):
         menus[t['menu']]['tests'] += 1
     for name, h in history.items():
         menus[name].update(h)
-    job, active = planner.analysis_job(project_id), runner.active()
+    job, active, exploring = planner.analysis_job(project_id), runner.active(), explorer.active(project_id)
+    saved = store.get_map(project_id)
     return jsonify({'success': True, 'tests': tests, 'apis': apis, 'menus': sorted(menus.values(), key=lambda m: m['menu']),
                     'sites': sites, 'limits': limits(), 'k6_ready': bool(runner.k6_path()), 'field_kinds': perf_data.KINDS,
-                    'analysis': store.get_map(project_id)['analysis'], 'analysis_job': job['job_id'] if job else None,
+                    'analysis': saved['analysis'], 'explored': saved.get('explored') or {}, 'explore_job': exploring['job_id'] if exploring else None,
+                    'can_show_window': explorer.can_show_window(),
+                    'analysis_job': job['job_id'] if job else None,
                     'active_run': active.run['run_id'] if active and active.run['project_id'] == project_id else None,
                     'busy': bool(active)})
 
@@ -149,6 +153,61 @@ def analyze_status(project_id, job_id):
 def save_menus(project_id):
     changes = [c for c in _body().get('changes') or [] if isinstance(c, dict)]
     return jsonify({'success': True, 'apis': planner.set_menus(project_id, changes)})
+
+
+# --- the agent that opens the menus --------------------------------------------------------------
+
+@bp.route('/explore', methods=['POST'])
+@guarded
+def explore(project_id):
+    data, sites = _body(), project_sites(project_id)
+    site = _site_of(normalize_base_url(data.get('site')) or _default_site(sites), sites)
+    if not site:
+        return _fail('กรุณาเลือกเว็บที่ตั้งไว้ในการตั้งค่าโครงการ')
+    need = [k for k, wanted in (('allowed', True), ('production', site['production'])) if wanted and data.get(f'confirm_{k}') is not True]
+    if need:
+        return _fail('กรุณายืนยันว่าได้รับอนุญาตให้ Agent เปิดเว็บนี้', 409, code='CONFIRM_REQUIRED', need=need)
+    if runner.active():
+        return _fail('กำลังมีการยิงโหลดอยู่ กรุณารอให้จบก่อน เพื่อไม่ให้ตัวเลขปนกัน')
+    job = explorer.start(project_id, site['url'], [s['url'] for s in sites], data, get_request_user())
+    return jsonify({'success': True, 'job_id': job['job_id']}), 202
+
+
+@bp.route('/explore/account', methods=['GET'])
+@guarded
+def explore_account(project_id):
+    """Whether a test account is saved for the site; never the account itself."""
+    site = _site_of(normalize_base_url(request.args.get('site')), project_sites(project_id))
+    return jsonify({'success': True, 'saved': bool(site and explorer.saved_account(project_id, site['url'])['username'])})
+
+
+@bp.route('/explore/<job_id>', methods=['GET'])
+@guarded
+def explore_status(project_id, job_id):
+    job = explorer.get(project_id, job_id)
+    if not job:
+        return _fail('ไม่พบงานสำรวจนี้ ระบบอาจถูกรีสตาร์ท กรุณาเริ่มใหม่', 404)
+    return jsonify({'success': True, **explorer.view(job, request.args.get('shot', 0, type=int))})
+
+
+def _tell_explorer(project_id, job_id, signal):
+    job = explorer.get(project_id, job_id)
+    if not job:
+        return _fail('ไม่พบงานสำรวจนี้ หรือจบไปแล้ว', 404)
+    job[signal] = True
+    return jsonify({'success': True})
+
+
+@bp.route('/explore/<job_id>/stop', methods=['POST'])
+@guarded
+def explore_stop(project_id, job_id):
+    return _tell_explorer(project_id, job_id, 'stop')
+
+
+@bp.route('/explore/<job_id>/logged-in', methods=['POST'])
+@guarded
+def explore_logged_in(project_id, job_id):
+    return _tell_explorer(project_id, job_id, 'logged_in')
 
 
 # --- tests --------------------------------------------------------------------------------------
@@ -228,6 +287,8 @@ def run_test(project_id, test_id):
         return _fail('Token สำหรับทดสอบไม่ถูกต้อง')
     if auth and ' ' not in auth:
         auth = f'Bearer {auth}'
+    if explorer.active():
+        return _fail('Agent กำลังสำรวจเมนูอยู่ กรุณารอให้จบก่อน เพื่อไม่ให้ตัวเลขปนกัน')
     job = runner.start(project_id, test, cfg, dataset, auth, get_request_user())
     return jsonify({'success': True, 'run_id': job.run['run_id']}), 202
 

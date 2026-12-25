@@ -29,7 +29,11 @@
   async function analyze() {
     job = { step: "กำลังเริ่ม" };
     choosing = false;
-    try { follow((await perfApi(projectId, "/analyze", "POST", { doc_ids: picked })).job_id); }
+    try {
+      const id = (await perfApi(projectId, "/analyze", "POST", { doc_ids: picked })).job_id;
+      overview.analysis_job = id; // so that the page follows it again after another tab was open
+      if (!gone) follow(id);
+    }
     catch (e) { job = null; toast(e.message, "error"); }
   }
   async function follow(id, misses = 0) {
@@ -84,6 +88,7 @@
 
 <div class="pf-row pf-between">
   <label class="pf-row">เมนู <select class="pf-input menu" bind:value={menu}><option value="">ทั้งหมด ({overview.tests.length} การทดสอบ)</option>{#each testMenus as m}<option>{m}</option>{/each}</select></label>
+  <span class="pf-grow"></span><button class="pf-btn" on:click={() => dispatch("explore")}>🧭 ให้ Agent เปิดเว็บหา API</button>
   <button class="pf-btn" on:click={() => dispatch("edit", { test: {} })}>+ เพิ่มการทดสอบเอง</button>
 </div>
 
@@ -111,7 +116,7 @@
             {#each t.evidence as e}<blockquote>“{e.quote}” <cite>{e.doc}</cite></blockquote>{/each}
             {#if t.source === "ai" && !t.evidence.length}<p class="pf-muted">AI แนะนำเอง ไม่พบข้อความในเอกสารที่ยืนยัน</p>{/if}
             <ul>{#each t.config.steps as s}<li><span class="pf-method">{s.method}</span> <span class="pf-code">{s.path}</span></li>{/each}</ul>
-            <p>ผ่านเมื่อ: {t.config.thresholds.map((r) => `${METRICS[r.metric]?.[0]} ${OPERATORS[r.operator]} ${num(r.value, 2)} ${METRICS[r.metric]?.[1]}${{ document: " (จากเอกสาร)", ai: " (AI แนะนำ)" }[r.source] || ""}`).join(" และ ") || "ยังไม่ได้ตั้งเกณฑ์"}</p>
+            <p>ผ่านเมื่อ: {t.config.thresholds.map((r) => `${METRICS[r.metric]?.[0]} ${OPERATORS[r.operator]} ${num(r.value, 2)} ${METRICS[r.metric]?.[1]}${{ document: " (จากเอกสาร)", ai: " (AI แนะนำ)", agent: " (Agent แนะนำ)" }[r.source] || ""}`).join(" และ ") || "ยังไม่ได้ตั้งเกณฑ์"}</p>
             <button class="pf-btn ghost" on:click={() => remove(t)}>ลบออกจากแผน</button>
           </div>
         {/if}
@@ -119,7 +124,7 @@
     {/each}
   </section>
 {:else}
-  <div class="pf-card empty"><h3>ยังไม่มีแผนทดสอบ</h3><p class="pf-muted">กด "เริ่มวิเคราะห์" ให้ AI อ่านเอกสาร หรือเพิ่มการทดสอบเอง</p></div>
+  <div class="pf-card empty"><h3>ยังไม่มีแผนทดสอบ</h3><p class="pf-muted">กด "เริ่มวิเคราะห์" ให้ AI อ่านเอกสาร ให้ Agent เปิดเว็บหา API หรือเพิ่มการทดสอบเอง</p></div>
 {/each}
 
 <style>

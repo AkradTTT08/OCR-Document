@@ -39,12 +39,19 @@ def load_apis(project_id: str) -> List[dict]:
         key = api_key(e["method"], e["path"])
         old = apis.get(key)
         if old and not (old["guessed"] and not e.get("guessed")):
-            old["requirement"] = old["requirement"] or _requirement(e)
+            for k, v in (("requirement", _requirement(e)), ("query", e.get("query") or ""), ("body", e.get("body") or ""),
+                         ("page_title", e.get("page_title") or ""), ("page_url", e.get("page_url") or "")):
+                old[k] = old[k] or v
             continue
         apis[key] = {"key": key, "method": e["method"], "path": path_with_variables(e["path"]), "name": str(e.get("name") or "")[:200],
                      "source": e.get("source") or "", "requirement": _requirement(e), "guessed": bool(e.get("guessed")),
-                     "body": e.get("body") or "", "page_title": e.get("page_title") or "", "page_url": e.get("page_url") or ""}
+                     "body": e.get("body") or "", "page_title": e.get("page_title") or "", "page_url": e.get("page_url") or "",
+                     "query": e.get("query") or ""}  # the query a page really sent, for an example request
     return list(apis.values())
+
+
+def with_query(api: dict) -> str:
+    return f"{api['path']}?{api['query']}" if api.get("query") and "?" not in api["path"] else api["path"]
 
 
 def _requirement(e: dict) -> str:
@@ -59,7 +66,8 @@ def menu_map(project_id: str, apis: Optional[List[dict]] = None) -> List[dict]:
     for a in load_apis(project_id) if apis is None else apis:
         s = saved.get(a["key"]) or {}
         menus = s.get("menus") or []
-        out.append({**{k: a[k] for k in ("key", "method", "path", "name", "source", "guessed", "page_title", "page_url", "body")},
+        out.append({**{k: a[k] for k in ("key", "method", "path", "name", "source", "guessed", "page_title", "page_url", "body")}, "query": a.get("query") or "",
+                    "advice": s.get("advice"), "seen": s.get("seen"),
                     "menus": menus, "basis": s.get("basis") or "" if menus else "", "detail": s.get("detail") or ""})
     return out
 
@@ -75,7 +83,7 @@ def set_menus(project_id: str, changes: List[dict]) -> List[dict]:
     for c in changes:
         if c.get("key") in known:
             menus = list(dict.fromkeys(m for m in (_clean_name(x) for x in c.get("menus") or []) if m))[:20]
-            entries[c["key"]] = {"key": c["key"], "menus": menus, "basis": "manual", "detail": "ผู้ใช้กำหนดเอง"}
+            entries[c["key"]] = {**{k: v for k, v in (entries.get(c["key"]) or {}).items() if k in ("advice", "seen")}, "key": c["key"], "menus": menus, "basis": "manual", "detail": "ผู้ใช้กำหนดเอง"}
     store.save_map(project_id, list(entries.values()))
     return menu_map(project_id)
 
@@ -248,7 +256,7 @@ def read_plan(answer: dict, apis: List[dict], docs: Dict[str, dict], base_url: s
             body, guess = api["body"], False
             if api["method"] in WRITE_METHODS and not body and isinstance(s.get("body"), dict) and s["body"]:
                 body, guess = json.dumps(s["body"], ensure_ascii=False), True
-            steps.append({"method": api["method"], "path": api["path"], "name": api["name"], "body": body, "body_guess": guess})
+            steps.append({"method": api["method"], "path": with_query(api), "name": api["name"], "body": body, "body_guess": guess})
         # a target counts as the document's only when its passage was really found there
         source = "document" if t.get("target_from_document") is True and evidence else "ai"
         vus, dur = int(_number(t.get("vus"), 10, 1, 1e6)), int(_number(t.get("duration"), 60, 5, 1e6))
@@ -274,12 +282,12 @@ def read_plan(answer: dict, apis: List[dict], docs: Dict[str, dict], base_url: s
 
 
 def merge_map(old: List[dict], new: Dict[str, dict], apis: List[dict]) -> List[dict]:
-    """The AI's answer, except where a person decided. A captured page without an answer names the menu itself."""
+    """The AI's answer, except where a person decided or the menu agent saw the call. A captured page without an answer names the menu itself."""
     entries = dict(new)
     for a in apis:
         if a["key"] not in entries and a["page_title"]:
             entries[a["key"]] = {"key": a["key"], "menus": [_clean_name(a["page_title"])], "basis": "page", "detail": f"เรียกจากหน้า {a['page_url']}"}
-    entries.update({e["key"]: e for e in old if e.get("basis") == "manual"})
+    entries.update({e["key"]: e for e in old if e.get("key") and (e.get("basis") == "manual" or e.get("seen"))})
     return list(entries.values())
 
 
@@ -309,14 +317,16 @@ def ask_ai(prompt: str, system: str, user: str = "") -> dict:
     raise RuntimeError("AI ตอบกลับไม่ครบหรืออ่านไม่ได้ กรุณาลองใหม่ หรือเลือกเอกสารให้น้อยลง") from last
 
 
-def _known_menus(project_id: str) -> List[str]:
+def known_menus(project_id: str) -> List[str]:
+    """Names used in the test cases and those already in the map."""
+    mapped = {m for e in store.get_map(project_id)["entries"] for m in e.get("menus") or []}
     try:
         from agent_playwright_automation import _case_menu
         from agent_test_data import load_test_cases
-        return sorted({m for m in (_clean_name(_case_menu(tc)) for tc in load_test_cases(project_id)) if m})[:80]
+        return sorted(mapped | {m for m in (_clean_name(_case_menu(tc)) for tc in load_test_cases(project_id)) if m})[:120]
     except Exception as e:
         logger.info("No menus from test cases: %s", e)
-        return []
+        return sorted(mapped)[:120]
 
 
 def _analyze(job: dict, doc_ids: Optional[List[str]], base_url: str, user: str) -> None:
@@ -327,7 +337,7 @@ def _analyze(job: dict, doc_ids: Optional[List[str]], base_url: str, user: str) 
         if not docs and not reqs:
             raise ConfigError("โครงการนี้ยังไม่มีเอกสาร Requirement ในคลัง กรุณานำเข้าเอกสารก่อน")
         apis = load_apis(pid)
-        prompt, read, by_id = build_prompt(project, docs, reqs, apis[:MAX_APIS], _known_menus(pid))
+        prompt, read, by_id = build_prompt(project, docs, reqs, apis[:MAX_APIS], known_menus(pid))
         job["step"] = f"AI กำลังอ่านเอกสาร {sum(r['read'] != 'none' for r in read)} ฉบับ, Requirement {len(reqs)} ข้อ และ API {min(len(apis), MAX_APIS)} เส้น"
         answer = ask_ai(prompt, SYSTEM, user)
         job["step"] = "กำลังตรวจคำตอบกับเอกสารจริง"

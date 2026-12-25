@@ -44,7 +44,7 @@
 
 <div class="pf">
   <div class="pf-tabs" role="tablist" aria-label="QA Performance">
-    {#each TABS as [k, label]}<button class="pf-tab" role="tab" aria-selected={tab === k} on:click={() => { if (k === "runs" && tab === "runs") runId = ""; tab = k; }}>{label}{#if k === "runs" && overview?.active_run} <span class="pf-badge live">กำลังรัน</span>{/if}</button>{/each}
+    {#each TABS as [k, label]}<button class="pf-tab" role="tab" aria-selected={tab === k} on:click={() => { if (k === "runs" && tab === "runs") runId = ""; tab = k; }}>{label}{#if k === "runs" && overview?.active_run} <span class="pf-badge live">กำลังรัน</span>{/if}{#if k === "menus" && overview?.explore_job} <span class="pf-badge live">กำลังสำรวจ</span>{/if}</button>{/each}
   </div>
   {#if tab === "manual"}
     <slot />
@@ -53,9 +53,9 @@
   {:else if !overview}
     <div class="pf-card pf-row"><span class="pf-spin"></span> กำลังโหลด...</div>
   {:else if tab === "plan"}
-    <PerfPlan {projectId} bind:overview on:refresh={refresh} on:edit={(e) => (editing = e.detail)} on:run={(e) => (running = e.detail)} on:open={(e) => openRun(e.detail)} />
+    <PerfPlan {projectId} bind:overview on:refresh={refresh} on:edit={(e) => (editing = e.detail)} on:explore={() => (tab = "menus")} on:run={(e) => (running = e.detail)} on:open={(e) => openRun(e.detail)} />
   {:else if tab === "menus"}
-    <PerfMenus {projectId} {overview} on:refresh={refresh} />
+    <PerfMenus {projectId} bind:overview on:refresh={refresh} on:plan={() => (tab = "plan")} />
   {:else if runId}
     <PerfRunView {projectId} {runId} {previous} on:finished={refresh} on:close={() => { runId = ""; refresh(); }} />
   {:else}
