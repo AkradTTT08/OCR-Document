@@ -284,5 +284,32 @@ class OutputTest(unittest.TestCase):
         self.assertIn("อ่านไม่ได้ 1 หน้า", head)
 
 
+
+class FindingsAgainstTheDocument(unittest.TestCase):
+    PAGES = [{'page_number': 1, 'text': 'SCR-A06 Modal ยกเลิก\nรูปที่ (Mockup) 1 Modal ยกเลิก\nSCR-A07 หน้ารายการ\nคำอธิบาย ยังไม่มภ\nี าพใน Mockup'},
+             {'page_number': 2, 'text': 'SCR-A19 Card\nหน้าจอนี้ยังไม่มีภาพใน Mockup\nBR-AM-10 เที่ยวบินซ้ำ'}]
+
+    def check(self, **finding):
+        from core.qa_helpers import _check_findings_against_document
+        return _check_findings_against_document([{'found_incorrect': '-', 'page_number': 2, 'recommendation': 'แก้', **finding}], self.PAGES)
+
+    def test_a_picture_that_is_there_is_not_missing(self):
+        self.assertEqual(self.check(issue='ขาดภาพหน้าต่างยกเลิก', location='หัวข้อ SCR-A06'), [])
+        self.assertEqual(len(self.check(issue='ขาดภาพ Mockup', location='SCR-A07')), 1)
+        self.assertEqual(len(self.check(issue='ขาดภาพ Mockup')), 1)  # no screen named, nothing to look up
+
+    def test_page_of_the_code_it_is_located_at(self):
+        f = self.check(issue='ขาดภาพ Mockup', location='SCR-A07', document_page='x.pdf — หน้า 2 SCR-A07', found_incorrect='ยังไม่มีภาพใน Mockup')[0]
+        self.assertEqual((f['page_number'], f['document_page']), (1, 'x.pdf — หน้า 1 SCR-A07'))
+        # The quote is only on the page the AI named: that page stays
+        self.assertEqual(self.check(issue='ซ้ำ', location='SCR-A07', found_incorrect='เที่ยวบินซ้ำ')[0]['page_number'], 2)
+
+    def test_a_code_from_another_document_is_said(self):
+        f = self.check(issue='ไม่ระบุเงื่อนไข', correct_value='ตามกฎ BR-CMAN-11 และ BR-AM-10')[0]
+        self.assertTrue(f['needs_review'])
+        self.assertIn('(รหัส BR-CMAN-11 ไม่มีในเอกสารนี้', f['recommendation'])
+        self.assertNotIn('needs_review', self.check(issue='ไม่ระบุเงื่อนไข', correct_value='ตาม BR-AM-10')[0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,8 @@ _CONTENTS_NOTE_RE = re.compile(r'update\s*field|อัปเดตฟิลด�
 _CODE_RE = re.compile(r'\b([A-Z]{2,6}(?:-[A-Z]{2,6}){0,2})-(\d{2,3}[A-Z]?)(?![\dA-Z])')
 _DRAFT_RES = (
     re.compile(r'(?:จะ\s*)?(?:update|อัปเดต|อัพเดต|แก้(?:ไข)?|เพิ่ม(?:เติม)?|ใส่)\s*(?:ที\s*หลัง|ภายหลัง)', re.I),
-    re.compile(r'\b(?:TODO|FIXME|lorem ipsum)\b', re.I),
+    re.compile(r'\b(?:TODO|FIXME)\b'),  # "Todo" is the status of a task card
+    re.compile(r'\blorem ipsum\b', re.I),
     re.compile(r'\[\s*(?:รอ|ใส่|ระบุ|กรอก|insert|to be|TBD)[^\]]{0,60}\]', re.I),
 )
 

@@ -604,6 +604,10 @@ def _check_findings_against_document(qa_findings: list[dict], pages_list: list[d
     headings = [(number, m.start(), m.group(1)) for number, text in pages
                 for m in re.finditer(rf'(?m)^[#*\s]*({_DOC_CODE_RE.pattern})[ \t*]+\S', text)]
 
+    def _bare(text):
+        """Without spaces, vowels above or below and tone marks, which PDFs often put in the wrong place."""
+        return re.sub(r'[\s\-\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]+', '', str(text or '')).lower()
+
     def section(code):
         """The text from the only heading of the code to the next heading of the same kind."""
         own = [i for i, h in enumerate(headings) if h[2] == code]
@@ -631,7 +635,8 @@ def _check_findings_against_document(qa_findings: list[dict], pages_list: list[d
         homes = {h[0] for h in headings if at and h[2] == at[0]}
         if page in text_of and len(at) == 1 and len(homes) == 1 and page not in homes and at[0] not in text_of[page] and at[0] not in str(f.get('found_incorrect') or ''):
             home = homes.pop()
-            if abs(home - page) <= 2 and not (page > home and section(at[0]) and str(f.get('found_incorrect') or '-') in section(at[0]) and str(f.get('found_incorrect') or '-') in text_of[page]):
+            quote = _bare(f.get('found_incorrect'))
+            if len(quote) < 3 or quote in _bare(text_of[home]):
                 for key in ('location', 'document_page', 'page_label'):
                     if f.get(key):
                         f[key] = re.sub(rf'(หน้า\s*){page}\b', rf'\g<1>{home}', str(f[key]))

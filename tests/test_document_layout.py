@@ -116,6 +116,46 @@ class Measurements(unittest.TestCase):
         for lines in ([line(66, 'สารบัญ'), line(120, '1. บททดสอบ 2')], [line(100, 'คำนำของเอกสาร'), line(700, 'สารบัญ')]):
             self.assertNotIn('toc', dl.check_pages([page(1, lines), *[chapter(i + 1, i) for i in range(1, 5)]])['checks'])
 
+    def test_marks_that_come_before_the_line(self):
+        # "ั 1.3 นยาม คำศพท์": the mark was drawn on the last word but comes first in the PDF
+        body = [(100 + i * 6, 105 + i * 6, c, 'F', True, 12, False) for i, c in enumerate('1.3 คำศพท')]
+        spot = body[[c[2] for c in body].index('ศ')]
+        mark = (spot[1] + 1, spot[1], '\u0e31', 'F', True, 12, False)
+        chars = dl._marks_in_place([mark, (mark[0], mark[0], ' ', 'F', True, 12, False), *body])
+        self.assertEqual(dl._line_text(chars), '1.3 คำศัพท')
+        self.assertEqual(dl._marks_in_place(body), body)
+
+    def test_chapter_at_the_top_of_a_page(self):
+        def at_top(number):
+            p = chapter(number, number)
+            p['lines'][1]['y'] = 62  # as high as a page header
+            return p
+        self.assertEqual(keys(dl.check_pages([at_top(i) if i in (2, 4) else chapter(i, i) for i in range(1, 6)])), set())
+        # A header on many pages is still a header
+        pages = clean()
+        for p in pages:
+            p['lines'].append({**line(40, '9. ชื่อโครงการ', bold=True), 'page': p['number']})
+        self.assertEqual(keys(dl.check_pages(pages)), set())
+
+    def test_same_heading_with_marks_in_another_order(self):
+        self.assertTrue(dl._same_heading('2.2 ผูใ้ชง้านและบทบาท', '2.2 ผู้ใช้งานและบทบาท'))
+        self.assertFalse(dl._same_heading('2.2 ผู้ใช้งาน', '2.3 ผู้ใช้งาน'))
+        self.assertFalse(dl._same_heading('2.2 ผู้ใช้งาน', '2.2 ข้อจำกัด'))
+
+    def test_todo_is_a_card_status(self):
+        for text, found in (('สถานะการ์ด Todo – ยังไม่พัฒนา', set()), ('TODO: เพิ่มภาพ', {'draft'})):
+            self.assertEqual(keys(dl.check_pages([page(1, [line(300, text)]), *[chapter(i + 1, i) for i in range(1, 5)]])), found)
+
+    def test_a_code_does_not_go_over_two_cells(self):
+        def cells(first, second):
+            grid = {'cols': [100, 200, 300, 400]}
+            lines = [line(100, first[1], first[0]), line(112, second[1], second[0])]
+            for l in lines:
+                l['table'] = grid
+            return dl._text_with_whole_codes({'lines': lines})
+        self.assertIn('BR-43', cells((210, 'ใช้ BR-'), (210, '43) ระบุ')))
+        self.assertNotIn('BR-43', cells((310, 'ใช้ BR-'), (210, '43) ระบุ')))
+
     def test_codes_repeated_and_never_defined(self):
         pages = clean()
         pages[0]['tables'] = [{**table(300, ['รหัส', 'FR-USR-01', 'FR-USR-02', 'VAL-AB-01']), 'page': 1}]

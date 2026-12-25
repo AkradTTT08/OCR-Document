@@ -669,11 +669,13 @@ def _qa_consult_impl(
             from core.qa_helpers import (
                 _filter_false_future_be_date_findings,
                 _attach_finding_pages,
+                _check_findings_against_document,
                 _filter_irrelevant_frontmatter_findings,
             )
             qa_findings = _filter_false_future_be_date_findings(qa_findings, doc_text=enriched_doc_content)
             if pages_list:
                 qa_findings = _attach_finding_pages(qa_findings, pages_list)
+                qa_findings = _check_findings_against_document(qa_findings, pages_list)
                 qa_findings = _filter_irrelevant_frontmatter_findings(qa_findings, pages_list)
         except Exception as pf_err:
             logger.warning(f"Findings parsing note: {pf_err}")
@@ -1196,11 +1198,13 @@ def _postprocess_findings(findings, enriched_doc_content, pages_list):
         from core.qa_helpers import (
             _filter_false_future_be_date_findings,
             _attach_finding_pages,
+            _check_findings_against_document,
             _filter_irrelevant_frontmatter_findings,
         )
         findings = _filter_false_future_be_date_findings(findings, doc_text=enriched_doc_content)
         if pages_list:
             findings = _attach_finding_pages(findings, pages_list)
+            findings = _check_findings_against_document(findings, pages_list)
             findings = _filter_irrelevant_frontmatter_findings(findings, pages_list)
     except Exception as pf_err:
         logger.warning(f"Client findings post-processing note: {pf_err}")
