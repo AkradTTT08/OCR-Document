@@ -84,6 +84,29 @@ class ZapSeverity(Base):
                 zap.convert_zap_alerts_to_findings([{"alert": "a", **alert}], "u")
 
 
+class ZapGrouping(Base):
+    def findings(self, *alerts):
+        return zap.convert_zap_alerts_to_findings([{"alert": "a", "risk": "Medium", **a} for a in alerts], "u")
+
+    def test_one_setting_on_many_pages_counts_once(self):
+        f = self.findings(*({"url": f"http://a.test/{i}", "method": "GET"} for i in range(5)))
+        self.assertEqual((len(f), len(f[0]["affected_urls"])), (1, 5))
+        self.assertIn("พบ 5 ตำแหน่ง", f[0]["evidence"])
+        self.assertEqual(eng._compute_score_and_grade(f)[2]["Medium"], 1)
+        self.assertEqual(zap.summarize_zap_alerts_for_llm(f)["alerts_summary"][0]["occurrences"], 5)
+
+    def test_different_problems_stay_apart(self):
+        a, b = {"url": "http://a.test/1"}, {"url": "http://a.test/2"}
+        for extra in ({"risk": "High"}, {"attack": "x"}, {"pluginId": "10003"}):
+            self.assertEqual(len(self.findings({**a, **extra}, {**b, **extra})), 2, extra)
+        self.assertEqual(len(self.findings({**a, "param": "sid"}, {**a, "param": "lang"})), 2)
+        self.assertEqual(len(self.findings(a, {**b, "risk": "High"})), 2)
+
+    def test_same_attack_with_another_payload_counts_once(self):
+        f = self.findings(*({"risk": "High", "url": f"http://a.test/s?q={i}", "param": "q", "attack": i} for i in "12"))
+        self.assertEqual((len(f), f[0]["severity"]), (1, "High"))
+
+
 class ZapJob(Base):
     def run_job(self, header="HTTP/1.1 200 OK", urls=("http://a.test/",), alerts=(), access_error=False, mode="zap_baseline", spider="1"):
         def api(path, params=None, timeout=0, **kw):

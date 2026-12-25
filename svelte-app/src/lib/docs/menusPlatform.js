@@ -330,7 +330,7 @@ export const API_SECTIONS = [
         { title: 'เลือกโครงการและ Base URL', text: 'เลือก **โครงการ** และ **Base URL** ของ Environment ด้านบนสุดของหน้าจอ' },
         { title: 'นำเข้าจากไฟล์ Spec หรือ cURL (Import)', text: 'กด **Import** → เลือก **ไฟล์ OpenAPI / Swagger / Postman** (ตั้งชื่อ Collection หรือเว้นว่างเพื่อใช้ชื่อจากไฟล์) หรือวางคำสั่ง **cURL (Raw Text)** จาก Chrome DevTools แล้วเลือกเติมลงแท็บปัจจุบันหรือเปิดแท็บใหม่' },
         { title: 'ดักจับผ่าน Web API Discovery (Sniffer)', text: 'กด **Sniffer** ใส่ URL เว็บเป้าหมาย (และ Username/Password ถ้าต้อง Login) ระบบจะสำรวจและแสดงรายการ API ที่พบ — ติ๊กเลือก API ที่ต้องการแล้วกด **สร้างชุดใหม่** หรือ **เพิ่มเข้าชุดเดิม**' },
-        { title: 'ซิงค์จาก Chrome Extension (Chrome Sync)', text: 'เปิดใช้งาน Extension `Spectra QA - Network & API Sniffer` ระหว่างกดใช้งานเว็บจริง จากนั้นกลับมากด **Chrome Sync** เพื่อดึง Endpoint ที่ดักจับได้เข้า Collection' },
+        { title: 'ซิงค์จาก Chrome Extension (Chrome Sync)', text: 'เปิด Extension `Spectra QA - Network & API Sniffer` ใส่ **API Key** (`sqa_…`) ครั้งแรกครั้งเดียวและเลือกโครงการปลายทาง กดเริ่มบันทึกระหว่างกดใช้งานเว็บจริง แล้วกด Sync ใน Extension จากนั้นกลับมากด **Chrome Sync** เพื่อดึง Endpoint ที่ดักจับได้เข้า Collection' },
       ] },
 
       { t: 'h', id: 'api-send', text: 'ขั้นตอนที่ 2 — สร้าง ยิงทดสอบ และบันทึก Request' },

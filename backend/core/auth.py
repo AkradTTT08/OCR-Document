@@ -1049,14 +1049,12 @@ _PUBLIC_API_EXACT_PATHS = {
 }
 
 _PUBLIC_API_PREFIXES = (
-    '/api/extension/',
     '/api/webhooks/',
 )
 
-# Read-only GET endpoints intentionally accessible to Chrome Extension / healthchecks
+# Read-only GET endpoints intentionally accessible without a login
 # (mutating POST/PUT/DELETE on these paths still require authentication)
 _PUBLIC_API_GET_PATHS = {
-    '/api/projects',
     '/api/dictionary/stats',
 }
 

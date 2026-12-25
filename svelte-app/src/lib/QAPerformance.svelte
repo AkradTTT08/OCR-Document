@@ -4,6 +4,9 @@
   import { fade, slide } from "svelte/transition";
   import { addPerfHistory, selectedPerfHistory } from "./perfHistoryStore.js";
   import { selectedProjectStore } from "./qaHistoryStore.js";
+  import { isBrokenLegacyScript, normalizeBaseUrl, suggestedBaseUrl } from "./k6Script.js";
+  import PerfWorkspace from "./perf/PerfWorkspace.svelte";
+  import { perfApi } from "./perf/perfApi.js";
   import CustomSelect from "./CustomSelect.svelte";
   import ProjectSelection from "./ProjectSelection.svelte";
   import QAAgentBadge from "./QAAgentBadge.svelte";
@@ -11,7 +14,6 @@
   import ExtensionSyncModal from "./ExtensionSyncModal.svelte";
 
   const qaAgent = QA_AGENT_BY_VIEW.qa_performance;
-  import SpectraLoading from "./SpectraLoading.svelte";
 
   let projects = [];
   $: selectedProjectId = $selectedProjectStore ? ($selectedProjectStore.id || $selectedProjectStore.project_id) : "";
@@ -35,6 +37,7 @@
   
   let testName = "";
   let scriptFileName = "";
+  let baseUrl = "";
   let vus = 10;
   let duration = 30;
   let rampUp = 10;
@@ -47,73 +50,8 @@
   let isGenerating = false;
   let generatedCode = "";
   
-  // --- Performance Analytic Modal State ---
-  let showAnalyticModal = false;
-  let kbDocuments = [];
-  let analyticSkills = [];
-  let selectedDocs = [];
-  let selectedAnalyticSkill = "";
-  let isAnalyzing = false;
-  let generatedAnalyticScripts = [];
-  let showAnalyticResult = false;
-  
-  async function openAnalyticModal() {
-    showAnalyticModal = true;
-    selectedDocs = [];
-    selectedAnalyticSkill = "";
-    generatedAnalyticScripts = [];
-    isAnalyzing = false;
-    showAnalyticResult = false;
-    
-    if ($selectedProjectStore) {
-      const pid = $selectedProjectStore.project_id || $selectedProjectStore.id;
-      try {
-        const res = await fetch(`/api/kb/documents?project_id=${pid}`);
-        if (res.ok) {
-          const data = await res.json();
-          kbDocuments = data.documents || [];
-        }
-      } catch (e) {
-        console.error("Failed to fetch documents", e);
-      }
-    }
-    
-    if (analyticSkills.length === 0) {
-      try {
-        const res = await fetch(`/api/skills`);
-        if (res.ok) {
-          const data = await res.json();
-          analyticSkills = data.skills || [];
-        }
-      } catch (e) {
-        console.error("Failed to fetch skills", e);
-      }
-    }
-  }
-
-  function runAnalytic() {
-    if (selectedDocs.length === 0 || !selectedAnalyticSkill) return;
-    isAnalyzing = true;
-    
-    // Mocking AI response for now
-    setTimeout(() => {
-      generatedAnalyticScripts = [
-        { id: 1, name: "Login Load Test (Spike)", description: "ทดสอบการ Login เข้าสู่ระบบพร้อมกัน 100 users", selected: true },
-        { id: 2, name: "Upload Document Stress Test", description: "ทดสอบการอัปโหลดไฟล์ขนาดใหญ่แบบต่อเนื่อง", selected: true },
-        { id: 3, name: "Search API Endurance Test", description: "ทดสอบการค้นหาข้อมูลเป็นเวลา 1 ชั่วโมง", selected: false }
-      ];
-      isAnalyzing = false;
-      showAnalyticResult = true;
-    }, 2500);
-  }
-  
-  function saveAnalyticScripts() {
-    const selected = generatedAnalyticScripts.filter(s => s.selected);
-    toast(`บันทึก Script จำนวน ${selected.length} รายการเรียบร้อยแล้ว`, "success");
-    showAnalyticModal = false;
-    showAnalyticResult = false;
-  }
-  // ----------------------------------------
+  let workspaceTab = "plan";
+  let workspace;
 
   // --- Web API Sniffer / Scraper State ---
   let showSnifferModal = false;
@@ -221,26 +159,6 @@
         console.warn("Failed to persist sniffed APIs to backend", e);
       }
     }
-  }
-
-  function handleExtensionSynced(event) {
-    const syncedList = event.detail || [];
-    if (syncedList.length === 0) return;
-
-    const newEndpoints = syncedList.map((item, idx) => ({
-      id: apiEndpoints.length + idx + 1,
-      method: (item.method || "GET").toUpperCase(),
-      path: item.path || item.url || "",
-      name: item.summary || item.name || `${item.method || "GET"} ${item.path || item.url || ""}`,
-      source: "Chrome Extension"
-    }));
-
-    const filtered = newEndpoints.filter(imp => !apiEndpoints.some(curr => curr.path === imp.path && curr.method === imp.method));
-    apiEndpoints = [...apiEndpoints, ...filtered];
-    if (filtered.length > 0 && selectedEndpointIds.length === 0) {
-      selectedEndpointIds = [filtered[0].id];
-    }
-    toast(`📥 นำเข้า API จาก Chrome Extension เพิ่มเติม ${filtered.length} รายการแล้ว`, "success");
   }
 
   let isLoadingEndpoints = false;
@@ -442,6 +360,22 @@
     }
   }
 
+  // A script belongs to one project and one target: start clean when the project changes
+  let configuredProjectId = "";
+  $: resetForProject($selectedProjectStore, projects);
+
+  function resetForProject(project, projectList) {
+    const pid = project ? (project.id || project.project_id) : "";
+    if (pid !== configuredProjectId) {
+      configuredProjectId = pid;
+      baseUrl = "";
+      generatedCode = "";
+    }
+    if (!pid || baseUrl) return;
+    const full = projectList.find(p => (p.id || p.project_id) === pid) || project;
+    baseUrl = suggestedBaseUrl(full.default_base_url, window.location.origin);
+  }
+
   // React to selected history
   $: if ($selectedPerfHistory) {
       testName = $selectedPerfHistory.name;
@@ -457,6 +391,8 @@
       if ($selectedPerfHistory.thresholds && Array.isArray($selectedPerfHistory.thresholds)) {
         thresholds = JSON.parse(JSON.stringify($selectedPerfHistory.thresholds));
       }
+      workspaceTab = "manual";
+      if ($selectedPerfHistory.baseUrl) baseUrl = $selectedPerfHistory.baseUrl;
       generatedCode = $selectedPerfHistory.code;
   }
 
@@ -486,115 +422,47 @@
     
     isGenerating = true;
     generatedCode = "";
-    
-    // Simulate AI generation time
-    setTimeout(() => {
-    const selectedApis = apiEndpoints.filter(a => selectedEndpointIds.includes(a.id));
-    const isScenario = scriptType === 'scenario';
-    
-    let httpImports = "import http from 'k6/http';\nimport { check, sleep } from 'k6';";
-    
-    // Compile Thresholds for K6 Options
-    let thresholdsObj = {};
-    let activeThresholdsList = [];
-    if (enableThresholds) {
-      activeThresholdsList = thresholds.filter(t => t.enabled);
-      activeThresholdsList.forEach(t => {
-        const op = t.operator;
-        const val = Number(t.value);
-        if (t.metric === 'http_req_status_200') {
-          const rateVal = (val / 100).toFixed(2);
-          if (!thresholdsObj['checks']) thresholdsObj['checks'] = [];
-          thresholdsObj['checks'].push(`rate${op}${rateVal}`);
-        } else if (t.metric === 'http_req_failed') {
-          const rateVal = (val / 100).toFixed(2);
-          if (!thresholdsObj['http_req_failed']) thresholdsObj['http_req_failed'] = [];
-          thresholdsObj['http_req_failed'].push(`rate${op}${rateVal}`);
-        } else if (t.metric === 'http_req_duration_p95') {
-          if (!thresholdsObj['http_req_duration']) thresholdsObj['http_req_duration'] = [];
-          thresholdsObj['http_req_duration'].push(`p(95)${op}${val}`);
-        } else if (t.metric === 'http_req_duration_p99') {
-          if (!thresholdsObj['http_req_duration']) thresholdsObj['http_req_duration'] = [];
-          thresholdsObj['http_req_duration'].push(`p(99)${op}${val}`);
-        } else if (t.metric === 'http_req_duration_avg') {
-          if (!thresholdsObj['http_req_duration']) thresholdsObj['http_req_duration'] = [];
-          thresholdsObj['http_req_duration'].push(`avg${op}${val}`);
-        } else if (t.metric === 'http_req_duration_med') {
-          if (!thresholdsObj['http_req_duration']) thresholdsObj['http_req_duration'] = [];
-          thresholdsObj['http_req_duration'].push(`med${op}${val}`);
-        } else if (t.metric === 'http_req_duration_max') {
-          if (!thresholdsObj['http_req_duration']) thresholdsObj['http_req_duration'] = [];
-          thresholdsObj['http_req_duration'].push(`max${op}${val}`);
-        }
-      });
-    }
-
-    let thresholdsFormatted = '';
-    if (enableThresholds && Object.keys(thresholdsObj).length > 0) {
-      thresholdsFormatted = `,\n  thresholds: {\n`;
-      for (const [key, rules] of Object.entries(thresholdsObj)) {
-        thresholdsFormatted += `    '${key}': [${rules.map(r => `'${r}'`).join(', ')}],\n`;
-      }
-      thresholdsFormatted += `  }`;
-    }
-
-    let optionsCode = `export const options = {
-  stages: [
-    { duration: '${rampUp}s', target: ${vus} }, // Ramp-up
-    { duration: '${duration}s', target: ${vus} }, // Sustained load
-    { duration: '${rampDown}s', target: 0 }, // Ramp-down
-  ]${thresholdsFormatted}
-};`;
-    
-    let defaultFuncCode = `export default function () {
-  const BASE_URL = 'http://localhost:8125';\n`;
-
-    if (isScenario) {
-      defaultFuncCode += `  // Scenario: Execute multiple endpoints sequentially\n`;
-      selectedApis.forEach((api, idx) => {
-        defaultFuncCode += `
-  // ${idx + 1}. ${api.name}
-  let res${idx} = http.${api.method.toLowerCase()}('` + '${BASE_URL}' + api.path + `');
-  check(res${idx}, {
-    '${api.path} status is 200': (r) => r.status === 200,
-    '${api.path} response OK': (r) => r.timings.duration < 500,
-  });\n`;
-      });
-    } else {
-      let api = selectedApis[0];
-      defaultFuncCode += `  // Single Endpoint Test: ${api.name}
-  const url = '` + '${BASE_URL}' + api.path + `';
-  const res = http.${api.method.toLowerCase()}(url);
-  
-  check(res, {
-    'status is 200': (r) => r.status === 200,
-    'transaction time OK': (r) => r.timings.duration < 500,
-  });\n`;
-    }
-
-    defaultFuncCode += `  
-  sleep(1);
-}`;
-
-      generatedCode = `${httpImports}\n\n${optionsCode}\n\n${defaultFuncCode}`;
+    try {
+      generatedCode = (await perfApi(selectedProjectId, "/script", "POST", { config: scriptConfig() })).script;
+    } catch (e) {
+      toast(e.message, "error");
+      return;
+    } finally {
       isGenerating = false;
-      
-      const projCode = projects.find(p => (p.id || p.project_id) === selectedProjectId)?.project_code || 'Project';
-      addPerfHistory({
-          id: Date.now(),
-          name: testName,
-          scriptFileName: scriptFileName,
-          project_id: selectedProjectId,
-          project_code: projCode,
-          vus, duration, rampUp, rampDown,
-          enableThresholds,
-          thresholds: JSON.parse(JSON.stringify(thresholds)),
-          code: generatedCode,
-          date: new Date().toISOString()
-      });
-      
-      toast("สร้างสคริปต์ K6 สำเร็จ และบันทึกประวัติแล้ว", "success");
-    }, 2000);
+    }
+    const projCode = projects.find(p => (p.id || p.project_id) === selectedProjectId)?.project_code || 'Project';
+    addPerfHistory({
+        id: Date.now(),
+        name: testName,
+        scriptFileName: scriptFileName,
+        project_id: selectedProjectId,
+        project_code: projCode,
+        baseUrl: normalizeBaseUrl(baseUrl),
+        vus, duration, rampUp, rampDown,
+        enableThresholds,
+        thresholds: JSON.parse(JSON.stringify(thresholds)),
+        code: generatedCode,
+        date: new Date().toISOString()
+    });
+    toast("สร้างสคริปต์ K6 สำเร็จ และบันทึกประวัติแล้ว", "success");
+  }
+
+  function scriptConfig() {
+    const chosen = apiEndpoints.filter(a => selectedEndpointIds.includes(a.id));
+    return {
+      base_url: baseUrl, test_type: "load", vus, duration, ramp_up: rampUp, ramp_down: rampDown,
+      steps: (scriptType === 'scenario' ? chosen : chosen.slice(0, 1)).map(a => ({ method: a.method, path: a.path, name: a.name, body: a.body || "" })),
+      thresholds: enableThresholds ? thresholds : []
+    };
+  }
+
+  // The same settings in the test plan, where they can be run with live charts
+  function addToPlan() {
+    if (selectedEndpointIds.length === 0) {
+      toast("กรุณาเลือก API อย่างน้อย 1 เส้น", "error");
+      return;
+    }
+    workspace.edit({ name: testName, menu: "", config: scriptConfig() });
   }
 
   function copyCode() {
@@ -624,11 +492,7 @@
 
   function handleModalKeydown(e) {
     if (e.key === "Escape") {
-      if (showSnifferModal) {
-        showSnifferModal = false;
-      } else if (showAnalyticModal && !isAnalyzing) {
-        showAnalyticModal = false;
-      }
+      if (showSnifferModal) showSnifferModal = false;
     }
   }
 </script>
@@ -668,18 +532,12 @@
             โครงการปัจจุบัน: <strong style="color: #a78bfa; margin-left: 6px;">{$selectedProjectStore.project_code} - {$selectedProjectStore.name || $selectedProjectStore.project_name}</strong>
           </div>
         </div>
-        <p style="margin-top: 4px;">สร้าง K6 Performance Test Script แบบอัตโนมัติจาก API Collection ของคุณ</p>
+        <p style="margin-top: 4px;">AI อ่านเอกสารแล้ววางแผน จับคู่ API กับเมนู สร้างสคริปต์ และรัน k6 พร้อมกราฟสด</p>
       </div>
     </div>
-    <button type="button" class="btn-primary analytic-btn" on:click={openAnalyticModal}>
-      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
-        <path d="M12.5 10a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0v-3a.5.5 0 0 1 .5-.5zm-4-4a.5.5 0 0 1 .5.5v7a.5.5 0 0 1-1 0v-7a.5.5 0 0 1 .5-.5zm-4 2a.5.5 0 0 1 .5.5v5a.5.5 0 0 1-1 0v-5a.5.5 0 0 1 .5-.5z"/>
-        <path d="M0 2a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V2zm15 2h-4v3h4V4zm0 4h-4v3h4V8zm0 4h-4v3h3a1 1 0 0 0 1-1v-2zm-5 3v-3H6v3h4zm-5 0v-3H1v2a1 1 0 0 0 1 1h3zm-4-4h4V8H1v3zm0-4h4V4H1v3zm5-3v3h4V4H6z"/>
-      </svg>
-      Performance Analytic
-    </button>
   </div>
 
+  <PerfWorkspace projectId={selectedProjectId} bind:tab={workspaceTab} bind:this={workspace}>
   <div class="perf-content">
     <div class="config-panel glass-panel">
       <h3>การตั้งค่า (Test Configuration)</h3>
@@ -693,6 +551,12 @@
         <label>ชื่อไฟล์สคริปต์ (Script File Name)</label>
         <input type="text" bind:value={scriptFileName} placeholder="e.g. login_load_test.js" />
         <span class="help-text">ชื่อไฟล์ที่จะดาวน์โหลด (ค่าเริ่มต้น: k6_performance_test.js)</span>
+      </div>
+
+      <div class="form-group">
+        <label for="perf-base-url">ที่อยู่เว็บเป้าหมาย (Target Base URL)</label>
+        <input id="perf-base-url" type="text" bind:value={baseUrl} placeholder="e.g. https://staging.example.com" />
+        <span class="help-text">สคริปต์จะยิงโหลดใส่ที่อยู่นี้ ใช้เฉพาะเว็บที่ได้รับอนุญาตให้ทดสอบ</span>
       </div>
 
       <!-- Target Project is handled globally -->
@@ -889,7 +753,7 @@
 
       <button class="btn-primary generate-btn" on:click={generateScript} disabled={isGenerating}>
         {#if isGenerating}
-          <div class="spinner"></div> กำลังสร้างสคริปต์ด้วย AI...
+          <div class="spinner"></div> กำลังสร้างสคริปต์...
         {:else}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"></path></svg>
           สร้าง K6 Script
@@ -906,6 +770,9 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
               Copy
             </button>
+            <button class="btn-icon" on:click={addToPlan} title="บันทึกเข้าแผนทดสอบเพื่อกดรันและดูกราฟ">
+              ▶ บันทึกเข้าแผนเพื่อรัน
+            </button>
             <button class="btn-icon primary" on:click={downloadCode} title="Download .js">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
               Download
@@ -914,11 +781,14 @@
         {/if}
       </div>
 
+      {#if isBrokenLegacyScript(generatedCode)}
+        <div class="legacy-warning" role="alert">⚠️ สคริปต์นี้สร้างก่อนแก้บั๊กและยิงไม่ถึงเว็บเป้าหมาย กรุณาเลือก API แล้วกด "สร้าง K6 Script" ใหม่</div>
+      {/if}
       <div class="code-container">
         {#if isGenerating}
           <div class="loading-state">
             <div class="spinner-large"></div>
-            <p>AI กำลังวิเคราะห์ API Collection และเขียนโค้ด...</p>
+            <p>กำลังสร้างสคริปต์...</p>
           </div>
         {:else if generatedCode}
           <pre class="code-block"><code>{generatedCode}</code></pre>
@@ -931,96 +801,11 @@
       </div>
     </div>
   </div>
+  </PerfWorkspace>
   {/if}
 </div>
 
-{#if showAnalyticModal}
-  <div class="modal-backdrop" transition:fade={{ duration: 150 }} on:click|self={() => { if (!isAnalyzing) showAnalyticModal = false; }}>
-    <div
-      class="analytic-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="analytic-modal-title"
-      on:click|stopPropagation
-    >
-      <div class="modal-header">
-        <h2 id="analytic-modal-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg> Performance Analytic AI</h2>
-        <button type="button" class="btn-close" aria-label="ปิดหน้าต่าง" on:click={() => { if (!isAnalyzing) showAnalyticModal = false; }}>&times;</button>
-      </div>
-
-      <div class="modal-content">
-        {#if isAnalyzing}
-          <div class="loading-state">
-            <SpectraLoading 
-              title="AI กำลังวิเคราะห์เอกสาร..." 
-              status="กรุณารอสักครู่ ระบบกำลังสร้างแบบทดสอบตาม Requirement" 
-              size="compact"
-            />
-          </div>
-        {:else if showAnalyticResult}
-          <div class="result-state">
-            <div class="result-summary-box">
-              <span class="highlight">{generatedAnalyticScripts.length}</span> Scripts Generated
-            </div>
-            <p class="subtitle">เลือก Script ที่ต้องการนำไปใช้งาน</p>
-            
-            <div class="scripts-list">
-              {#each generatedAnalyticScripts as script}
-                <label class="script-item" class:selected={script.selected}>
-                  <input type="checkbox" bind:checked={script.selected} />
-                  <div class="script-info">
-                    <div class="script-name">{script.name}</div>
-                    <div class="script-desc">{script.description}</div>
-                  </div>
-                </label>
-              {/each}
-            </div>
-            
-            <div class="modal-footer">
-              <button type="button" class="btn-outline" on:click={() => showAnalyticResult = false}>ย้อนกลับ</button>
-              <button type="button" class="btn-primary" on:click={saveAnalyticScripts}>บันทึก Script ({generatedAnalyticScripts.filter(s => s.selected).length})</button>
-            </div>
-          </div>
-        {:else}
-          <!-- Configuration State -->
-          <div class="form-group">
-            <label>เลือกเอกสารที่เกี่ยวข้อง (Requirement / UAT)</label>
-            <div class="docs-list">
-              {#if kbDocuments.length === 0}
-                <div class="empty-list">ไม่พบเอกสารในโครงการนี้</div>
-              {:else}
-                {#each kbDocuments as doc}
-                  <label class="doc-checkbox">
-                    <input type="checkbox" value={doc.id} bind:group={selectedDocs} />
-                    <span>{doc.name}</span>
-                  </label>
-                {/each}
-              {/if}
-            </div>
-          </div>
-          
-          <div class="form-group" style="margin-top: 20px;">
-            <label>เลือก Skill AI สำหรับการวิเคราะห์</label>
-            <select class="custom-select" bind:value={selectedAnalyticSkill}>
-              <option value="" disabled>-- เลือก Skill --</option>
-              {#each analyticSkills as skill}
-                <option value={skill.skill_id}>{skill.skill_name}</option>
-              {/each}
-            </select>
-          </div>
-          
-          <div class="modal-footer" style="margin-top: 30px;">
-            <button type="button" class="btn-primary" style="width: 100%;" disabled={selectedDocs.length === 0 || !selectedAnalyticSkill} on:click={runAnalytic}>
-              วิเคราะห์และสร้าง Script อัตโนมัติ
-            </button>
-          </div>
-        {/if}
-      </div>
-    </div>
-  </div>
-{/if}
-
-<ExtensionSyncModal bind:showModal={showExtensionModal} projectId={selectedProjectId} on:synced={handleExtensionSynced} />
+<ExtensionSyncModal bind:show={showExtensionModal} selectedProject={selectedProjectId} on:imported={() => fetchProjectEndpoints(selectedProjectId)} on:close={() => showExtensionModal = false} />
 
 <!-- Web API Sniffer Modal -->
 {#if showSnifferModal}
@@ -1110,6 +895,16 @@
 {/if}
 
 <style>
+  .legacy-warning {
+    margin-bottom: 12px;
+    padding: 10px 14px;
+    border: 1px solid rgba(250, 204, 21, 0.4);
+    border-radius: 8px;
+    background: rgba(250, 204, 21, 0.1);
+    color: #fde68a;
+    font-size: 13px;
+  }
+
   /* Main QA Performance Styles */
   .perf-container {
     padding: 20px 24px;
@@ -1123,22 +918,6 @@
     overflow-y: auto;
   }
 
-  .analytic-btn {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 20px;
-    font-size: 14px;
-    font-weight: 600;
-    border-radius: 8px;
-    background: linear-gradient(135deg, #a855f7, #7c3aed);
-    color: white;
-    border: none;
-    cursor: pointer;
-    box-shadow: 0 4px 12px rgba(124, 58, 237, 0.2);
-    transition: all 0.2s ease;
-    flex-shrink: 0;
-  }
   .analytic-btn:hover {
     transform: translateY(-2px);
     box-shadow: 0 6px 16px rgba(124, 58, 237, 0.3);
@@ -1960,17 +1739,6 @@
       min-height: 320px;
     }
   }
-  .custom-select {
-    width: 100%;
-    background-color: rgba(15, 23, 42, 0.6);
-    border: 1px solid var(--glass-border);
-    border-radius: 8px;
-    color: #fff;
-    padding: 10px 34px 10px 16px;
-    font-size: 14px;
-    appearance: none;
-    outline: none;
-  }
   .custom-select:focus {
     border-color: #a855f7;
   }
@@ -2008,18 +1776,6 @@
     align-items: center;
     justify-content: center;
     z-index: var(--z-modal, 10000);
-  }
-  .analytic-modal {
-    background: var(--bg2, #12141c);
-    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.08));
-    border-radius: 16px;
-    width: 100%;
-    max-width: 600px;
-    max-height: 90vh;
-    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
   }
   .sniffer-modal-card {
     text-align: left;
@@ -2071,15 +1827,6 @@
   .sniffer-method.options,
   .sniffer-method.head { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
 
-  .modal-header {
-    padding: 20px 24px;
-    border-bottom: 1px solid var(--glass-border, rgba(255, 255, 255, 0.08));
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    background: rgba(255, 255, 255, 0.02);
-  }
   .modal-header h2 {
     margin: 0;
     font-size: 18px;
@@ -2108,106 +1855,20 @@
     background: rgba(255, 255, 255, 0.08);
     color: #fff;
   }
-  .modal-content {
-    padding: 24px;
-  }
-  .docs-list {
-    max-height: 200px;
-    overflow-y: auto;
-    background: rgba(0, 0, 0, 0.2);
-    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.08));
-    border-radius: 8px;
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .empty-list {
-    color: var(--text-muted);
-    text-align: center;
-    padding: 20px;
-  }
-  .doc-checkbox {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 12px;
-    border-radius: 6px;
-    cursor: pointer;
-    background: rgba(255,255,255,0.03);
-    transition: background 0.2s;
-  }
-  .doc-checkbox:hover {
-    background: rgba(255,255,255,0.08);
-  }
-  .doc-checkbox input {
-    accent-color: #a855f7;
-    width: 16px;
-    height: 16px;
-  }
-  .modal-footer {
-    display: flex;
-    justify-content: flex-end;
-    gap: 12px;
-    margin-top: 24px;
-  }
   
-  .result-summary-box {
-    text-align: center;
-    font-size: 20px;
-    margin-bottom: 8px;
-    color: #fff;
-  }
   .result-summary-box .highlight {
     color: #a855f7;
     font-size: 28px;
     font-weight: bold;
   }
-  .subtitle {
-    text-align: center;
-    color: var(--text-muted);
-    margin-bottom: 20px;
-  }
   
-  .scripts-list {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    max-height: 300px;
-    overflow-y: auto;
-  }
-  .script-item {
-    display: flex;
-    align-items: flex-start;
-    gap: 16px;
-    padding: 16px;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.08));
-    border-radius: 8px;
-    cursor: pointer;
-    transition: all 0.2s;
-  }
   .script-item:hover {
     background: rgba(255, 255, 255, 0.06);
-  }
-  .script-item.selected {
-    background: rgba(168, 85, 247, 0.1);
-    border-color: rgba(168, 85, 247, 0.5);
   }
   .script-item input {
     accent-color: #a855f7;
     width: 18px;
     height: 18px;
     margin-top: 2px;
-  }
-  .script-name {
-    font-weight: 600;
-    color: #fff;
-    margin-bottom: 4px;
-  }
-  .script-desc {
-    font-size: 13px;
-    color: var(--text-muted);
-    line-height: 1.4;
   }
 </style>

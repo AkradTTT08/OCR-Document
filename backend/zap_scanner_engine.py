@@ -885,10 +885,11 @@ def summarize_zap_alerts_for_llm(
             }
 
         grp = grouped[key]
-        grp["occurrences"] += 1
-        u = str(f.get("target") or "").strip()
-        if u and u not in grp["sample_urls"] and len(grp["sample_urls"]) < max_urls_per_group:
-            grp["sample_urls"].append(u)
+        urls = f.get("affected_urls") or [f.get("target")]
+        grp["occurrences"] += len(urls)
+        for u in (str(x or "").strip() for x in urls):
+            if u and u not in grp["sample_urls"] and len(grp["sample_urls"]) < max_urls_per_group:
+                grp["sample_urls"].append(u)
 
     all_groups = sorted(
         grouped.values(),
@@ -1213,19 +1214,26 @@ def _last_status_code(messages: Any) -> Optional[int]:
     return int(m.group(1)) if m else 0
 
 
+# Passive ZAP rules whose alert is a separate problem at every place: directory browsing, vulnerable JS library,
+# debug error, personal data, source code, application error, .htaccess, .env and hidden file
+_ZAP_PER_PLACE_RULES = {"0", "10003", "10023", "10033", "10062", "10099", "40032", "40034", "40035", "90022"}
+
+
 def convert_zap_alerts_to_findings(
     zap_alerts: List[Dict[str, Any]],
     fallback_target: str,
 ) -> List[Dict[str, Any]]:
     """
     Converts raw OWASP ZAP alerts into Spectra QA's canonical finding objects
-    (deduplicated by alert name + URL + parameter).
+    A setting that is wrong on many pages (header, cookie, ...) is one finding with all its pages in affected_urls,
+    so that it lowers the score once. A High, an attack that worked and _ZAP_PER_PLACE_RULES stay one finding per
+    path + parameter.
     """
     # The API sends the name in `risk`; ZAP's report files send the number in `riskcode`
     risk_map = {"3": "High", "2": "Medium", "1": "Low", "0": "Info",
                 "high": "High", "medium": "Medium", "low": "Low", "informational": "Info", "info": "Info"}
     findings: List[Dict[str, Any]] = []
-    seen = set()
+    places: Dict[Tuple[str, ...], List[str]] = {}
 
     for alert in zap_alerts or []:
         if not isinstance(alert, dict):
@@ -1233,11 +1241,6 @@ def convert_zap_alerts_to_findings(
         name = str(alert.get("alert") or alert.get("name") or "ZAP Security Alert").strip()
         url = str(alert.get("url") or fallback_target).strip()
         param = str(alert.get("param") or "").strip()
-        dedup_key = (name.lower(), url, param.lower())
-        if dedup_key in seen:
-            continue
-        seen.add(dedup_key)
-
         cwe_raw = str(alert.get("cweid") or "").strip()
         cwe_code = f"CWE-{cwe_raw}" if cwe_raw and cwe_raw not in ("-1", "0") else "CWE-693"
 
@@ -1248,6 +1251,16 @@ def convert_zap_alerts_to_findings(
             raise ValueError(f"อ่านระดับความรุนแรงของ ZAP Alert '{name}' ไม่ได้ (risk={risk or 'ไม่มี'})")
         if severity == "High" and cwe_code in CRITICAL_CWE_ELEVATION:
             severity = "Critical"
+
+        key: Tuple[str, ...] = (name.lower(), severity, param.lower())
+        rule = str(alert.get("pluginId") or alert.get("pluginid") or "")
+        if severity in ("Critical", "High") or alert.get("attack") or rule in _ZAP_PER_PLACE_RULES:
+            key += (re.split(r"[?#]", url)[0], str(alert.get("method") or "").upper())
+        if key in places:
+            if url not in places[key]:
+                places[key].append(url)
+            continue
+        places[key] = [url]
 
         owasp = CWE_TO_DEFAULT_OWASP.get(cwe_code, "A05:2021 Security Misconfiguration")
         wasc_id = str(alert.get("wascid") or "").strip()
@@ -1284,10 +1297,14 @@ def convert_zap_alerts_to_findings(
             }
         )
 
+    use_fixed_thai(findings)
+    for f, urls in zip(findings, places.values()):
+        if len(urls) > 1:
+            f["affected_urls"] = urls[:50]
+            f["evidence"] = f"พบ {len(urls)} ตำแหน่ง เช่น {', '.join(u[:80] for u in urls[:3])} | {f['evidence']}".rstrip(" |")
     findings.sort(key=lambda item: SEVERITY_ORDER.get(item.get("severity", "Info"), 99))
     for i, f in enumerate(findings, 1):
         f["id"] = f"ZAP-{i:03d}"
-    use_fixed_thai(findings)
     return findings
 
 

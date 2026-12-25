@@ -8,6 +8,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const countBadge = document.getElementById("count-badge");
   const backendInput = document.getElementById("backend-url-input");
   const projectSelect = document.getElementById("project-select");
+  const apiKeyInput = document.getElementById("api-key-input");
+  const apiKeyStatus = document.getElementById("api-key-status");
 
   function getCleanBackendUrl() {
     let url = (backendInput.value || "http://localhost:5000").trim();
@@ -16,34 +18,88 @@ document.addEventListener("DOMContentLoaded", () => {
     return url || "http://localhost:5000";
   }
 
-  // Fetch available projects from backend
-  async function loadProjects() {
+  // Each key is remembered for the server it was entered for, and only sent to that server
+  let apiKeys = {};
+
+  function getServerId() {
     try {
-      const baseUrl = getCleanBackendUrl();
-      const url = `${baseUrl}/api/projects`;
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        const projects = data.projects || [];
-        if (projects.length > 0 && projectSelect) {
-          projectSelect.innerHTML = projects.map(p => {
-            const name = p.project_name || p.name || 'Unnamed Project';
-            const code = p.project_code && !name.includes(p.project_code) ? ` (${p.project_code})` : '';
-            return `<option value="${p.id || p.project_id}">${name}${code}</option>`;
-          }).join('');
-        }
-      }
+      return new URL(getCleanBackendUrl()).origin;
     } catch (e) {
-      console.warn("Could not fetch projects from backend:", e);
+      return "";
     }
+  }
+
+  function getApiKey() {
+    return apiKeys[getServerId()] || "";
+  }
+
+  function showKeyStatus(message, isError = false) {
+    apiKeyStatus.textContent = message;
+    apiKeyStatus.style.color = isError ? "#f87171" : "#94a3b8";
+  }
+
+  function showProjectPlaceholder(text) {
+    projectSelect.replaceChildren(new Option(text, ""));
+  }
+
+  // Fetch the projects this API key may use
+  async function loadProjects() {
+    const baseUrl = getCleanBackendUrl();
+    const apiKey = getApiKey();
+    apiKeyInput.value = apiKey;
+    showProjectPlaceholder("-- ใส่ API Key เพื่อโหลดโครงการ --");
+    if (!apiKey) {
+      showKeyStatus("ขอ API Key ได้จากผู้ดูแลระบบ ที่เมนู QA Member → ความปลอดภัย & Token");
+      return;
+    }
+    showKeyStatus("กำลังตรวจสอบ API Key...");
+    let projects = [];
+    try {
+      const res = await fetch(`${baseUrl}/api/projects`, { headers: { "X-API-Key": apiKey } });
+      // The server or key was changed while waiting: that newer load shows the result
+      if (baseUrl !== getCleanBackendUrl() || apiKey !== getApiKey()) return;
+      if (res.status === 401) {
+        showKeyStatus("API Key ไม่ถูกต้องหรือถูกเพิกถอนแล้ว", true);
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      projects = (await res.json()).projects || [];
+    } catch (e) {
+      showKeyStatus(`เชื่อมต่อ ${baseUrl} ไม่ได้ กรุณาตรวจสอบ Server URL`, true);
+      return;
+    }
+    if (projects.length === 0) {
+      showProjectPlaceholder("-- ไม่มีโครงการที่เข้าถึงได้ --");
+      showKeyStatus("API Key ใช้ได้ แต่บัญชีนี้ยังไม่มีสิทธิ์เข้าถึงโครงการใด", true);
+      return;
+    }
+    projectSelect.replaceChildren(...projects.map(p => {
+      const name = p.project_name || p.name || 'Unnamed Project';
+      const code = p.project_code && !name.includes(p.project_code) ? ` (${p.project_code})` : '';
+      return new Option(name + code, p.id || p.project_id);
+    }));
+    showKeyStatus("✅ เชื่อมต่อแล้ว");
   }
 
   backendInput.addEventListener("change", () => {
     backendInput.value = getCleanBackendUrl();
+    chrome.storage.local.set({ targetBackend: backendInput.value });
     loadProjects();
   });
 
-  loadProjects();
+  apiKeyInput.addEventListener("change", () => {
+    const key = apiKeyInput.value.trim();
+    if (key) apiKeys[getServerId()] = key;
+    else delete apiKeys[getServerId()];
+    chrome.storage.local.set({ apiKeys });
+    loadProjects();
+  });
+
+  chrome.storage.local.get(["targetBackend", "apiKeys"], (saved) => {
+    if (saved.targetBackend) backendInput.value = saved.targetBackend;
+    apiKeys = saved.apiKeys || {};
+    loadProjects();
+  });
 
   // Inspector Elements
   const inspPanel = document.getElementById("inspector-panel");
@@ -105,7 +161,6 @@ document.addEventListener("DOMContentLoaded", () => {
       if (response) {
         isRecording = response.isRecording;
         apis = response.apis || [];
-        if (response.targetBackend) backendInput.value = response.targetBackend;
         updateUI();
       }
     });
@@ -143,16 +198,21 @@ document.addEventListener("DOMContentLoaded", () => {
       showCustomModal("แจ้งเตือน", "ไม่มีรายการ API สำหรับ Sync กรุณาบันทึก Network ก่อน", "info");
       return;
     }
+    if (!getApiKey() || !projectSelect.value) {
+      showCustomModal("แจ้งเตือน", "กรุณาใส่ API Key และเลือกโครงการปลายทางก่อน Sync", "info");
+      return;
+    }
     syncBtn.disabled = true;
     syncBtn.textContent = "⏳ กำลัง Sync ข้อมูล...";
 
     const cleanUrl = getCleanBackendUrl();
-    const selectedProjId = projectSelect ? projectSelect.value : 1;
+    const selectedProjId = projectSelect.value;
     chrome.runtime.sendMessage({
       action: "SYNC_BACKEND",
       tabId: currentTabId,
       projectId: selectedProjId,
-      backendUrl: cleanUrl
+      backendUrl: cleanUrl,
+      apiKey: getApiKey()
     }, (res) => {
       syncBtn.disabled = false;
       syncBtn.textContent = "📥 Sync เข้าสู่ Spectra QA Repository";

@@ -77,6 +77,14 @@ class Sections(unittest.TestCase):
         self.assertEqual([r["name"] for r in reports], ["mine"])
         self.assertIn("ไม่มีผลการรันจริง", ra.performance_section(reports, 2000))
 
+    def test_k6_runs_carry_their_verdict_and_unfinished_ones_never_pass(self):
+        run = lambda v: {"menu": "ค้นหา", "name": "load", "verdict": v, "config": {"vus": 5}, "summary": {"p95": 321}, "started_at": ""}
+        s = ra.performance_runs_section([run("failed"), run(None)], 2000)
+        self.assertIn("ไม่ผ่านเกณฑ์", s)
+        self.assertIn("p95 321", s)
+        self.assertIn("ห้ามสรุปว่าผ่าน", s.splitlines()[-1])
+        self.assertEqual(ra.performance_runs_section([], 900), "")
+
     def test_nothing_saved_gives_no_section(self):
         self.assertEqual([ra.runs_section([], {}, {}, 0, "", 900), ra.testcases_section([], {}, {}, "", 900),
                           ra.strategy_section(None, {}, 900), ra.security_section([], 900), ra.performance_section([], 900)], [""] * 5)

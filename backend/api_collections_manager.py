@@ -858,7 +858,10 @@ def get_project_all_endpoints(project_id: str):
                         "url": ep.get("url") or path,
                         "name": name,
                         "source": f"Collection: {col_name}",
-                        "collection_id": str(col_id)
+                        "collection_id": str(col_id),
+                        "body": ep.get("body") or "",
+                        "page_title": ep.get("page_title") or "",
+                        "page_url": ep.get("page_url") or ""
                     })
 
         # 2. Fetch from structured_requirements
@@ -876,6 +879,7 @@ def get_project_all_endpoints(project_id: str):
             for item in api_list:
                 if isinstance(item, str):
                     s = item.strip()
+                    guessed = False
                     m = re.match(r'^(GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD)\s+(.+)$', s, re.I)
                     if m:
                         method = m.group(1).upper()
@@ -885,6 +889,7 @@ def get_project_all_endpoints(project_id: str):
                         raw_path = s
                     else:
                         method = "POST"
+                        guessed = True  # the document names an API but gives no path
                         clean_slug = re.sub(r'[^a-zA-Z0-9]+', '-', s.lower()).strip('-')
                         raw_path = f"/api/{clean_slug}"
 
@@ -909,7 +914,8 @@ def get_project_all_endpoints(project_id: str):
                             "path": path,
                             "name": name,
                             "source": f"Requirement: {req_code}",
-                            "req_id": str(req_id)
+                            "req_id": str(req_id),
+                            "guessed": guessed
                         })
                 elif isinstance(item, dict):
                     method = (item.get("method") or "GET").strip().upper()

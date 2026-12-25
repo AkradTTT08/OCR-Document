@@ -252,7 +252,7 @@ def security_section(scans: List[dict], cap: int) -> str:
 
 
 def normalize_perf_reports(raw: Any, project_id: str) -> List[dict]:
-    """k6 scripts kept in the user's browser (QA Performance saves no history on the server)."""
+    """k6 scripts the user made by hand; they are kept in the browser. Runs are read from qa_performance_runs."""
     out = []
     for r in raw if isinstance(raw, list) else []:
         if isinstance(r, dict) and str(r.get("project_id") or "") == str(project_id):
@@ -260,6 +260,23 @@ def normalize_perf_reports(raw: Any, project_id: str) -> List[dict]:
         if len(out) >= MAX_PERF_REPORTS:
             break
     return out
+
+
+_PERF_VERDICT = {"passed": "ผ่านเกณฑ์", "failed": "ไม่ผ่านเกณฑ์", "no_criteria": "ไม่ได้ตั้งเกณฑ์ ห้ามสรุปว่าผ่าน"}
+
+
+def performance_runs_section(runs: List[dict], cap: int) -> str:
+    """Real k6 runs, newest first."""
+    if not runs:
+        return ""
+    lines = []
+    for r in runs:
+        s, c = r.get("summary") or {}, r.get("config") or {}
+        verdict = _PERF_VERDICT.get(r.get("verdict"), "รันไม่จบ ไม่มีผลตัดสิน ห้ามสรุปว่าผ่าน")
+        lines.append(f"- {_one_line(r.get('menu'), 80)} / {_one_line(r.get('name'), 120)} ({_day(r.get('started_at'))}): {verdict} · "
+                     f"{c.get('test_type')} {c.get('vus')} ผู้ใช้ · คำขอ {s.get('requests', '-')} · p95 {s.get('p95', '-')} ms · ล้มเหลว {s.get('fail_rate', '-')}%"
+                     f" · {_one_line(r.get('note'), 200)}")
+    return _fit_lines([f"### [ผลรัน K6 PERFORMANCE — {_cite('performance')}]"], lines, cap, "การรัน")
 
 
 def performance_section(reports: List[dict], cap: int) -> str:
@@ -272,7 +289,7 @@ def performance_section(reports: List[dict], cap: int) -> str:
                      f" · Thresholds {_one_line(json.dumps(r.get('thresholds'), ensure_ascii=False), 300)}")
     code = str(reports[0].get("code") or "")
     text = _fit_lines([f"### [สคริปต์ K6 PERFORMANCE — {_cite('performance')}]",
-                       "(เป็นสคริปต์และเป้าหมายที่ตั้งไว้เท่านั้น ระบบไม่มีผลการรันจริง ห้ามสรุปว่าผ่านหรือไม่ผ่าน)"], lines, cap, "สคริปต์")
+                       "(เป็นสคริปต์และเป้าหมายที่ตั้งไว้เท่านั้น สคริปต์กลุ่มนี้ไม่มีผลการรันจริง ห้ามสรุปว่าผ่านหรือไม่ผ่าน)"], lines, cap, "สคริปต์")
     room = cap - len(text) - 60
     if code and room > 300:
         text += f"\nสคริปต์ล่าสุด:\n{code[:room]}"
@@ -327,6 +344,10 @@ def build_agent_work(project_id: str, query: str, perf_reports: Any = None) -> D
                  for r in _rows(cur, """SELECT scan_mode, target_label, security_score, grade, severity_counts, findings_json, created_at,
                                                summary_json->'scan_meta'
                                         FROM qa_security_scans WHERE project_id = %s ORDER BY created_at DESC LIMIT 15""", one)]
+        perf_runs = [dict(zip(("menu", "name", "verdict", "note", "config", "started_at", "summary"), r))
+                     for r in _rows(cur, """SELECT menu, name, verdict, note, config, started_at, result->'summary'
+                                            FROM qa_performance_runs WHERE project_id = %s::uuid AND status <> 'running'
+                                            ORDER BY started_at DESC LIMIT 15""", one)]
 
         def count(sql):
             rows = _rows(cur, sql, one)
@@ -351,7 +372,7 @@ def build_agent_work(project_id: str, query: str, perf_reports: Any = None) -> D
         "runs": runs_section(runs, results, overrides, len(tcs), query, caps["runs"]),
         "strategy": strategy_section(strategy[0] if strategy else None, align, caps["strategy"]),
         "security": security_section(scans, caps["security"]),
-        "performance": performance_section(perf, caps["performance"]),
+        "performance": "\n\n".join(filter(None, [performance_runs_section(perf_runs, caps["performance"]), performance_section(perf, caps["performance"])])),
     }
     sections = {k: v for k, v in sections.items() if v}
 
@@ -361,7 +382,8 @@ def build_agent_work(project_id: str, query: str, perf_reports: Any = None) -> D
         "diagram": "มีผังระบบ" if diagrams else "",
         "doc_creation": f"เอกสารที่สร้าง {docs} ฉบับ" if docs else "",
         "consult": f"ผลตรวจเอกสาร {audits} ครั้ง" if audits else "",
-        "performance": f"สคริปต์ k6 {len(perf)} ชุด (ไม่มีผลการรันจริง)" if perf else "",
+        "performance": " · ".join(filter(None, [f"ผลรัน k6 {len(perf_runs)}{'+' if len(perf_runs) == 15 else ''} ครั้ง" if perf_runs else "",
+                                                f"สคริปต์ที่ยังไม่ได้รัน {len(perf)} ชุด" if perf else ""])),
         "automation": " · ".join(a for a in automation if a),
         "security": f"ผลสแกน {len(scans)}{'+' if len(scans) == 15 else ''} ครั้ง" if scans else "",
         "board_card": f"การ์ดที่บันทึกไว้ {cards} ใบ (เลือกการ์ดจากแถบด้านข้างเพื่อให้วิเคราะห์รายละเอียด)" if cards else "",

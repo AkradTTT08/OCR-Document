@@ -12,6 +12,7 @@ from routes.doc_creator_flow import bp as doc_creator_flow_bp
 from routes.api_collections import bp as api_collections_bp
 from routes.board_cards import bp as board_cards_bp
 from routes.platform_intelligence import bp as platform_intelligence_bp
+from routes.qa_performance import bp as qa_performance_bp
 
 ALL_BLUEPRINTS = [
     auth_users_bp,
@@ -27,6 +28,7 @@ ALL_BLUEPRINTS = [
     api_collections_bp,
     board_cards_bp,
     platform_intelligence_bp,
+    qa_performance_bp,
 ]
 
 

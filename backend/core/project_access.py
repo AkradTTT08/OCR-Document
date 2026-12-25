@@ -80,6 +80,30 @@ def authorize_project(raw_project_id):
     return str(row[0]), None
 
 
+def api_collection_error(collection_id):
+    """None when the caller may use this API collection, else an error response (404 when it is gone)."""
+    if not resolve_request_auth():
+        return _auth_401_response()
+    if allowed_project_keys() is None:
+        return None
+    from db_ingestion import get_db_connection
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT c.project_id, p.project_code
+            FROM project_api_collections c LEFT JOIN projects p ON c.project_id = p.project_id
+            WHERE c.id::text = LOWER(%s) LIMIT 1
+        """, (str(collection_id),))
+        row = cur.fetchone()
+        cur.close()
+    finally:
+        conn.close()
+    if not row:
+        return jsonify({'success': False, 'error': 'Collection not found'}), 404
+    return None if can_access(row[0], row[1]) else forbidden()
+
+
 def transaction_error(transaction_id):
     """None when the caller may use this saved scan, else an error response (404 when it is gone)."""
     if not resolve_request_auth():

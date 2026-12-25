@@ -272,13 +272,14 @@
     }
   }
 
-  onMount(async () => {
-    loadQAHistoryFromDB();
-    loadQAGroupsFromDB();
-    loadPerfHistory();
-    loadOCRHistory();
-    startNotificationSync(6000);
-    // Load projects for sidebar group mapping
+  // Load projects for sidebar group mapping. The list needs a login, so load it once there is one.
+  $: if ($showLogin) {
+    sidebarProjects = [];
+  } else {
+    loadSidebarProjects();
+  }
+
+  async function loadSidebarProjects() {
     try {
       const res = await fetch("/api/projects");
       if (res.ok) {
@@ -288,7 +289,14 @@
     } catch (e) {
       console.error("Failed to load projects for sidebar:", e);
     }
+  }
 
+  onMount(async () => {
+    loadQAHistoryFromDB();
+    loadQAGroupsFromDB();
+    loadPerfHistory();
+    loadOCRHistory();
+    startNotificationSync(6000);
     // Health check polling (skip while on login screen; clean up on destroy)
     healthCheckInterval = setInterval(async () => {
       if ($showLogin) return;

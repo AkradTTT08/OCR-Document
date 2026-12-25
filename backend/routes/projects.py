@@ -19,26 +19,19 @@ logger = logging.getLogger(__name__)
 bp = Blueprint('projects', __name__)
 
 from core.auth import get_request_user_payload
+from core.project_access import allowed_project_keys, keys_allow
 
 @bp.route('/api/projects', methods=['GET'])
 def list_projects():
-    """List all projects for document ingestion, respecting user project permissions if token provided"""
+    """List the projects this login may use"""
     try:
         from db_ingestion import get_projects
         projects = get_projects()
         
-        # If user token is passed, filter projects based on allowed_projects (except admin or 'all')
-        req_payload = get_request_user_payload()
-        if req_payload and req_payload.get('role') != 'admin':
-            allowed = req_payload.get('allowed_projects') or ['all']
-            if isinstance(allowed, list) and 'all' not in allowed:
-                allowed_normalized = [str(a).strip().lower() for a in allowed]
-                projects = [
-                    p for p in projects
-                    if str(p.get('id') or p.get('project_id') or '').strip().lower() in allowed_normalized
-                    or str(p.get('project_code') or '').strip().lower() in allowed_normalized
-                ]
-                
+        # Only the projects this login may use (admin and 'all' see every one, an empty list sees none)
+        keys = allowed_project_keys()
+        projects = [p for p in projects if keys_allow(keys, p.get('id') or p.get('project_id'), p.get('project_code'))]
+
         return jsonify({'success': True, 'projects': projects})
     except Exception as e:
         logger.error(f"Error fetching projects: {e}")

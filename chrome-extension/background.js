@@ -95,6 +95,14 @@ chrome.webRequest.onCompleted.addListener(
       responseBody: responseBody
     };
 
+    // The page that made the call shows which menu uses the API
+    if (details.tabId >= 0) {
+      chrome.tabs.get(details.tabId).then((tab) => {
+        apiItem.pageUrl = (tab.url || "").split("?")[0];
+        apiItem.pageTitle = tab.title || "";
+      }).catch(() => {});
+    }
+
     capturedApis.unshift(apiItem);
     if (capturedApis.length > 200) capturedApis.pop();
 
@@ -132,14 +140,14 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     sendResponse({ apis: [] });
   } else if (request.action === "SYNC_BACKEND") {
     const tabApis = currentTabId !== undefined ? capturedApis.filter(a => a.tabId === currentTabId) : capturedApis;
-    syncToSpectraBackend(request.projectId, request.backendUrl, tabApis)
+    syncToSpectraBackend(request.projectId, request.backendUrl, request.apiKey, tabApis)
       .then((res) => sendResponse({ success: true, result: res }))
       .catch((err) => sendResponse({ success: false, error: err.message }));
     return true; // Keep message channel open for async response
   }
 });
 
-async function syncToSpectraBackend(projectId, backendUrl, apisToSync) {
+async function syncToSpectraBackend(projectId, backendUrl, apiKey, apisToSync) {
   let target = (backendUrl || targetBackend || "http://localhost:5000").trim();
   // Strip trailing slashes
   target = target.replace(/\/+$/, '');
@@ -152,7 +160,7 @@ async function syncToSpectraBackend(projectId, backendUrl, apisToSync) {
   try {
     response = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-API-Key": apiKey || "" },
       body: JSON.stringify({
         project_id: projectId,
         captured_at: new Date().toISOString(),
@@ -167,6 +175,12 @@ async function syncToSpectraBackend(projectId, backendUrl, apisToSync) {
   if (!response.ok) {
     if (response.status === 404) {
       throw new Error(`Server ตอบกลับ 404 Not Found (URL: ${endpoint})\n\n💡 สาเหตุที่เป็นไปได้:\n1. ช่อง "Spectra QA Server URL" ใน Extension ถูกเปลี่ยนเป็น URL อื่น กรุณาตรวจสอบให้เป็น http://localhost:5000\n2. Backend Server บนพอร์ต 5000 อาจยังไม่ได้รัน`);
+    }
+    if (response.status === 401) {
+      throw new Error("API Key ไม่ถูกต้องหรือถูกเพิกถอนแล้ว กรุณาใส่ API Key ใหม่");
+    }
+    if (response.status === 403) {
+      throw new Error("API Key นี้ไม่มีสิทธิ์ส่งข้อมูลเข้าโครงการที่เลือก (Key ต้องใช้กับ Chrome Extension ได้ และบัญชีต้องเข้าถึงโครงการนี้ได้)");
     }
     throw new Error(`Server responded with ${response.status}`);
   }

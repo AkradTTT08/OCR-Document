@@ -19,10 +19,34 @@ logger = logging.getLogger(__name__)
 bp = Blueprint('api_collections', __name__)
 
 from datetime import datetime, timezone
-from core.auth import get_request_user
+from core.auth import get_request_user, has_menu_access, resolve_request_auth
+from core.project_access import api_collection_error, authorize_project
 
 LATEST_EXTENSION_SYNC = {}
 PROJECT_EXTENSION_SYNCS = {}
+
+
+@bp.before_request
+def _check_collection_access():
+    """Check every project and collection a request names, so new collection routes are covered too."""
+    if request.method == 'OPTIONS' or not request.path.startswith(('/api/api-collections', '/api/projects/')):
+        return None
+    body = request.get_json(silent=True)
+    sources = [request.view_args or {}, request.args, request.form, body if isinstance(body, dict) else {}]
+    for project_id in {str(s.get('project_id') or '').strip() for s in sources} - {''}:
+        _, err = authorize_project(project_id)
+        if err:
+            return err
+    for collection_id in {str(s.get(k) or '').strip() for s in sources for k in ('collection_id', 'target_collection_id')} - {'', '__NEW__'}:
+        err = api_collection_error(collection_id)
+        if err:
+            return err
+    return None
+
+
+def _may_read_project(project_id) -> bool:
+    return authorize_project(project_id)[1] is None
+
 
 @bp.route('/api/projects/<project_id>/api-collections', methods=['GET'])
 def get_project_api_collections_route(project_id):
@@ -413,11 +437,15 @@ def sync_extension_apis():
 
     if request.method == 'GET':
         try:
-            req_pid = request.args.get('project_id')
+            req_pid = (request.args.get('project_id') or '').strip()
+            if req_pid:
+                _, err = authorize_project(req_pid)
+                if err:
+                    return err
             record = None
             if req_pid and req_pid in PROJECT_EXTENSION_SYNCS:
                 record = PROJECT_EXTENSION_SYNCS[req_pid]
-            elif LATEST_EXTENSION_SYNC and LATEST_EXTENSION_SYNC.get('apis'):
+            elif LATEST_EXTENSION_SYNC and LATEST_EXTENSION_SYNC.get('apis') and _may_read_project(LATEST_EXTENSION_SYNC.get('project_id')):
                 record = LATEST_EXTENSION_SYNC
 
             # If not in memory or memory has 0 apis, query project_api_collections
@@ -446,7 +474,7 @@ def sync_extension_apis():
                     row = cur_db.fetchone()
                     cur_db.close()
                     conn_db.close()
-                    if row:
+                    if row and _may_read_project(row[1]):
                         raw_content = row[3]
                         content_json = row[4]
                         created_time = row[6].strftime('%H:%M:%S') if row[6] else ''
@@ -528,32 +556,23 @@ def sync_extension_apis():
             res.headers.add('Access-Control-Allow-Origin', '*')
             return res, 500
 
+    allowed, message, code = has_menu_access(resolve_request_auth(), required_scopes={'extension'})
+    if not allowed:
+        return jsonify({'error': message, 'code': code}), 401 if code == 'UNAUTHORIZED' else 403
+
     try:
         data = request.get_json(silent=True, force=True) or {}
         captured_apis = data.get('apis', [])
         project_id = data.get('project_id')
         
-        # Resolve project_id to valid UUID if needed
         import uuid as uuid_pkg
-        from db_ingestion import get_db_connection
-        target_pid = None
-        if project_id:
-            try:
-                target_pid = str(uuid_pkg.UUID(str(project_id)))
-            except Exception:
-                pass
-        if not target_pid:
-            try:
-                conn_p = get_db_connection()
-                cur_p = conn_p.cursor()
-                cur_p.execute("SELECT project_id FROM projects ORDER BY created_at ASC LIMIT 1;")
-                row_p = cur_p.fetchone()
-                cur_p.close()
-                conn_p.close()
-                if row_p:
-                    target_pid = str(row_p[0])
-            except Exception as e:
-                logger.warn(f"Could not resolve fallback project_id: {e}")
+        try:
+            target_pid = str(uuid_pkg.UUID(str(project_id)))
+        except ValueError:
+            return jsonify({'error': 'กรุณาเลือกโครงการปลายทางก่อน Sync'}), 400
+        _, err = authorize_project(target_pid)
+        if err:
+            return err
 
         logger.info(f"Received {len(captured_apis)} APIs from Chrome Extension for project {target_pid}")
         
@@ -577,7 +596,10 @@ def sync_extension_apis():
                 "status": item.get('statusCode', 200),
                 "time": item.get('timeStamp') or now_time_str,
                 "curl": item.get('curl', ''),
-                "responseBody": item.get('responseBody', '')
+                "responseBody": item.get('responseBody', ''),
+                # the page the user was on: tells QA Performance which menu uses this API
+                "page_title": str(item.get('pageTitle') or '')[:200],
+                "page_url": str(item.get('pageUrl') or '').split('?')[0][:500]
             }
             endpoints_list.append(api_obj)
             structured_apis.append(api_obj)
@@ -634,6 +656,11 @@ def clear_extension_traffic():
         return jsonify({'status': 'ok'}), 200
     data = request.get_json(silent=True) or {}
     req_pid = (data.get('project_id') or '').strip()
+    owner_pid = req_pid or LATEST_EXTENSION_SYNC.get('project_id')
+    if owner_pid:
+        _, err = authorize_project(owner_pid)
+        if err:
+            return err
     if req_pid and req_pid in PROJECT_EXTENSION_SYNCS:
         PROJECT_EXTENSION_SYNCS.pop(req_pid, None)
     if not req_pid or (LATEST_EXTENSION_SYNC and LATEST_EXTENSION_SYNC.get('project_id') == req_pid):
