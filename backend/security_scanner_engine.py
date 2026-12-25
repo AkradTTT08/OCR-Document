@@ -20,6 +20,7 @@ import ssl
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse, urlencode, parse_qsl, urlunparse
@@ -109,8 +110,10 @@ except ImportError:
             pass
         return builder.root
 
+from security_control_review import REVIEW_NOTE, SystemReview, review_report, review_rows
 from security_thai import thai_scan
 from web_page_crawler import (
+    PAGES_AT_ONCE,
     SAMPLES_PER_PATTERN,
     PageBrowser,
     PageOpener,
@@ -119,6 +122,7 @@ from web_page_crawler import (
     has_password_field,
     is_home_url,
     is_login_url,
+    lazy_scripts,
     needs_browser,
     page_links,
     script_routes,
@@ -795,6 +799,8 @@ SECRET_PATTERNS = [
 
 MAX_CRAWL_SECONDS = 220  # browsers give up on a request after 300 seconds
 MAX_SCRIPTS = 1500
+MAX_LATER_SCRIPTS = 600
+TOO_MANY_REQUESTS = "เว็บจำกัดจำนวนคำขอ"
 NEEDS_LOGIN = "ต้องเข้าสู่ระบบหรือไม่มีสิทธิ์"
 SENT_HOME = "เว็บส่งกลับหน้าแรก น่าจะต้องเข้าสู่ระบบก่อน"
 
@@ -1543,7 +1549,11 @@ def _scan_web_pages(
 
     # --- 5.2 Hardcoded Secrets & API Routes in HTML and Same-Origin JS Bundles ---
     api_route_regex = re.compile(r"""['"`](/(?:api|v1|v2|v3|graphql|auth|admin|users|orders)[a-zA-Z0-9_\-/]*?)['"`]""")
+    review = SystemReview()
+
     def scan_text(src_label: str, content_blob: str):
+        if crawls:
+            review.read(src_label, content_blob)
         # Extract API routes referenced in frontend code
         for m in api_route_regex.finditer(content_blob):
             route_path = m.group(1)
@@ -1572,6 +1582,28 @@ def _scan_web_pages(
                 )
 
     unread_scripts = set()
+    later_scripts: Dict[str, None] = {}  # parts of the app that its scripts name, for pages that the scan could not open
+
+    def read_later_scripts():
+        """Reads those parts too: they show what the pages behind the sign-in do."""
+        todo = [u for u in later_scripts if u not in script_urls]
+
+        def load(u: str) -> Optional[str]:
+            if time.time() - t0 > MAX_CRAWL_SECONDS:
+                return None
+            try:
+                r = session.get(u, timeout=6, verify=False)
+                return r.text if r.status_code == 200 and "html" not in (r.headers.get("Content-Type") or "").lower() else ""
+            except Exception:
+                return None
+        with ThreadPoolExecutor(PAGES_AT_ONCE) as pool:
+            for u, text in zip(todo[:MAX_LATER_SCRIPTS], pool.map(load, todo[:MAX_LATER_SCRIPTS])):
+                if text:
+                    scripts_analyzed.append(u)
+                    scan_text(u, text)
+                elif text is None:
+                    review.missed_scripts += 1
+        review.missed_scripts += len(todo[MAX_LATER_SCRIPTS:])
 
     def read_new_scripts():
         """Reads the site's scripts that no earlier page has shown."""
@@ -1588,6 +1620,7 @@ def _scan_web_pages(
                     continue
                 scripts_analyzed.append(js_url)
                 scan_text(js_url, js_res.text)
+                later_scripts.update(dict.fromkeys(lazy_scripts(js_url, js_res.text)))
                 if use_browser and "/node_modules/" not in js_url:
                     app_routes.extend(script_routes(js_res.text))
             except Exception:
@@ -1725,7 +1758,7 @@ def _scan_web_pages(
                         problem = NEEDS_LOGIN
                     elif page["status"] == 429:
                         problem = "HTTP 429"
-                        stop_reason = "เว็บจำกัดจำนวนคำขอ"
+                        stop_reason = TOO_MANY_REQUESTS
                     elif page["status"] in (404, 410) or (page["status"] < 400 and not page["is_html"]):
                         crawled_pages.append(entry)  # a broken link or a file: no page to check
                         continue
@@ -1776,6 +1809,21 @@ def _scan_web_pages(
         left_scripts = len(unread_scripts) + sum(not done for done in script_urls.values())
         if left_scripts:
             unchecked.append(f"ยังไม่ได้อ่านไฟล์ JavaScript {left_scripts} ไฟล์")
+        if stop_reason != TOO_MANY_REQUESTS:
+            read_later_scripts()
+        review.read_addresses(queue.known_addresses())
+        if review.card_field_without_gateway:
+            add_finding(
+                severity="Medium",
+                category="Payment Security",
+                owasp="A04:2021 Insecure Design",
+                cwe="CWE-359",
+                title="หน้าเว็บรับหมายเลขบัตรเองโดยไม่พบ Payment Gateway",
+                description="พบช่องกรอกหมายเลขบัตรหรือรหัส CVV บนหน้าเว็บ แต่ไม่พบผู้ให้บริการรับชำระเงินที่รู้จัก ถ้าเว็บรับหรือเก็บข้อมูลบัตรเอง จะต้องผ่านมาตรฐาน PCI DSS และเสี่ยงต่อการรั่วไหลของข้อมูลบัตร",
+                remediation="ใช้ช่องกรอกบัตรหรือหน้าชำระเงินของ Payment Gateway ที่ผ่าน PCI DSS เพื่อไม่ให้ข้อมูลบัตรผ่าน Server ของเว็บ",
+                target=review.card_field_without_gateway,
+                evidence="Card number / CVV input without a known payment provider",
+            )
     coverage = {
         "checked": pages_checked,
         "max_pages": max_pages if crawls else 1,
@@ -1900,6 +1948,8 @@ def _scan_web_pages(
                 evidence=bola_candidates[0][:180],
             )
 
+    guarded_pages = [p["url"] for p in not_checked if p["reason"] in (NEEDS_LOGIN, SENT_HOME)]
+    system_review = review.result([p["url"] for p in crawled_pages if not p.get("problem") and (p.get("status_code") or 0) < 400], guarded_pages) if crawls else None
     for f in findings:
         places = f.pop("places")
         if len(places) > 1:
@@ -1954,9 +2004,10 @@ def _scan_web_pages(
             "profile": scan_profile,
             "pages_scanned": max(1, pages_checked),
             "coverage": coverage,
+            "system_review": system_review,
             "timestamp": datetime.now().isoformat(),
         },
-        "report": report_md + coverage_report(coverage),
+        "report": report_md + review_report(system_review or {}) + coverage_report(coverage),
     }, unchecked)
 
 
@@ -2933,6 +2984,23 @@ def generate_security_excel_bytes(scan_data: Dict[str, Any]) -> bytes:
     for i, w in enumerate([8, 24, 14, 54, 14, 15, 36], 1):
         ws4.column_dimensions[get_column_letter(i)].width = w
 
+    rows5 = review_rows(scan_meta.get("system_review"))
+    if rows5:
+        ws5 = wb.create_sheet(title="การป้องกันที่ควรมี")
+        for row in [("ส่วนของระบบ", "สิ่งที่ต้องตรวจ", "สถานะ", "เหตุผล / หลักฐาน", "สิ่งที่ควรทำ"), *rows5, (REVIEW_NOTE,)]:
+            ws5.append(row)
+        for r_num in range(1, len(rows5) + 2):
+            for col_i in range(1, 6):
+                c = ws5.cell(row=r_num, column=col_i)
+                c.border = cell_border
+                c.font = th_font if r_num == 1 else body_font
+                c.alignment = Alignment(vertical="center" if r_num == 1 else "top", wrap_text=True)
+                if r_num == 1:
+                    c.fill = dark_header_fill
+        ws5.freeze_panes = "A2"
+        for i, w in enumerate([28, 32, 20, 56, 56], 1):
+            ws5.column_dimensions[get_column_letter(i)].width = w
+
     out = io.BytesIO()
     wb.save(out)
     out.seek(0)
@@ -3709,6 +3777,16 @@ def generate_security_html_report(scan_data: Dict[str, Any]) -> str:
     low = int(counts.get("Low", 0))
     info = int(counts.get("Info", 0))
 
+    review_html = ""
+    rows = review_rows(meta.get("system_review"))
+    if rows:
+        cell = 'style="padding:8px 10px;border-top:1px solid rgba(148,163,184,.25);text-align:left;vertical-align:top;"'
+        head = "".join(f"<th {cell}>{h}</th>" for h in ("ส่วนของระบบ", "สิ่งที่ต้องตรวจ", "สถานะ", "เหตุผล / หลักฐาน", "สิ่งที่ควรทำ"))
+        body = "".join("<tr>" + "".join(f"<td {cell}>{esc(v)}</td>" for v in row) + "</tr>" for row in rows)
+        review_html = f"""<section style="margin-top:24px;"><h2 style="font-size:18px;">การป้องกันที่ระบบแบบนี้ควรมี</h2>
+        <p style="font-size:13px;">{esc(REVIEW_NOTE)}</p>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></section>"""
+
     qg_html = ""
     if exit_criteria:
         tone = esc(str(exit_criteria.get("tone") or "warning"))
@@ -3844,6 +3922,7 @@ def generate_security_html_report(scan_data: Dict[str, Any]) -> str:
     <section style="display:flex;flex-direction:column;gap:12px;">
       {findings_html}
     </section>
+    {review_html}
   </div>
 </body>
 </html>"""

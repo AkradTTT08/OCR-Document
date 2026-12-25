@@ -93,6 +93,18 @@ def script_routes(js: str) -> List[str]:
     return list(dict.fromkeys(m.group(1) for m in _JS_ROUTE.finditer(js)))
 
 
+def lazy_scripts(js_url: str, js: str) -> List[str]:
+    """The site's other scripts that this script loads when they are needed."""
+    p, out = urlparse(js_url), []
+    for name in dict.fromkeys(re.findall(r"""["'`]((?:\.{0,2}/)?(?:[\w\-]+/)*[\w.\-]+\.m?js)["'`]""", js)):
+        if "/" not in name:
+            continue
+        url = urljoin(js_url if name.startswith(".") else f"{p.scheme}://{p.netloc}/", name)
+        if "/node_modules/" not in url:
+            out.append(url)
+    return out
+
+
 class PageQueue:
     """The pages of one site still to open. Remembers what was left out, and why."""
 
@@ -151,6 +163,10 @@ class PageQueue:
                     self.sampled_out += 1
                     continue
             self.waiting.append(url)
+
+    def known_addresses(self) -> List[str]:
+        """Every page address seen, opened or not."""
+        return [urlunparse((self.site.scheme, self.site.netloc, path or "/", "", "", "")) for path in sorted({k[0] for k in self._known})]
 
     def is_known(self, url: str) -> bool:
         return self._key(self._clean(url) or url) in self._known

@@ -499,6 +499,10 @@
     englishFindingIds = next;
   }
 
+  $: systemReview = scanResult?.scan_meta?.system_review?.features?.length ? scanResult.scan_meta.system_review : null;
+  $: if (activeOutputTab === "review" && !systemReview) activeOutputTab = "findings";
+  const REVIEW_TH = { found: "พบแล้ว", not_seen: "ยังไม่พบ ต้องยืนยัน", manual: "ต้องทดสอบเอง" };
+
   // Thai names shown for the values that the scanners return
   const SEVERITY_TH = { Critical: "วิกฤต", High: "สูง", Medium: "ปานกลาง", Low: "ต่ำ", Info: "ข้อมูล" };
   const GATE_TH = { FAIL_BLOCKER: "ไม่ผ่าน", WARNING: "ควรแก้ไข", PASS: "ผ่าน", INCOMPLETE: "ตรวจไม่ครบ" };
@@ -541,6 +545,7 @@
     "Insecure Deserialization": "การแปลงข้อมูลที่ไม่ปลอดภัย (Deserialization)",
     "Object Level Authorization": "สิทธิ์การเข้าถึงรายข้อมูล",
     "Open Redirect": "การเปลี่ยนเส้นทางไปเว็บอื่น (Open Redirect)",
+    "Payment Security": "ความปลอดภัยของการชำระเงิน",
     "Path Traversal": "การอ่านไฟล์นอกโฟลเดอร์ (Path Traversal)",
     "SQL Injection (SQLi)": "การแทรกคำสั่ง SQL (SQL Injection)",
     "Secret & Credential Exposure": "รหัสลับหลุด",
@@ -3250,6 +3255,18 @@ def load_session_blob(raw_bytes):
               >
                 หน้าเว็บที่สำรวจ
               </button>
+              {#if systemReview}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeOutputTab === "review"}
+                  class="res-tab"
+                  class:active={activeOutputTab === "review"}
+                  on:click={() => (activeOutputTab = "review")}
+                >
+                  การป้องกันที่ควรมี{systemReview.not_seen ? ` (${systemReview.not_seen})` : ""}
+                </button>
+              {/if}
               <button
                 type="button"
                 role="tab"
@@ -3545,6 +3562,47 @@ def load_session_blob(raw_bytes):
                   {/each}
                 </div>
               {/if}
+            </div>
+
+          <!-- WHAT THE SYSTEM DOES, AND THE PROTECTIONS SUCH A SYSTEM SHOULD HAVE -->
+          {:else if activeOutputTab === "review" && systemReview}
+            <div class="review-view">
+              <p class="review-note">
+                ระบบดูว่าเว็บทำอะไรได้บ้าง แล้วเทียบกับการป้องกันที่ควรมี การสแกนจากภายนอกมองไม่เห็นฝั่ง Server
+                <strong>"ยังไม่พบ" จึงแปลว่าต้องถามทีมพัฒนา ไม่ใช่ช่องโหว่ที่ยืนยันแล้ว</strong> และไม่มีผลต่อคะแนน
+              </p>
+              <p class="review-counts">
+                <span class="rv-status found">พบแล้ว {systemReview.found}</span>
+                <span class="rv-status not_seen">ยังไม่พบ {systemReview.not_seen}</span>
+                <span class="rv-status manual">ต้องทดสอบเอง {systemReview.manual}</span>
+              </p>
+              {#if systemReview.missed_scripts}
+                <p class="review-note">ยังอ่านโค้ดหน้าเว็บไม่ครบ เหลือ {systemReview.missed_scripts} ไฟล์ รายการ "ยังไม่พบ" จึงอาจมีอยู่จริง</p>
+              {/if}
+              {#each systemReview.features as feat (feat.id)}
+                <section class="rv-feature">
+                  <h4>{feat.name}</h4>
+                  <p class="rv-where">พบจาก <code>{feat.places[0]}</code></p>
+                  <ul class="rv-controls">
+                    {#each feat.controls as c}
+                      <li>
+                        <span class="rv-status {c.status}">{REVIEW_TH[c.status]}</span>
+                        <div>
+                          <strong>{c.name}</strong>
+                          <p>{c.evidence || c.why}</p>
+                          {#if c.status !== "found"}<p class="rv-how">ควรทำ: {c.how}</p>{/if}
+                        </div>
+                      </li>
+                    {/each}
+                  </ul>
+                  <details>
+                    <summary>วิธีทดสอบเจาะระบบด้วยตนเอง ({feat.tests.length}) ทำบน Staging / UAT เท่านั้น</summary>
+                    <ol>
+                      {#each feat.tests as t}<li>{t}</li>{/each}
+                    </ol>
+                  </details>
+                </section>
+              {/each}
             </div>
 
           <!-- TAB 4: FULL MARKDOWN REPORT -->
@@ -5628,6 +5686,98 @@ def load_session_blob(raw_bytes):
     flex: 1;
     color: var(--text, #f8fafc);
     word-break: break-all;
+  }
+
+  .review-view {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .review-note,
+  .review-counts,
+  .rv-feature p {
+    margin: 0;
+    font-size: 0.86rem;
+    line-height: 1.6;
+  }
+
+  .review-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .rv-feature {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 12px;
+  }
+
+  .rv-feature h4 {
+    margin: 0;
+    font-size: 1rem;
+  }
+
+  .rv-where {
+    opacity: 0.8;
+    overflow-wrap: anywhere;
+  }
+
+  .rv-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .rv-controls li {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 12px;
+    align-items: start;
+  }
+
+  .rv-status {
+    padding: 3px 9px;
+    border: 1px solid currentColor;
+    border-radius: 6px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    text-align: center;
+  }
+
+  .rv-status.found { color: #34d399; }
+  .rv-status.not_seen { color: #fbbf24; }
+  .rv-status.manual { color: #93c5fd; }
+
+  .rv-feature summary {
+    cursor: pointer;
+    font-size: 0.86rem;
+    font-weight: 600;
+  }
+
+  .rv-feature ol {
+    margin: 8px 0 0;
+    padding-left: 22px;
+    font-size: 0.86rem;
+    line-height: 1.7;
+  }
+
+  @media (max-width: 640px) {
+    .rv-controls li {
+      grid-template-columns: 1fr;
+      gap: 6px;
+    }
+
+    .rv-controls .rv-status {
+      justify-self: start;
+    }
   }
 
   .coverage-note {
