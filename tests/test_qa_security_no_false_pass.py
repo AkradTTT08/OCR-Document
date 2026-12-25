@@ -333,6 +333,12 @@ class Outputs(Base):
             r = getattr(routes, path)()
         return (r[0], r[1]) if isinstance(r, tuple) else (r, r.status_code)
 
+    def test_certificate_does_not_claim_the_standards_are_met(self):
+        html = eng.build_security_certificate_html(self.done() | {"standards": list(eng.AVAILABLE_SECURITY_STANDARDS)})
+        self.assertIn("มาตรฐานที่ใช้อ้างอิงในการสแกน", html)
+        for claim in ("Verified Standards", "ผ่านการรับรอง", "ผ่านเกณฑ์ 100%"):
+            self.assertNotIn(claim, html)
+
     def test_certificate_is_refused(self):
         with mock.patch.object(eng, "generate_security_certificate_pdf_bytes", return_value=b"%PDF") as pdf:
             r, status = self.client("api_qa_security_export_certificate", self.done(["เว็บล่ม"]))

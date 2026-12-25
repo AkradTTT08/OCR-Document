@@ -1715,9 +1715,9 @@ def load_session_blob(raw_bytes):
       `Spectra QA Security Verification Certificate`,
       `Certificate No: ${certPreviewMeta.serialNo}`,
       `Project: ${certPreviewMeta.projectDisplay}`,
-      `Verified Target: ${certPreviewMeta.target}`,
-      `Security Standards: ${certPreviewMeta.standards.join(", ")}`,
-      `Score: ${certPreviewMeta.score}/100 (Grade ${certPreviewMeta.grade}) • 0 Vulnerabilities`,
+      `Scanned Target: ${certPreviewMeta.target}`,
+      `Reference Standards: ${certPreviewMeta.standards.join(", ")}`,
+      `Score: ${certPreviewMeta.score}/100 (Grade ${certPreviewMeta.grade}) • No vulnerabilities found in the scanned scope`,
       `Issued: ${certPreviewMeta.issuedDate} ${certPreviewMeta.issuedTime}`,
       `Verification Digest: ${certPreviewMeta.verifyHash}`
     ].join("\n");
@@ -3905,7 +3905,7 @@ def load_session_blob(raw_bytes):
             </div>
             <div>
               <h3 id="cert-modal-title">ใบรับรองความปลอดภัยระบบ (Security Verification Certificate)</h3>
-              <p>เอกสารรับรองอย่างเป็นทางการสำหรับผลการทดสอบที่ไม่พบช่องโหว่ (Zero Vulnerabilities) — รองรับดาวน์โหลดไฟล์ PDF แนวนอน A4</p>
+              <p>เอกสารสรุปผลการสแกนที่ไม่พบช่องโหว่ — รองรับดาวน์โหลดไฟล์ PDF แนวนอน A4</p>
             </div>
           </div>
           <button
@@ -3952,7 +3952,7 @@ def load_session_blob(raw_bytes):
                           <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
                           <polyline points="22 4 12 14.01 9 11.01"/>
                         </svg>
-                        ZERO VULNERABILITIES VERIFIED
+                        NO VULNERABILITIES FOUND
                       </span>
                       <span class="cert-serial-code">CERT NO: {certPreviewMeta.serialNo}</span>
                     </div>
@@ -3963,8 +3963,8 @@ def load_session_blob(raw_bytes):
                     <div class="cert-eyebrow">CERTIFICATE OF SECURITY VERIFICATION</div>
                     <h4 class="cert-main-heading">ใบรับรองผลการตรวจสอบความปลอดภัยระบบ</h4>
                     <p class="cert-statement">
-                      ขอยืนยันว่าแอปพลิเคชัน / ระบบเป้าหมายดังต่อไปนี้ ได้ผ่านกระบวนการตรวจสอบความปลอดภัยอัตโนมัติเชิงลึก
-                      โดย <strong>ไม่พบช่องโหว่ความเสี่ยง (0 Vulnerabilities)</strong> ภายใต้ขอบเขตและมาตรฐานความปลอดภัยที่อ้างอิง
+                      ขอยืนยันว่าแอปพลิเคชัน / ระบบเป้าหมายดังต่อไปนี้ ได้รับการสแกนความปลอดภัยด้วยระบบอัตโนมัติ
+                      โดย <strong>ไม่พบช่องโหว่ในขอบเขตที่สแกน</strong><br/>ทั้งนี้ไม่ใช่การรับรองว่าระบบผ่านมาตรฐานที่อ้างอิงครบทุกข้อ
                     </p>
 
                     <div class="cert-target-panel">
@@ -3973,7 +3973,7 @@ def load_session_blob(raw_bytes):
                         <span class="cert-meta-v" title={certPreviewMeta.projectDisplay}>{certPreviewMeta.projectDisplay}</span>
                       </div>
                       <div class="cert-meta-cell bordered">
-                        <span class="cert-meta-k">ระบบ / เป้าหมายที่ผ่านการรับรอง (AUDITED TARGET)</span>
+                        <span class="cert-meta-k">ระบบ / เป้าหมายที่สแกน (SCANNED TARGET)</span>
                         <span class="cert-meta-v mono" title={certPreviewMeta.target}>{certPreviewMeta.target}</span>
                       </div>
                       <div class="cert-meta-cell bordered">
@@ -3984,14 +3984,12 @@ def load_session_blob(raw_bytes):
 
                     <div class="cert-standards-block">
                       <span class="cert-standards-caption">
-                        มาตรฐานความปลอดภัยที่ผ่านการตรวจสอบ ({certPreviewMeta.standards.length} VERIFIED STANDARDS)
+                        มาตรฐานที่ใช้อ้างอิงในการสแกน (REFERENCE STANDARDS)
                       </span>
                       <div class="cert-standards-pills">
                         {#each certPreviewMeta.standards as stdName (stdName)}
                           <span class="cert-std-pill">
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.8" aria-hidden="true">
-                              <polyline points="20 6 9 17 4 12"/>
-                            </svg>
+                            <svg width="7" height="7" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="#818cf8"/></svg>
                             <span>{stdName}</span>
                           </span>
                         {/each}
@@ -4007,7 +4005,7 @@ def load_session_blob(raw_bytes):
                         <span class="cert-score-val">{certPreviewMeta.score}/100</span>
                       </div>
                       <div class="cert-score-details">
-                        <div>สถานะ: <span class="cert-zero-ok">ผ่านเกณฑ์ 100% (0 Vulnerabilities)</span></div>
+                        <div>สถานะ: <span class="cert-zero-ok">ไม่พบช่องโหว่ในขอบเขตที่สแกน</span></div>
                         <div>วันที่ออกใบรับรอง: <strong>{certPreviewMeta.issuedDate} • {certPreviewMeta.issuedTime}</strong></div>
                         <div>
                           ขอบเขตที่ตรวจ: <strong>{certPreviewMeta.pagesScanned} Asset(s)</strong>

@@ -3092,9 +3092,7 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
 
     std_pills_html = "".join(
         f"""<span class="std-pill">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 6 9 17 4 12"/>
-            </svg>
+            <svg width="7" height="7" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" fill="#818cf8"/></svg>
             <span>{esc(s)}</span>
         </span>"""
         for s in c["standards"]
@@ -3593,7 +3591,7 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
                 <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
                 <polyline points="22 4 12 14.01 9 11.01"/>
               </svg>
-              <span>ZERO VULNERABILITIES VERIFIED</span>
+              <span>NO VULNERABILITIES FOUND</span>
             </div>
             <div class="serial-tag">CERT NO: {esc(c['serial_no'])}</div>
           </div>
@@ -3604,8 +3602,8 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
           <div class="eyebrow">Certificate of Security Verification</div>
           <h1 class="main-title">ใบรับรองผลการตรวจสอบความปลอดภัยระบบ</h1>
           <p class="proclamation-copy">
-            ขอยืนยันว่าแอปพลิเคชัน / ระบบเป้าหมายดังต่อไปนี้ ได้ผ่านกระบวนการตรวจสอบความปลอดภัยอัตโนมัติเชิงลึก
-            โดย <strong>ไม่พบช่องโหว่ความเสี่ยง (0 Vulnerabilities)</strong> ภายใต้ขอบเขตและมาตรฐานความปลอดภัยที่อ้างอิง
+            ขอยืนยันว่าแอปพลิเคชัน / ระบบเป้าหมายดังต่อไปนี้ ได้รับการสแกนความปลอดภัยด้วยระบบอัตโนมัติ
+            โดย <strong>ไม่พบช่องโหว่ในขอบเขตที่สแกน</strong><br/>ทั้งนี้ไม่ใช่การรับรองว่าระบบผ่านมาตรฐานที่อ้างอิงครบทุกข้อ
           </p>
 
           <div class="target-showcase">
@@ -3614,7 +3612,7 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
               <span class="meta-val">{esc(c['project_display'])}</span>
             </div>
             <div class="meta-col bordered">
-              <span class="meta-label">ระบบ / เป้าหมายที่ผ่านการรับรอง (Audited Target)</span>
+              <span class="meta-label">ระบบ / เป้าหมายที่สแกน (Scanned Target)</span>
               <span class="meta-val mono">{esc(c['target'])}</span>
             </div>
             <div class="meta-col bordered">
@@ -3624,7 +3622,7 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
           </div>
 
           <div class="standards-section">
-            <div class="standards-label">มาตรฐานความปลอดภัยที่ผ่านการตรวจสอบ ({len(c['standards'])} Verified Standards)</div>
+            <div class="standards-label">มาตรฐานที่ใช้อ้างอิงในการสแกน (Reference Standards)</div>
             <div class="standards-row">
               {std_pills_html}
             </div>
@@ -3639,7 +3637,7 @@ def build_security_certificate_html(scan_data: Dict[str, Any]) -> str:
               <span class="score-pts">{c['score']}/100</span>
             </div>
             <div class="metrics-list">
-              <div>สถานะการประเมิน: <span class="zero-ok">ผ่านเกณฑ์ 100% (0 Vulnerabilities)</span></div>
+              <div>สถานะการประเมิน: <span class="zero-ok">ไม่พบช่องโหว่ในขอบเขตที่สแกน</span></div>
               <div>วันที่ออกใบรับรอง: <strong>{esc(c['issued_date'])} &bull; {esc(c['issued_time'])}</strong></div>
               <div>ขอบเขตที่ตรวจ: <strong>{c['pages_scanned']} Asset(s)</strong>{duration_badge}</div>
             </div>
